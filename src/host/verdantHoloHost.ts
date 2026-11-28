@@ -526,4 +526,28 @@ export class VerdantHoloHost {
     );
     return { ok: !refused && raw === `observed\t${kind}\t${journey}`, refused, raw };
   }
+
+  async verifyKernelAdmission(params: {
+    readonly signed: boolean;
+    readonly maintainer: string;
+    readonly checksPassed: boolean;
+    readonly isGenesis: boolean;
+    readonly parentMatchesHead: boolean;
+    readonly verifierMatchesRequired: boolean;
+  }): Promise<HoloPartResult> {
+    const b = (v: boolean) => (v ? '1' : '0');
+    const cmd = [
+      'verdant',
+      'kernel',
+      'admit',
+      b(params.signed),
+      params.maintainer,
+      b(params.checksPassed),
+      b(params.isGenesis),
+      b(params.parentMatchesHead),
+      b(params.verifierMatchesRequired),
+    ].join('\t');
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === 'ok\tkernel\tadmitted', refused, raw };
+  }
 }

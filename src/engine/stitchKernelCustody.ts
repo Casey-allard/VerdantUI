@@ -389,6 +389,200 @@ export interface VerdantHistoryPinV2 {
   readonly totalShardsN: number;
   readonly mirrors?: readonly string[];
   readonly shardFiles?: readonly string[];
+  readonly kernel?: KernelRecord;
+}
+
+// ---------------------------------------------------------------------------
+// VE-85 Keyless Kernel Admission (`VS-279..VS-287`, `REQ-KERNEL-MAINTAINER`)
+// Byte-exact semantic parity with `afflom/verdant-engine/crates/verdant-core/src/kernel.rs`
+// ---------------------------------------------------------------------------
+
+export const KERNEL_MAINTAINER = 'observer' as const;
+export const KERNEL_VERDICT_PASSED = 'passed' as const;
+const REQ_KERNEL_MAINTAINER = '(REQ-KERNEL-MAINTAINER)';
+
+export interface KernelCheck {
+  readonly name: string;
+  readonly kappa: string;
+  readonly verdict: string;
+}
+
+export interface KernelVerification {
+  readonly verifier: string;
+  readonly verdict: string;
+  readonly checks: readonly KernelCheck[];
+}
+
+export interface KernelRecord {
+  readonly kappa: string;
+  readonly genesisKappa: string;
+  readonly parent: string | null;
+  readonly verification: KernelVerification;
+  readonly maintainer: string;
+  readonly signature?: string;
+}
+
+export function kernelVerificationPassed(v: KernelVerification | undefined | null): boolean {
+  return Boolean(
+    v &&
+      v.verdict === KERNEL_VERDICT_PASSED &&
+      Array.isArray(v.checks) &&
+      v.checks.length > 0 &&
+      v.checks.every((c) => c.verdict === KERNEL_VERDICT_PASSED),
+  );
+}
+
+export function createSelfVerifiedKernelRecord(params: {
+  readonly kappa: string;
+  readonly genesisKappa?: string;
+  readonly parent?: string | null;
+  readonly verifier?: string;
+  readonly checks: readonly KernelCheck[];
+}): KernelRecord {
+  const passed =
+    params.checks.length > 0 && params.checks.every((c) => c.verdict === KERNEL_VERDICT_PASSED);
+  return {
+    kappa: params.kappa,
+    genesisKappa: params.genesisKappa ?? params.kappa,
+    parent: params.parent ?? null,
+    verification: {
+      verifier: params.verifier ?? params.kappa,
+      verdict: passed ? KERNEL_VERDICT_PASSED : 'failed',
+      checks: params.checks,
+    },
+    maintainer: KERNEL_MAINTAINER,
+  };
+}
+
+export function checkKeylessKernelRecord(
+  record: KernelRecord | undefined | null,
+  expectedCapsuleKappa: string,
+): { readonly ok: boolean; readonly refused: boolean; readonly reason: string } {
+  if (!record) {
+    return { ok: false, refused: true, reason: 'refused: keyless release pin carries no kernel record' };
+  }
+  if (record.signature !== undefined && record.signature !== null) {
+    return {
+      ok: false,
+      refused: true,
+      reason: `refused: kernel ${record.kappa} carries a key signature, but the kernel is keyless ${REQ_KERNEL_MAINTAINER}`,
+    };
+  }
+  if (record.maintainer !== KERNEL_MAINTAINER) {
+    return {
+      ok: false,
+      refused: true,
+      reason: `refused: kernel ${record.kappa} names the maintainer ${record.maintainer}, but the kernel's only maintainer is the Verdant Observer ${REQ_KERNEL_MAINTAINER}`,
+    };
+  }
+  if (record.kappa !== expectedCapsuleKappa) {
+    return {
+      ok: false,
+      refused: true,
+      reason: `refused: kernel record ${record.kappa} does not match pinned capsule ${expectedCapsuleKappa}`,
+    };
+  }
+  if (!kernelVerificationPassed(record.verification)) {
+    return {
+      ok: false,
+      refused: true,
+      reason: `refused: the Observer's checks did not pass on kernel ${record.kappa}`,
+    };
+  }
+  return { ok: true, refused: false, reason: 'ok\tkernel' };
+}
+
+export interface KernelCatalog {
+  genesis(): string | null;
+  head(): string | null;
+  lineage(): readonly string[];
+  admit(record: KernelRecord): { readonly ok: boolean; readonly refused: boolean; readonly message: string };
+}
+
+export function createKernelCatalog(initialLineage: readonly string[] = []): KernelCatalog {
+  const chain = [...initialLineage];
+  return {
+    genesis: () => (chain.length > 0 ? chain[0] : null),
+    head: () => (chain.length > 0 ? chain[chain.length - 1] : null),
+    lineage: () => [...chain],
+    admit(r: KernelRecord) {
+      const c = r.kappa;
+      if (r.signature !== undefined && r.signature !== null) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} carries a key signature, but the kernel is keyless: no key can sign for it, and only the Observer's own verification admits it ${REQ_KERNEL_MAINTAINER}`,
+        };
+      }
+      if (r.maintainer !== KERNEL_MAINTAINER) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} names the maintainer ${r.maintainer}, but the kernel's only maintainer is the Verdant Observer ${REQ_KERNEL_MAINTAINER}`,
+        };
+      }
+      if (!kernelVerificationPassed(r.verification)) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: the Observer's checks did not pass on kernel ${c}, so it is not admitted`,
+        };
+      }
+      const v = r.verification.verifier;
+      if (r.parent === null || r.parent === undefined) {
+        if (chain.length > 0) {
+          const head = chain[chain.length - 1];
+          return {
+            ok: false,
+            refused: true,
+            message: `refused: kernel ${c} names no parent, but the kernel's genesis is already made and the current kernel is ${head}`,
+          };
+        }
+        if (v !== c || r.genesisKappa !== c) {
+          return {
+            ok: false,
+            refused: true,
+            message: `refused: the genesis kernel ${c} was verified by ${v}, not by its own Observer`,
+          };
+        }
+        chain.push(c);
+        return {
+          ok: true,
+          refused: false,
+          message: `admitted: kernel ${c} is the kernel's genesis, verified by its own Observer with no key ${REQ_KERNEL_MAINTAINER}`,
+        };
+      }
+      const genesis = chain.length > 0 ? chain[0] : null;
+      if (!chain.includes(r.parent) || genesis !== r.genesisKappa) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: the lineage of kernel ${c} does not reach the kernel's genesis (W3C PROV-O wasDerivedFrom)`,
+        };
+      }
+      const head = chain[chain.length - 1];
+      if (r.parent !== head) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} derives from ${r.parent}, not from the current kernel ${head}`,
+        };
+      }
+      if (v !== head) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} was verified by ${v}, not by the Observer of the current kernel ${head}, and no verifier outside the kernel admits a kernel`,
+        };
+      }
+      chain.push(c);
+      return {
+        ok: true,
+        refused: false,
+        message: `admitted: kernel ${c} follows ${head}, verified by the Observer of ${head} with no key ${REQ_KERNEL_MAINTAINER}`,
+      };
+    },
+  };
 }
 
 export interface ServicePrismPin {
@@ -431,6 +625,8 @@ export function parseKernelPin(input: string | Record<string, unknown>): Verdant
   }
   const mirrors = Array.isArray(pin.mirrors) ? pin.mirrors.map(String) : undefined;
   const shardFiles = Array.isArray(pin.shardFiles) ? pin.shardFiles.map(String) : undefined;
+  const kernel =
+    pin.kernel && typeof pin.kernel === 'object' ? (pin.kernel as KernelRecord) : undefined;
   return {
     spec: KERNEL_PIN_SPEC,
     name,
@@ -440,6 +636,7 @@ export function parseKernelPin(input: string | Record<string, unknown>): Verdant
     totalShardsN,
     ...(mirrors ? { mirrors } : {}),
     ...(shardFiles ? { shardFiles } : {}),
+    ...(kernel ? { kernel } : {}),
   };
 }
 

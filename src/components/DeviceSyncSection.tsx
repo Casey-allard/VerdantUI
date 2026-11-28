@@ -9,8 +9,10 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, ShieldCheck, Upload, WifiOff } from 'lucide-react';
+import { Check, Copy, Download, Link2, ShieldCheck, Upload, WifiOff } from 'lucide-react';
 import {
+  KERNEL_CHANNEL_LABEL,
+  attachKernelChannel,
   createKernelCustody,
   createPrismIdentity,
   signJournalBatch,
@@ -50,7 +52,11 @@ export const DeviceSyncSection: React.FC = () => {
   const [offlineReady, setOfflineReady] = useState(false);
   const [inventory, setInventory] = useState<readonly KernelInventoryEntry[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [peerPanelOpen, setPeerPanelOpen] = useState(false);
+  const [localInvite, setLocalInvite] = useState('');
+  const [remoteInvite, setRemoteInvite] = useState('');
   const custodyRef = useRef<ReturnType<typeof createKernelCustody> | null>(null);
+  const peerConnRef = useRef<RTCPeerConnection | null>(null);
   const shardInputRef = useRef<HTMLInputElement | null>(null);
   const syncInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -85,8 +91,91 @@ export const DeviceSyncSection: React.FC = () => {
 
     return () => {
       active = false;
+      peerConnRef.current?.close();
+      peerConnRef.current = null;
     };
   }, []);
+
+  const gatherLocalDescription = (pc: RTCPeerConnection) =>
+    new Promise<string>((resolveDesc) => {
+      const done = () => resolveDesc(JSON.stringify(pc.localDescription));
+      const timer = setTimeout(done, 2000);
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === 'complete') {
+          clearTimeout(timer);
+          done();
+        }
+      };
+    });
+
+  const bindPeerChannel = (channel: RTCDataChannel) => {
+    if (!custodyRef.current) return;
+    const custody = custodyRef.current;
+    const peer = attachKernelChannel(channel, custody, {
+      onEvent: ({ kind, detail }) => {
+        if (kind === 'peer-inventory') {
+          void peer
+            .fillFromPeer()
+            .then((got) => {
+              setInventory(custody.inventory());
+              setStatusMessage(`Received ${got.length} verified piece(s) from connected device.`);
+            })
+            .catch(() => setStatusMessage('Connected device declined or sent unverified pieces.'));
+        } else if (kind === 'shard-served') {
+          setStatusMessage(`Shared verified piece #${String(detail.index ?? '')} with connected device.`);
+        }
+      },
+    });
+    const greet = () => peer.announce();
+    if (channel.readyState === 'open') greet();
+    else channel.onopen = greet;
+  };
+
+  const handleCreatePeerInvite = async () => {
+    if (typeof RTCPeerConnection === 'undefined') {
+      setStatusMessage('Direct device pairing is unavailable in this browser.');
+      return;
+    }
+    try {
+      peerConnRef.current?.close();
+      const pc = new RTCPeerConnection();
+      peerConnRef.current = pc;
+      bindPeerChannel(pc.createDataChannel(KERNEL_CHANNEL_LABEL));
+      await pc.setLocalDescription(await pc.createOffer());
+      const desc = await gatherLocalDescription(pc);
+      setLocalInvite(desc);
+      setStatusMessage('Invite ready. Paste it on your other device, then paste its reply below.');
+    } catch {
+      setStatusMessage('Could not create a direct device invite.');
+    }
+  };
+
+  const handleConnectPeer = async () => {
+    if (typeof RTCPeerConnection === 'undefined' || !remoteInvite.trim()) return;
+    try {
+      const desc = JSON.parse(remoteInvite.trim()) as RTCSessionDescriptionInit;
+      if (desc.type === 'offer') {
+        peerConnRef.current?.close();
+        const pc = new RTCPeerConnection();
+        peerConnRef.current = pc;
+        pc.ondatachannel = ({ channel }) => {
+          if (channel.label === KERNEL_CHANNEL_LABEL) bindPeerChannel(channel);
+        };
+        await pc.setRemoteDescription(desc);
+        await pc.setLocalDescription(await pc.createAnswer());
+        const answer = await gatherLocalDescription(pc);
+        setLocalInvite(answer);
+        setStatusMessage('Reply ready. Paste this reply back into the first device to connect.');
+      } else if (desc.type === 'answer' && peerConnRef.current) {
+        await peerConnRef.current.setRemoteDescription(desc);
+        setStatusMessage('Direct device connection established.');
+      } else {
+        setStatusMessage('Paste a valid invite or reply code.');
+      }
+    } catch {
+      setStatusMessage('Invalid invite or reply code.');
+    }
+  };
 
   const handleCopyId = async () => {
     if (!identity) return;
@@ -231,7 +320,62 @@ export const DeviceSyncSection: React.FC = () => {
             <ShieldCheck className="h-3.5 w-3.5" />
             <span>Keep verified pieces locally</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setPeerPanelOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            <span>{peerPanelOpen ? 'Hide device pairing' : 'Connect to a peer'}</span>
+          </button>
         </div>
+
+        {peerPanelOpen && (
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-[#141B26]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-slate-800 dark:text-slate-100">
+                Direct browser-to-browser exchange (no server)
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCreatePeerInvite()}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+              >
+                Create invite
+              </button>
+            </div>
+            {localInvite && (
+              <textarea
+                id="verdant-peer-local-invite"
+                name="verdantPeerLocalInvite"
+                readOnly
+                value={localInvite}
+                rows={2}
+                aria-label="Your invite or reply code"
+                className="w-full rounded-lg border border-slate-200 bg-white p-2 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+              />
+            )}
+            <div className="flex gap-2">
+              <input
+                id="verdant-peer-remote-invite"
+                name="verdantPeerRemoteInvite"
+                type="text"
+                value={remoteInvite}
+                onChange={(e) => setRemoteInvite(e.target.value)}
+                placeholder="Paste invite or reply from another device"
+                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+              />
+              <button
+                type="button"
+                onClick={() => void handleConnectPeer()}
+                className="shrink-0 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-emerald-600"
+              >
+                Connect
+              </button>
+            </div>
+          </div>
+        )}
 
         <input
           ref={syncInputRef}

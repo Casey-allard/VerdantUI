@@ -1,0 +1,132 @@
+\begin{lexlean}{VerdantUI.Kernel}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{prism.arch@1.0.0}
+\importmodule{VerdantUI.Protocol}
+\title{Text application model}
+\begin{semanticmodule}
+definition{
+  name: decideKernel,
+  parameters: [signed : Nat, maintIsObserver : Nat, checksPassed : Nat, isGenesis : Nat, parentOk : Nat, verifierOk : Nat],
+  result: Nat,
+  body: (if (signed =? 1) then 90 else (if (maintIsObserver =? 0) then 91 else (if (checksPassed =? 0) then 92 else (if ((isGenesis =? 1) && (verifierOk =? 1)) then 1 else (if ((isGenesis =? 0) && ((parentOk =? 1) && (verifierOk =? 1))) then 1 else 93)))))
+}
+
+definition{
+  name: breaks_signed_kernel_refused,
+  parameters: [maintIsObserver : Nat, checksPassed : Nat, isGenesis : Nat, parentOk : Nat, verifierOk : Nat],
+  result: Bool,
+  body: (not ((decideKernel 1 maintIsObserver checksPassed isGenesis parentOk verifierOk) =? 90))
+}
+
+theorem{
+  name: signed_kernel_refused,
+  parameters: [maintIsObserver : Nat, checksPassed : Nat, isGenesis : Nat, parentOk : Nat, verifierOk : Nat],
+  statement: ((breaks_signed_kernel_refused maintIsObserver checksPassed isGenesis parentOk verifierOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_signed_kernel_refused, decideKernel]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_non_observer_maintainer_refused,
+  parameters: [checksPassed : Nat, isGenesis : Nat, parentOk : Nat, verifierOk : Nat],
+  result: Bool,
+  body: (not ((decideKernel 0 0 checksPassed isGenesis parentOk verifierOk) =? 91))
+}
+
+theorem{
+  name: non_observer_maintainer_refused,
+  parameters: [checksPassed : Nat, isGenesis : Nat, parentOk : Nat, verifierOk : Nat],
+  statement: ((breaks_non_observer_maintainer_refused checksPassed isGenesis parentOk verifierOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_non_observer_maintainer_refused, decideKernel]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_failed_checks_refused,
+  parameters: [isGenesis : Nat, parentOk : Nat, verifierOk : Nat],
+  result: Bool,
+  body: (not ((decideKernel 0 1 0 isGenesis parentOk verifierOk) =? 92))
+}
+
+theorem{
+  name: failed_checks_refused,
+  parameters: [isGenesis : Nat, parentOk : Nat, verifierOk : Nat],
+  statement: ((breaks_failed_checks_refused isGenesis parentOk verifierOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_failed_checks_refused, decideKernel]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_keyless_genesis_admitted,
+  parameters: [parentOk : Nat],
+  result: Bool,
+  body: (not ((decideKernel 0 1 1 1 parentOk 1) =? 1))
+}
+
+theorem{
+  name: keyless_genesis_admitted,
+  parameters: [parentOk : Nat],
+  statement: ((breaks_keyless_genesis_admitted parentOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_keyless_genesis_admitted, decideKernel]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_forked_or_unverified_successor_refused,
+  parameters: [parentOk : Nat, verifierOk : Nat],
+  result: Bool,
+  body: (((parentOk =? 0) || (verifierOk =? 0)) && (not ((decideKernel 0 1 1 0 parentOk verifierOk) =? 93)))
+}
+
+theorem{
+  name: forked_or_unverified_successor_refused,
+  parameters: [parentOk : Nat, verifierOk : Nat],
+  statement: ((breaks_forked_or_unverified_successor_refused parentOk verifierOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_forked_or_unverified_successor_refused, decideKernel]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: handleKernel,
+  parameters: [args : Bytes],
+  result: Bytes,
+  body: (let verb : Bytes := (VerdantUI.Protocol::field0 args);
+    (let r0 : Bytes := (VerdantUI.Protocol::afterField0 args);
+    (if (VerdantUI.Protocol::bytesEq verb 0x61646d6974) then
+      (let sigTok : Bytes := (VerdantUI.Protocol::field0 r0);
+      (let r1 : Bytes := (VerdantUI.Protocol::afterField0 r0);
+      (let maint : Bytes := (VerdantUI.Protocol::field0 r1);
+      (let r2 : Bytes := (VerdantUI.Protocol::afterField0 r1);
+      (let chkTok : Bytes := (VerdantUI.Protocol::field0 r2);
+      (let r3 : Bytes := (VerdantUI.Protocol::afterField0 r2);
+      (let genTok : Bytes := (VerdantUI.Protocol::field0 r3);
+      (let r4 : Bytes := (VerdantUI.Protocol::afterField0 r3);
+      (let parTok : Bytes := (VerdantUI.Protocol::field0 r4);
+      (let verTok : Bytes := (VerdantUI.Protocol::afterField0 r4);
+      (let sigBit : Nat := (VerdantUI.Protocol::parseBoolBit sigTok);
+      (let maintOk : Nat := (if (VerdantUI.Protocol::bytesEq maint 0x6f62736572766572) then 1 else 0);
+      (let chkOk : Nat := (VerdantUI.Protocol::parseBoolBit chkTok);
+      (let genBit : Nat := (VerdantUI.Protocol::parseBoolBit genTok);
+      (let parOk : Nat := (VerdantUI.Protocol::parseBoolBit parTok);
+      (let verOk : Nat := (VerdantUI.Protocol::parseBoolBit verTok);
+      (let code : Nat := (decideKernel sigBit maintOk chkOk genBit parOk verOk);
+      (if (code =? 1) then 0x6f6b096b65726e656c0961646d6974746564 else
+      (if (code =? 90) then 0x726566757365643a206b65726e656c206973206b65796c657373 else
+      (if (code =? 91) then 0x726566757365643a206b65726e656c206d61696e7461696e6572206d757374206265206f62736572766572 else
+      (if (code =? 92) then 0x726566757365643a206b65726e656c20766572696669636174696f6e206661696c6564 else
+      0x726566757365643a206b65726e656c206c696e65616765206f7220766572696669657220696e76616c6964)))))))))))))))))))))
+    else 0x726566757365643a20696e76616c6964206b65726e656c2076657262)))
+}
+\end{semanticmodule}
+\end{lexlean}

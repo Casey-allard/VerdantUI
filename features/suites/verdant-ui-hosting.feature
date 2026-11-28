@@ -75,3 +75,21 @@ Feature: verdant-ui-hosting
     Given VerdantUI.Gui in app/src/VerdantUI/Gui.lex.tex
     When prism-code check proves design_cycle_closes
     Then context, requirements, solutions, and evaluation form one closed iterative cycle
+
+  @VUI-KERNEL-01 @build @rejects
+  Scenario: The kernel is keyless and refuses signed kernel records (VE-85)
+    Given VerdantUI.Kernel in app/src/VerdantUI/Kernel.lex.tex
+    When prism-code check proves signed_kernel_refused and keyless_genesis_admitted
+    Then signed kernel records are refused with "refused: kernel is keyless"
+
+  @VUI-KERNEL-02 @build @rejects
+  Scenario: The kernel's only maintainer is the Verdant Observer (REQ-KERNEL-MAINTAINER / VS-287)
+    Given VerdantUI.Kernel in app/src/VerdantUI/Kernel.lex.tex
+    When prism-code check proves non_observer_maintainer_refused
+    Then non-observer maintainers are refused with "refused: kernel maintainer must be observer"
+
+  @VUI-KERNEL-03 @build @rejects
+  Scenario: Kernel admission requires passing Observer checks and linear PROV-O lineage
+    Given VerdantUI.Kernel in app/src/VerdantUI/Kernel.lex.tex
+    When prism-code check proves failed_checks_refused and forked_or_unverified_successor_refused
+    Then failed verification checks are refused with "refused: kernel verification failed"

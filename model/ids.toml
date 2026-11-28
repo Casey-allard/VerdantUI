@@ -279,6 +279,33 @@ statement = "ISO 9241-210 human-centred design activities form one closed iterat
 theorems = ["VerdantUI.Gui.design_cycle_closes"]
 
 [[id]]
+id = "VUI-KERNEL-01"
+level = "build"
+suite = "hosting"
+statement = "The kernel is keyless (VE-85 / VS-279..287): any kernel record carrying a signature is explicitly refused"
+theorems = ["VerdantUI.Kernel.signed_kernel_refused", "VerdantUI.Kernel.keyless_genesis_admitted"]
+failure = "refused: kernel is keyless"
+negative = "VUI-KERNEL-01"
+
+[[id]]
+id = "VUI-KERNEL-02"
+level = "build"
+suite = "hosting"
+statement = "The kernel's only maintainer is the Verdant Observer (REQ-KERNEL-MAINTAINER / VS-287); any other maintainer is explicitly refused"
+theorems = ["VerdantUI.Kernel.non_observer_maintainer_refused"]
+failure = "refused: kernel maintainer must be observer"
+negative = "VUI-KERNEL-02"
+
+[[id]]
+id = "VUI-KERNEL-03"
+level = "build"
+suite = "hosting"
+statement = "Kernel admission requires passing Observer checks and linear non-forking PROV-O lineage verified by the current kernel's Observer"
+theorems = ["VerdantUI.Kernel.failed_checks_refused", "VerdantUI.Kernel.forked_or_unverified_successor_refused"]
+failure = "refused: kernel verification failed"
+negative = "VUI-KERNEL-03"
+
+[[id]]
 id = "VUI-CLIENT-01"
 level = "open"
 suite = "verdant-ui"

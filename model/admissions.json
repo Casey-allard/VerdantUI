@@ -66,6 +66,9 @@
     { "construct": "VUI-RELAY-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
     { "construct": "VUI-RELAY-02", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
     { "construct": "VUI-RELAY-03", "citation": { "kind": "std", "authorityId": "MCP-SCHEMA-2026-07-28" } },
-    { "construct": "VUI-DESIGN-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } }
+    { "construct": "VUI-DESIGN-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-KERNEL-01", "citation": { "kind": "std", "authorityId": "VERDANT-ENGINE" } },
+    { "construct": "VUI-KERNEL-02", "citation": { "kind": "std", "authorityId": "VERDANT-ENGINE" } },
+    { "construct": "VUI-KERNEL-03", "citation": { "kind": "std", "authorityId": "W3C-PROV-O" } }
   ]
 }

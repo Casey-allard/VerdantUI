@@ -23,6 +23,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import {
+  checkKeylessKernelRecord,
+  createKernelCatalog,
   parseKernelPin,
   recoverStch2KofN,
   type ServicePrismPin,
@@ -49,6 +51,7 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     'manifest.webmanifest',
     'precache-manifest.json',
     'verdant-pin.json',
+    'kernel/index.html',
     'generated/service-pins.json',
     'models/stories260K.gguf',
     'holos/verdant-ui.holo',
@@ -123,8 +126,17 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     fail('precache-manifest.json must include ./holos/verdant-ui.holo and ./models/stories260K.gguf for offline boot');
   }
 
-  // VE-82 / VE-84: Verify verdant-pin.json + rebuild kernel & every service Prism from parity shards ALONE!
+  // VE-82 / VE-84 / VE-85: Verify keyless verdant-pin.json + rebuild kernel & every service Prism from parity shards ALONE!
   const kernelPin = parseKernelPin(readFileSync(join(distDir, 'verdant-pin.json'), 'utf8'));
+  const keylessCheck = checkKeylessKernelRecord(kernelPin.kernel, kernelPin.capsuleKappa);
+  if (!keylessCheck.ok) {
+    fail(`VE-85 keyless kernel record check failed: ${keylessCheck.reason}`);
+  }
+  const catalog = createKernelCatalog();
+  const admitted = catalog.admit(kernelPin.kernel!);
+  if (!admitted.ok) {
+    fail(`VE-85 KernelCatalog refused kernel record: ${admitted.message}`);
+  }
   const kernelParityShards = (kernelPin.shardFiles ?? [])
     .slice(kernelPin.dataShardsK)
     .map((f) => new Uint8Array(readFileSync(join(distDir, 'shards', f))));

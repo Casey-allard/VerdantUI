@@ -53,7 +53,7 @@ jobs:
         id: diff
         shell: bash
         run: |
-          if git diff --quiet; then
+          if git diff --quiet -- model/ CONFORMANCE.md CHANGELOG.md docs/ surface/; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -82,5 +82,9 @@ jobs:
           git config user.name "verdant-studio-bot"
           git config user.email "verdant-studio-bot@users.noreply.github.com"
           git add model/ CONFORMANCE.md CHANGELOG.md docs/ surface/
+          if git diff --cached --quiet; then
+            echo "No staged register changes to commit."
+            exit 0
+          fi
           git commit -m "chore(lifecycle): sync upstream verdant-engine & verdant-studio pins"
           git push origin main

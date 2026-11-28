@@ -10,9 +10,12 @@ import {
   STCH2_HEADER_BYTES,
   STCH2_MAGIC,
   attachKernelChannel,
+  checkKeylessKernelRecord,
+  createKernelCatalog,
   createKernelCustody,
   createMemoryKernelStore,
   createPrismIdentity,
+  createSelfVerifiedKernelRecord,
   kernelShardByteLen,
   parseKernelPin,
   recoverStch2KofN,
@@ -269,6 +272,116 @@ describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
           scopeGranted: true,
         })
       ).ok,
+      true,
+    );
+
+    // VE-85 Keyless Kernel Admission (`VS-279..VS-287`, `REQ-KERNEL-MAINTAINER`)
+    const catalog = createKernelCatalog();
+    const gKappa = 'a'.repeat(64);
+    const v2Kappa = 'b'.repeat(64);
+    const forkKappa = 'c'.repeat(64);
+
+    // 1. Signed kernel refused
+    const signed = {
+      ...createSelfVerifiedKernelRecord({
+        kappa: gKappa,
+        checks: [{ name: 'prism-code-check', kappa: gKappa, verdict: 'passed' }],
+      }),
+      signature: 'deadbeef',
+    };
+    assert.equal(catalog.admit(signed).refused, true);
+    assert.match(catalog.admit(signed).message, /keyless/);
+
+    // 2. Non-observer maintainer refused (`VS-287`)
+    const wrongMaint = {
+      ...createSelfVerifiedKernelRecord({
+        kappa: gKappa,
+        checks: [{ name: 'prism-code-check', kappa: gKappa, verdict: 'passed' }],
+      }),
+      maintainer: 'prism:alex',
+    };
+    assert.equal(catalog.admit(wrongMaint).refused, true);
+    assert.match(catalog.admit(wrongMaint).message, /only maintainer is the Verdant Observer/);
+
+    // 3. Keyless genesis verified by its own Observer admitted
+    const genesisRec = createSelfVerifiedKernelRecord({
+      kappa: gKappa,
+      checks: [{ name: 'prism-code-check', kappa: gKappa, verdict: 'passed' }],
+    });
+    assert.equal(checkKeylessKernelRecord(genesisRec, gKappa).ok, true);
+    assert.equal(catalog.admit(genesisRec).ok, true);
+    assert.equal(catalog.head(), gKappa);
+
+    // 4. Successor verified by external verifier refused; verified by current kernel Observer admitted
+    const externalVer = createSelfVerifiedKernelRecord({
+      kappa: v2Kappa,
+      genesisKappa: gKappa,
+      parent: gKappa,
+      verifier: v2Kappa,
+      checks: [{ name: 'prism-code-check', kappa: v2Kappa, verdict: 'passed' }],
+    });
+    assert.equal(catalog.admit(externalVer).refused, true);
+    assert.match(catalog.admit(externalVer).message, /not by the Observer of the current kernel/);
+
+    const validNext = createSelfVerifiedKernelRecord({
+      kappa: v2Kappa,
+      genesisKappa: gKappa,
+      parent: gKappa,
+      verifier: gKappa,
+      checks: [{ name: 'prism-code-check', kappa: v2Kappa, verdict: 'passed' }],
+    });
+    assert.equal(catalog.admit(validNext).ok, true);
+    assert.equal(catalog.head(), v2Kappa);
+
+    // 5. Forked successor deriving from stale genesis refused
+    const forked = createSelfVerifiedKernelRecord({
+      kappa: forkKappa,
+      genesisKappa: gKappa,
+      parent: gKappa,
+      verifier: v2Kappa,
+      checks: [{ name: 'prism-code-check', kappa: forkKappa, verdict: 'passed' }],
+    });
+    assert.equal(catalog.admit(forked).refused, true);
+    assert.match(catalog.admit(forked).message, /not from the current kernel/);
+
+    // 6. Lean-proved holo route parity
+    assert.equal(
+      (
+        await holoHost.verifyKernelAdmission({
+          signed: false,
+          maintainer: 'observer',
+          checksPassed: true,
+          isGenesis: true,
+          parentMatchesHead: true,
+          verifierMatchesRequired: true,
+        })
+      ).ok,
+      true,
+    );
+    assert.equal(
+      (
+        await holoHost.verifyKernelAdmission({
+          signed: true,
+          maintainer: 'observer',
+          checksPassed: true,
+          isGenesis: true,
+          parentMatchesHead: true,
+          verifierMatchesRequired: true,
+        })
+      ).refused,
+      true,
+    );
+    assert.equal(
+      (
+        await holoHost.verifyKernelAdmission({
+          signed: false,
+          maintainer: 'prism:alex',
+          checksPassed: true,
+          isGenesis: true,
+          parentMatchesHead: true,
+          verifierMatchesRequired: true,
+        })
+      ).refused,
       true,
     );
   });

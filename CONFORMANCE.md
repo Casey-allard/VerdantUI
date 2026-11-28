@@ -118,6 +118,9 @@ The three honesty levels (R2):
 | `VUI-RELAY-02` | `build` | Stitch sealed relay refuses delivery when digest, UTF-8, envelope, session, or consent verification fails (Stitch.Relay deliveryAllowed) | `VerdantUI.Relay.unverified_factor_refused`, refuses with `refused: relay checks unverified` |
 | `VUI-RELAY-03` | `build` | Signed MCP transport enforces audience verdant-ui, unseen replay nonces, 60-second clock window, and granted tool scope | `VerdantUI.Relay.wrong_audience_refused`, `VerdantUI.Relay.replay_nonce_refused`, `VerdantUI.Relay.stale_60s_window_refused`, `VerdantUI.Relay.ungranted_scope_refused`, refuses with `refused: wrong mcp audience` |
 | `VUI-DESIGN-01` | `build` | ISO 9241-210 human-centred design activities form one closed iterative cycle across context, requirements, solutions, and evaluation | `VerdantUI.Gui.design_cycle_closes` |
+| `VUI-KERNEL-01` | `build` | The kernel is keyless (VE-85 / VS-279..287): any kernel record carrying a signature is explicitly refused | `VerdantUI.Kernel.signed_kernel_refused`, `VerdantUI.Kernel.keyless_genesis_admitted`, refuses with `refused: kernel is keyless` |
+| `VUI-KERNEL-02` | `build` | The kernel's only maintainer is the Verdant Observer (REQ-KERNEL-MAINTAINER / VS-287); any other maintainer is explicitly refused | `VerdantUI.Kernel.non_observer_maintainer_refused`, refuses with `refused: kernel maintainer must be observer` |
+| `VUI-KERNEL-03` | `build` | Kernel admission requires passing Observer checks and linear non-forking PROV-O lineage verified by the current kernel's Observer | `VerdantUI.Kernel.failed_checks_refused`, `VerdantUI.Kernel.forked_or_unverified_successor_refused`, refuses with `refused: kernel verification failed` |
 
 ## Cited authorities
 
