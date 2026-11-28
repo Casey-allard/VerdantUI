@@ -94,6 +94,31 @@ describe('VerdantUI local host (npm run host), PR #565 MCP relay, & mirror-only 
       assert.equal(health.verdantUri, 'stitch://verdant/verdant-ui');
       assert.equal(health.githubRole, 'mirror');
 
+      // 3b. Custody relay imports a verified pin+shard and serves it cleanly on /_verdant/custody/*
+      const fixturePin = JSON.parse(readFileSync(join(distDir, 'verdant-pin.json'), 'utf8')) as Record<string, unknown>;
+      const fixtureShard4 = readFileSync(join(distDir, 'shards/kernel/shard-4.stch'));
+      const importRes = await fetch(`${running.url}_verdant/custody/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pin: fixturePin,
+          shardsBase64: [fixtureShard4.toString('base64')],
+        }),
+      });
+      assert.equal(importRes.status, 200);
+      const custodyList = (await (await fetch(`${running.url}_verdant/custody`)).json()) as {
+        ok: boolean;
+        packages: Array<{ name: string; capsuleKappa: string; held: number[] }>;
+      };
+      assert.equal(custodyList.ok, true);
+      assert.equal(custodyList.packages.length, 1);
+      assert.deepEqual(custodyList.packages[0].held, [4]);
+      const servedShard = await fetch(
+        `${running.url}_verdant/custody/${custodyList.packages[0].capsuleKappa}/shard-4.stch`,
+      );
+      assert.equal(servedShard.status, 200);
+      assert.deepEqual(Buffer.from(await servedShard.arrayBuffer()), fixtureShard4);
+
       // 4. All 5 canonical Studio journeys answer with Observer parity; unknown journey refused
       for (const j of ['coordination', 'creator', 'approval', 'instances', 'mirror']) {
         const jRes = await fetch(`${running.url}_verdant/gui/${j}?role=agent&participant=prism:agent`);

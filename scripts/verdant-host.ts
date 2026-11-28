@@ -16,7 +16,7 @@
  *   4. Appends W3C OTLP/JSON Lines (`OTEL-SPEC-1.60.0-FILE-EXPORTER`) to `.verdant/telemetry.jsonl`.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,9 +26,11 @@ import {
   createPrismIdentity,
   parseKernelPin,
   verifyJournalBatch,
+  verifyKernelShard,
   type HostCarrierKind,
   type PrismInstanceIdentity,
   type SignedJournalBatch,
+  type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
@@ -141,6 +143,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
   const carriers = options.carriers ?? ['local', 'browser'];
   const telemetryPath = join(dataDir, 'telemetry.jsonl');
   const syncDir = join(dataDir, 'sync');
+  const custodyDir = join(dataDir, 'custody');
 
   if (!existsSync(distDir)) {
     throw new Error(`refused: dist directory not found (${distDir}); run \`npm run build:pages\` first`);
@@ -176,6 +179,53 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
   }
 
   mkdirSync(syncDir, { recursive: true });
+  mkdirSync(custodyDir, { recursive: true });
+
+  const scanCustodyInventory = (): Array<{
+    readonly name: string;
+    readonly capsuleKappa: string;
+    readonly dataShardsK: number;
+    readonly totalShardsN: number;
+    readonly held: readonly number[];
+    readonly pinUrl: string;
+    readonly shardBaseUrl: string;
+  }> => {
+    const out: Array<{
+      name: string;
+      capsuleKappa: string;
+      dataShardsK: number;
+      totalShardsN: number;
+      held: number[];
+      pinUrl: string;
+      shardBaseUrl: string;
+    }> = [];
+    if (!existsSync(custodyDir)) return out;
+    for (const entry of readdirSync(custodyDir).sort()) {
+      const dir = join(custodyDir, entry);
+      if (!statSync(dir).isDirectory()) continue;
+      const pFile = join(dir, 'pin.json');
+      if (!existsSync(pFile)) continue;
+      try {
+        const pin = parseKernelPin(readFileSync(pFile, 'utf8'));
+        const held = readdirSync(dir)
+          .filter((f) => /^shard-\d+\.stch$/.test(f))
+          .map((f) => Number(f.slice(6, -5)))
+          .sort((a, b) => a - b);
+        out.push({
+          name: pin.name,
+          capsuleKappa: pin.capsuleKappa,
+          dataShardsK: pin.dataShardsK,
+          totalShardsN: pin.totalShardsN,
+          held,
+          pinUrl: `/_verdant/custody/${pin.capsuleKappa}/pin.json`,
+          shardBaseUrl: `/_verdant/custody/${pin.capsuleKappa}`,
+        });
+      } catch {
+        // Ignore malformed custody directory
+      }
+    }
+    return out;
+  };
   const mcpManifestPath = join(cwd, 'surface/mcp-tools.json');
   const mcpManifest = existsSync(mcpManifestPath)
     ? (JSON.parse(readFileSync(mcpManifestPath, 'utf8')) as {
@@ -221,6 +271,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
       });
       span.end('ok');
       flushOtlpLine(identity.prismId);
+      const custody = scanCustodyInventory();
       sendJson(res, 200, {
         ok: true,
         verdantUri,
@@ -230,9 +281,72 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
         holoAddress: holoSnap.address,
         holoVectors: `${holoSnap.vectorsPassed}/${holoSnap.vectorCount}`,
         carriers,
+        custodyPackages: custody.length,
+        custodyShards: custody.reduce((sum, c) => sum + c.held.length, 0),
         githubRole: 'mirror',
         uptimeMs: Date.now() - startedAt,
       });
+      return;
+    }
+
+    // 1b. Verdant Bootstrap Custody Relay (`GET /_verdant/custody`, `/_verdant/custody/:kappa/...`, `POST /_verdant/custody/import`)
+    if (pathname === '/_verdant/custody' && method === 'GET') {
+      const packages = scanCustodyInventory();
+      sendJson(res, 200, { ok: true, packages });
+      return;
+    }
+    if (pathname === '/_verdant/custody/import' && method === 'POST') {
+      const span = bus.startSpan('host.custody.import', {
+        kind: 'SERVER',
+        endpointKind: 'prism',
+        endpointId: identity.serviceInstanceId,
+      });
+      try {
+        const body = await readJsonBody(req, 4 * 1024 * 1024);
+        const pin = parseKernelPin(body.pin as Record<string, unknown>);
+        const pinGate = await holoHost.verifyPinUri(pin.name);
+        if (!pinGate.ok || pinGate.refused) throw new Error(pinGate.raw);
+        const rawShards = Array.isArray(body.shardsBase64) ? (body.shardsBase64 as unknown[]).map(String) : [];
+        const pkgDir = join(custodyDir, pin.capsuleKappa);
+        mkdirSync(pkgDir, { recursive: true });
+        writeFileSync(join(pkgDir, 'pin.json'), `${JSON.stringify(pin, null, 2)}\n`, 'utf8');
+        const stored: number[] = [];
+        for (const b64 of rawShards) {
+          const bytes = new Uint8Array(Buffer.from(b64, 'base64'));
+          const verified = await verifyKernelShard(pin as VerdantHistoryPinV2, bytes);
+          writeFileSync(join(pkgDir, `shard-${verified.index}.stch`), verified.rawBytes);
+          stored.push(verified.index);
+        }
+        span.end('ok');
+        flushOtlpLine(identity.prismId);
+        sendJson(res, 200, { ok: true, name: pin.name, capsuleKappa: pin.capsuleKappa, stored });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        span.setAttributes({ 'error.type': 'refusal' });
+        span.end('error', msg);
+        flushOtlpLine(identity.prismId);
+        sendJson(res, 400, { ok: false, error: msg });
+      }
+      return;
+    }
+    if (pathname.startsWith('/_verdant/custody/') && method === 'GET') {
+      const sub = pathname.slice('/_verdant/custody/'.length);
+      const m = /^([0-9a-f]{64})\/(pin\.json|shard-\d+\.stch)$/.exec(sub);
+      if (!m) {
+        sendJson(res, 400, { ok: false, error: 'refused: invalid custody path' });
+        return;
+      }
+      const targetFile = join(custodyDir, m[1], m[2]);
+      if (!existsSync(targetFile)) {
+        sendJson(res, 404, { ok: false, error: 'custody artifact not held' });
+        return;
+      }
+      setSecurityHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': m[2].endsWith('.json') ? 'application/json; charset=utf-8' : 'application/octet-stream',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+      res.end(readFileSync(targetFile));
       return;
     }
 
@@ -349,6 +463,11 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             carriers,
             githubRole: 'mirror',
             holoAddress: holoSnap.address,
+          };
+        } else if (tool === 'verdant_custody_inventory') {
+          resultPayload = {
+            packages: scanCustodyInventory(),
+            instanceId: identity.serviceInstanceId,
           };
         } else if (tool === 'verdant_mirror_status') {
           const mirrorGate = await holoHost.verifyMirrorRelease(

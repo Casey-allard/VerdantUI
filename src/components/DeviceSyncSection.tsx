@@ -52,6 +52,7 @@ export const DeviceSyncSection: React.FC = () => {
   const [offlineReady, setOfflineReady] = useState(false);
   const [inventory, setInventory] = useState<readonly KernelInventoryEntry[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [hostingBusy, setHostingBusy] = useState(false);
   const [peerPanelOpen, setPeerPanelOpen] = useState(false);
   const [localInvite, setLocalInvite] = useState('');
   const [remoteInvite, setRemoteInvite] = useState('');
@@ -250,6 +251,81 @@ export const DeviceSyncSection: React.FC = () => {
     }
   };
 
+  const handleJoinVerdantBootstrap = async () => {
+    if (!custodyRef.current || hostingBusy) return;
+    setHostingBusy(true);
+    setStatusMessage('Fetching and verifying Verdant packages…');
+    const custody = custodyRef.current;
+    let packagesAdded = 0;
+    let shardsAdded = 0;
+    try {
+      const manifestRes = await fetch('./bootstrap-manifest.json', { cache: 'no-store' });
+      if (!manifestRes.ok) throw new Error('Bootstrap manifest unavailable');
+      const manifest = (await manifestRes.json()) as {
+        packages?: Array<{
+          name: string;
+          pinUrl?: string;
+          shardBaseUrl?: string;
+          shardFiles?: string[];
+          pinRelays?: string[];
+          shardRelays?: string[];
+          capsuleKappa?: string;
+          capsuleByteLen?: number;
+          dataShardsK?: number;
+          totalShardsN?: number;
+          mirrors?: string[];
+        }>;
+      };
+
+      for (const pkg of manifest.packages ?? []) {
+        if (pkg.pinUrl && pkg.shardBaseUrl) {
+          const pinRes = await fetch(pkg.pinUrl);
+          if (!pinRes.ok) continue;
+          const pin = await custody.addPin(await pinRes.text());
+          packagesAdded++;
+          for (const rel of pin.shardFiles ?? []) {
+            const sRes = await fetch(`${pkg.shardBaseUrl.replace(/\/+$/, '')}/${rel}`);
+            if (!sRes.ok) continue;
+            await custody.addShard(new Uint8Array(await sRes.arrayBuffer()));
+            shardsAdded++;
+          }
+        } else if (pkg.shardRelays?.length && pkg.capsuleKappa && pkg.capsuleByteLen && pkg.dataShardsK && pkg.totalShardsN) {
+          const pin = await custody.addPin({
+            spec: 'verdant/git-history-pin/2',
+            name: pkg.name,
+            capsuleKappa: pkg.capsuleKappa,
+            capsuleByteLen: pkg.capsuleByteLen,
+            dataShardsK: pkg.dataShardsK,
+            totalShardsN: pkg.totalShardsN,
+            mirrors: pkg.mirrors,
+          });
+          packagesAdded++;
+          for (let idx = 0; idx < pin.totalShardsN; idx++) {
+            for (const relay of pkg.shardRelays) {
+              try {
+                const sRes = await fetch(`${relay.replace(/\/+$/, '')}/shard-${idx}.stch`);
+                if (!sRes.ok) continue;
+                await custody.addShard(new Uint8Array(await sRes.arrayBuffer()));
+                shardsAdded++;
+                break;
+              } catch {
+                // Try next mirror relay
+              }
+            }
+          }
+        }
+      }
+      setInventory(custody.inventory());
+      setStatusMessage(
+        `Verified and saved ${shardsAdded} piece(s) across ${packagesAdded} Verdant package(s) on this device.`,
+      );
+    } catch {
+      setStatusMessage('Could not fetch Verdant packages right now. You can also import files directly.');
+    } finally {
+      setHostingBusy(false);
+    }
+  };
+
   return (
     <section className="space-y-2.5">
       <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -314,11 +390,21 @@ export const DeviceSyncSection: React.FC = () => {
 
           <button
             type="button"
+            disabled={hostingBusy}
+            onClick={() => void handleJoinVerdantBootstrap()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>{hostingBusy ? 'Verifying packages…' : 'Help host Verdant on this device'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => shardInputRef.current?.click()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
           >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Keep verified pieces locally</span>
+            <Upload className="h-3.5 w-3.5" />
+            <span>Import local files</span>
           </button>
 
           <button

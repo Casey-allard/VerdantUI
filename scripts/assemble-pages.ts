@@ -327,6 +327,43 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
   };
   writeFileSync(join(distDir, 'app.json'), `${JSON.stringify(appManifest, null, 2)}\n`);
 
+  // Emit `dist/bootstrap-manifest.json` so every browser & phone can join & help host
+  // BOTH VerdantUI (`stitch://verdant/verdant-ui`) AND the Verdant Kernel (`stitch://verdant/engine`)
+  const bootstrapSrcPath = join(cwd, 'model/verdant-bootstrap.json');
+  if (existsSync(bootstrapSrcPath)) {
+    const bootstrapDoc = JSON.parse(readFileSync(bootstrapSrcPath, 'utf8')) as {
+      schema: string;
+      purpose: string;
+      packages: Array<Record<string, unknown>>;
+      dependencies: Array<Record<string, unknown>>;
+    };
+    const enrichedPackages = bootstrapDoc.packages.map((p) =>
+      p.name === 'stitch://verdant/verdant-ui'
+        ? {
+            ...p,
+            version: pkg.version ?? '0.15.0',
+            capsuleKappa: kernelPin.capsuleKappa,
+            capsuleByteLen: kernelPin.capsuleByteLen,
+            dataShardsK: kernelPin.dataShardsK,
+            totalShardsN: kernelPin.totalShardsN,
+            shardFiles: kernelPin.shardFiles,
+          }
+        : p,
+    );
+    writeFileSync(
+      join(distDir, 'bootstrap-manifest.json'),
+      `${JSON.stringify(
+        {
+          ...bootstrapDoc,
+          generatedAt: new Date().toISOString(),
+          packages: enrichedPackages,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  }
+
   // Emit offline-first PWA precache manifest covering shell, holo, local model, toolchain, and JS/CSS assets
   // (excluding shards/ so regular PWA install stays lightweight while shards remain pullable on demand).
   const allDistFiles = collectFilesRecursive(distDir).filter(

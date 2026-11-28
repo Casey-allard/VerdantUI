@@ -50,6 +50,7 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     'app.json',
     'manifest.webmanifest',
     'precache-manifest.json',
+    'bootstrap-manifest.json',
     'verdant-pin.json',
     'kernel/index.html',
     'generated/service-pins.json',
