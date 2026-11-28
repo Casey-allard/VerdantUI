@@ -10,3 +10,4 @@ app/.lexlean/
 app/.lake/
 evals/last-otlp.json
 evals/last-report.json
+.verdant/

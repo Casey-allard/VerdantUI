@@ -1,8 +1,11 @@
 {
   "schema": "MCP-SCHEMA-2026-07-28",
+  "_meta": {
+    "io.github.afflom/instance": "verdant-ui"
+  },
   "server": {
     "name": "verdant-ui-observer",
-    "version": "0.13.3",
+    "version": "0.15.0",
     "authority": "app/.prism/build/verdant-ui.holo"
   },
   "tools": [
@@ -44,7 +47,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "description": "TAB-delimited command starting with verdant\\t<consent|grant|compartment|part|gui|observer|cells>\\t..."
+            "description": "TAB-delimited command starting with verdant\\t<consent|grant|compartment|part|gui|observer|cells|telemetry|instance|contributor|mirror|relay>\\t..."
           }
         },
         "required": ["command"],
@@ -124,7 +127,73 @@
     },
     {
       "name": "verdant_otlp_export",
-      "description": "Export W3C OpenTelemetry OTLP/JSON 1.x resourceSpans and resourceLogs from VerdantUI's ObserverStreamBus.",
+      "description": "Export W3C OpenTelemetry OTLP/JSON 1.x resourceSpans, resourceLogs, and OTLP/JSONL file lines from VerdantUI's ObserverStreamBus.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "verdant_instance_status",
+      "description": "Inspect this sovereign VerdantUI instance's prism:<id>, service.instance.id, carrier (browser/phone/local), offline readiness, and mirror-only GitHub role.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "verdant_custody_inventory",
+      "description": "List verified verdant/git-history-pin/2 pins and STCH2_RS shards currently held by this Verdant bootstrap peer in OPFS or local storage.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "verdant_journey_view",
+      "description": "Read one of VerdantUI's 5 canonical Studio GUI journeys (coordination, creator, approval, instances, mirror) with human/agent Observer parity.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "journey": {
+            "type": "string",
+            "enum": ["coordination", "creator", "approval", "instances", "mirror"]
+          },
+          "participantPrismId": {
+            "type": "string",
+            "minLength": 7
+          }
+        },
+        "required": ["journey"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "verdant_mirror_status",
+      "description": "Evaluate local verification gate standing through VerdantUI.Mirror and report tracked afflom/verdant-studio and afflom/verdant-engine pins.",
       "inputSchema": {
         "type": "object",
         "properties": {},

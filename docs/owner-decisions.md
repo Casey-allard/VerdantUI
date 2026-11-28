@@ -106,3 +106,8 @@
 
 - **Requirements:** `REQ-PRISM-REBASE`, `REQ-EXPLICIT-REFUSAL-ONLY`, `REQ-HIGH-OTEL-LOW-DEPS`, `REQ-DIRECT-MAIN`
 - **Decision:** "Rebase VerdantUI directly on main onto afflom/verdant-studio's Prism-first discipline so VerdantUI and all its parts are Lean-verified Verdant Prisms (verdant-ui.holo) with zero silent fallbacks, high W3C OTEL observability, zero added dependencies, mechanical surface/WCAG/facet gates, and automated browser evaluation."
+
+## DEC-022 (2026-11-28)
+
+- **Requirements:** `REQ-SELF-RUNTIME`, `REQ-DISTRIBUTED-INSTANCES`, `REQ-VERDANT-BOOTSTRAP`, `REQ-OBSERVABILITY`
+- **Decision:** "Host VerdantUI in the same mirror-only distributed way as afflom/verdant-studio and afflom/verdant-engine (VE-80..VE-84) so GitHub is only a mirror and VerdantUI browsers, phones, and local hosts actively participate in bootstrapping Verdant with Lean-proved Instance/Contributor/Mirror/Relay governance, STCH2_RS 4-of-8 shards, OPFS custody, WebRTC verdant-kernel-v1 peer exchange, offline-first PWA precaching, and W3C OTLP/JSONL observability."

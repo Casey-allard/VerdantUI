@@ -173,6 +173,112 @@ failure = "refused: span end before start"
 negative = "VUI-TELEMETRY-TIMING-REFUSE-01"
 
 [[id]]
+id = "VUI-HOST-01"
+level = "build"
+suite = "hosting"
+statement = "GitHub is strictly a write-only mirror and never accepted as the sole runtime host (Studio.Instance / VE-77 parity)"
+theorems = ["VerdantUI.Instance.refuses_github_mirror_only", "VerdantUI.Instance.accepts_browser_or_phone_host"]
+failure = "refused: github is mirror only"
+negative = "VUI-HOST-01"
+
+[[id]]
+id = "VUI-HOST-02"
+level = "build"
+suite = "hosting"
+statement = "Only instances of the same Prism ID synchronize directly; cross-identity sync is refused explicitly (VE-24 parity)"
+theorems = ["VerdantUI.Instance.same_prism_id_sync_allowed", "VerdantUI.Instance.cross_prism_id_sync_refused"]
+failure = "refused: cross prism-id sync forbidden"
+negative = "VUI-HOST-02"
+
+[[id]]
+id = "VUI-HOST-03"
+level = "build"
+suite = "hosting"
+statement = "Private instance data is readable only by its owner while shared data is readable by subscribers"
+theorems = ["VerdantUI.Instance.private_data_owner_only", "VerdantUI.Instance.shared_data_readable"]
+failure = "refused: private data owner only"
+negative = "VUI-HOST-03"
+
+[[id]]
+id = "VUI-HOST-04"
+level = "build"
+suite = "hosting"
+statement = "Shared catalogs explicitly refuse publishing private content (Studio.SharedCatalog parity)"
+theorems = ["VerdantUI.Instance.catalog_publish_refuses_private"]
+failure = "refused: catalog requires shared content"
+negative = "VUI-HOST-04"
+
+[[id]]
+id = "VUI-HOST-05"
+level = "build"
+suite = "hosting"
+statement = "Verdant history and service pins require canonical stitch://verdant/ URIs (verdant/git-history-pin/2 VE-82 parity)"
+theorems = ["VerdantUI.Instance.pin_uri_requires_stitch_verdant_prefix"]
+failure = "refused: pin requires stitch://verdant/ uri"
+negative = "VUI-HOST-05"
+
+[[id]]
+id = "VUI-CONTRIB-01"
+level = "build"
+suite = "hosting"
+statement = "Linked agent standing is required for coordination and change approvals, and only the maintainer decides approvals (Studio.Agent.Contributor parity)"
+theorems = ["VerdantUI.Contributor.linked_agent_has_standing", "VerdantUI.Contributor.unlinked_agent_refused", "VerdantUI.Contributor.unlinked_pair_never_sends", "VerdantUI.Contributor.only_maintainer_decides_approval"]
+failure = "refused: unlinked agent"
+negative = "VUI-CONTRIB-01"
+
+[[id]]
+id = "VUI-MIRROR-01"
+level = "build"
+suite = "hosting"
+statement = "Only the maintainer publishes outward to the GitHub mirror and only when all local gates pass (Studio.Gui.Mirror parity)"
+theorems = ["VerdantUI.Mirror.only_maintainer_publishes_mirror", "VerdantUI.Mirror.all_gates_passed_cuts_mirror_release"]
+failure = "refused: only maintainer publishes mirror"
+negative = "VUI-MIRROR-01"
+
+[[id]]
+id = "VUI-MIRROR-02"
+level = "build"
+suite = "hosting"
+statement = "Failed or zero local verification gates hold any mirror release (Studio.Runtime.judge parity)"
+theorems = ["VerdantUI.Mirror.failed_gate_holds_mirror", "VerdantUI.Mirror.zero_gates_holds_mirror"]
+failure = "refused: mirror gates failed"
+negative = "VUI-MIRROR-02"
+
+[[id]]
+id = "VUI-RELAY-01"
+level = "build"
+suite = "hosting"
+statement = "Stitch sealed relay holds incomplete messages until all frames and bytes are assembled (Stitch.Relay ready)"
+theorems = ["VerdantUI.Relay.assembled_verified_relay_admits_signed_call", "VerdantUI.Relay.incomplete_frames_held"]
+failure = "refused: relay not assembled"
+negative = "VUI-RELAY-01"
+
+[[id]]
+id = "VUI-RELAY-02"
+level = "build"
+suite = "hosting"
+statement = "Stitch sealed relay refuses delivery when digest, UTF-8, envelope, session, or consent verification fails (Stitch.Relay deliveryAllowed)"
+theorems = ["VerdantUI.Relay.unverified_factor_refused"]
+failure = "refused: relay checks unverified"
+negative = "VUI-RELAY-02"
+
+[[id]]
+id = "VUI-RELAY-03"
+level = "build"
+suite = "hosting"
+statement = "Signed MCP transport enforces audience verdant-ui, unseen replay nonces, 60-second clock window, and granted tool scope"
+theorems = ["VerdantUI.Relay.wrong_audience_refused", "VerdantUI.Relay.replay_nonce_refused", "VerdantUI.Relay.stale_60s_window_refused", "VerdantUI.Relay.ungranted_scope_refused"]
+failure = "refused: wrong mcp audience"
+negative = "VUI-RELAY-03"
+
+[[id]]
+id = "VUI-DESIGN-01"
+level = "build"
+suite = "hosting"
+statement = "ISO 9241-210 human-centred design activities form one closed iterative cycle across context, requirements, solutions, and evaluation"
+theorems = ["VerdantUI.Gui.design_cycle_closes"]
+
+[[id]]
 id = "VUI-CLIENT-01"
 level = "open"
 suite = "verdant-ui"

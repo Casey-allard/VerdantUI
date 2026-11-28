@@ -34,8 +34,20 @@ definition{
   name: handleObserver,
   parameters: [args : Bytes],
   result: Bytes,
-  body: (if (VerdantUI.Protocol::bytesEq args 0x7065726365697665) then (VerdantUI.Gui::canonicalTree) else
-    0x726566757365643a206f6273657276657220726561642d6f6e6c79)
+  body: (let verb : Bytes := (VerdantUI.Protocol::field0 args);
+    (let rest : Bytes := (VerdantUI.Protocol::afterField0 args);
+    (if (VerdantUI.Protocol::bytesEq args 0x7065726365697665) then (VerdantUI.Gui::canonicalTree) else
+    (if (VerdantUI.Protocol::bytesEq verb 0x6a6f75726e6579) then
+      (let pid : Bytes := (VerdantUI.Protocol::field0 rest);
+      (let r1 : Bytes := (VerdantUI.Protocol::afterField0 rest);
+      (let kind : Bytes := (VerdantUI.Protocol::field0 r1);
+      (let journey : Bytes := (VerdantUI.Protocol::afterField0 r1);
+      (if (not (VerdantUI.Protocol::isPrismId pid)) then 0x726566757365643a207061727469636970616e7420726571756972657320707269736d3a206964 else
+      (if (not (VerdantUI.Gui::isKnownJourney journey)) then 0x726566757365643a20756e6b6e6f776e206a6f75726e6579 else
+      (if (VerdantUI.Protocol::bytesEq kind 0x68756d616e) then (prim append 0x6f627365727665640968756d616e09 journey : Bytes) else
+      (if (VerdantUI.Protocol::bytesEq kind 0x6167656e74) then (prim append 0x6f62736572766564096167656e7409 journey : Bytes) else
+      0x726566757365643a206f6273657276657220726561642d6f6e6c79))))))))
+    else 0x726566757365643a206f6273657276657220726561642d6f6e6c79))))
 }
 \end{semanticmodule}
 \end{lexlean}

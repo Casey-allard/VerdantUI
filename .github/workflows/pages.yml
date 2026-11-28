@@ -1,12 +1,8 @@
-# Publishes client-side VerdantUI (`dist/`) to GitHub Pages on every push to `main`.
-#
-# Modeled after `afflom/verdant-aqm/.github/workflows/pages.yml` and
-# `afflom/verdant-engine/.github/workflows/pages.yml` with commit-pinned GitHub Actions,
-# two-stage `build` -> `deploy` isolation, and a fast verification path:
-#   1. VerdantUI permanent ratchet (`npm run ratchet`) + planted-defect self-check
-#   2. TypeScript typecheck (`npm run lint`)
-#   3. Fast engine unit test suite (`npm test`)
-#   4. Subpath-safe Vite build + Pages assembly + COOP/COEP & bundle verification (`npm run build:pages`)
+# Passive GitHub Mirror Verifier & Static Fallback Publisher (`.github/workflows/pages.yml`).
+# GitHub is strictly a write-only mirror, never a runtime (`VUI-HOST-01` / `Studio.Instance` / `VE-84`).
+# Every release is verified locally and pushed outward via `npm run mirror:push`; this workflow
+# independently reproduces all Prism/Lean, ratchet, surface, unit, and VE-84 parity-shard checks
+# and updates the static GitHub Pages mirror (`https://afflom.github.io/VerdantUI/`).
 
 name: pages
 

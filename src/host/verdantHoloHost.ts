@@ -379,4 +379,151 @@ export class VerdantHoloHost {
       raw,
     };
   }
+
+  async verifyHostCarrier(prismId: string, carriers: readonly string[]): Promise<HoloPartResult> {
+    const tail = carriers.length > 0 ? carriers.join('\t') : '';
+    const { raw, refused } = await this.dispatchRaw(`verdant\tinstance\thost\t${prismId}\t${tail}`);
+    return { ok: !refused && raw === 'ok\thost', refused, raw };
+  }
+
+  async verifyInstanceSync(originPrismId: string, peerPrismId: string): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant\tinstance\tsync\t${originPrismId}\t${peerPrismId}`,
+    );
+    return { ok: !refused && raw === 'ok\tsync', refused, raw };
+  }
+
+  async verifyDataRead(
+    ownerPrismId: string,
+    readerPrismId: string,
+    visibility: 'private' | 'shared',
+  ): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant\tinstance\tread\t${ownerPrismId}\t${readerPrismId}\t${visibility}`,
+    );
+    return { ok: !refused && raw === 'ok\tread', refused, raw };
+  }
+
+  async verifyCatalogPublish(
+    visibility: 'private' | 'shared',
+    permission: 'maintain' | 'publish' | 'curate' | 'moderate' | string,
+  ): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant\tinstance\tcatalog\t${visibility}\t${permission}`,
+    );
+    return { ok: !refused && raw === 'ok\tcatalog', refused, raw };
+  }
+
+  async verifyPinUri(uri: string): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(`verdant\tinstance\tpin\t${uri}`);
+    return { ok: !refused && raw === 'ok\tpin', refused, raw };
+  }
+
+  async verifyContributorStanding(
+    agentPrismId: string,
+    maintainerPrismId: string,
+    link: string,
+  ): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant\tcontributor\tstanding\t${agentPrismId}\t${maintainerPrismId}\t${link}`,
+    );
+    return { ok: !refused && raw === 'ok\tstanding', refused, raw };
+  }
+
+  async verifyContributorApproval(
+    viewerPrismId: string,
+    agentPrismId: string,
+    maintainerPrismId: string,
+    link: string,
+    blake3Digest: string,
+  ): Promise<{ readonly enabled: boolean; readonly refused: boolean; readonly raw: string }> {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant\tcontributor\tapprove\t${viewerPrismId}\t${agentPrismId}\t${maintainerPrismId}\t${link}\t${blake3Digest}`,
+    );
+    return { enabled: !refused && raw === 'enabled\tgrant,reject', refused, raw };
+  }
+
+  async verifyMirrorRelease(
+    viewerPrismId: string,
+    maintainerPrismId: string,
+    gatesPassed: number,
+    gatesFailed: number,
+    semver: string,
+  ): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant\tmirror\tjudge\t${viewerPrismId}\t${maintainerPrismId}\t${Math.max(0, Math.floor(gatesPassed))}\t${Math.max(0, Math.floor(gatesFailed))}\t${semver}`,
+    );
+    return { ok: !refused && raw === 'ok\tmirror\tpublish', refused, raw };
+  }
+
+  async verifyRelayMcpDelivery(params: {
+    readonly frames: number;
+    readonly receivedFrames: number;
+    readonly bytes: number;
+    readonly receivedBytes: number;
+    readonly digestVerified: boolean;
+    readonly utf8Verified: boolean;
+    readonly envelopeVerified: boolean;
+    readonly sessionVerified: boolean;
+    readonly consentVerified: boolean;
+    readonly agentPrismId: string;
+    readonly maintainerPrismId: string;
+    readonly link: string;
+    readonly audience: string;
+    readonly replay: 'unseen' | 'seen';
+    readonly skewMs: number;
+    readonly scopeGranted: boolean;
+  }): Promise<HoloPartResult> {
+    const b = (v: boolean) => (v ? '1' : '0');
+    const cmd = [
+      'verdant',
+      'relay',
+      'deliver',
+      Math.max(0, Math.floor(params.frames)),
+      Math.max(0, Math.floor(params.receivedFrames)),
+      Math.max(0, Math.floor(params.bytes)),
+      Math.max(0, Math.floor(params.receivedBytes)),
+      b(params.digestVerified),
+      b(params.utf8Verified),
+      b(params.envelopeVerified),
+      b(params.sessionVerified),
+      b(params.consentVerified),
+      params.agentPrismId,
+      params.maintainerPrismId,
+      params.link,
+      params.audience,
+      params.replay,
+      Math.max(0, Math.floor(params.skewMs)),
+      b(params.scopeGranted),
+    ].join('\t');
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === 'ok\trelay\tadmitted', refused, raw };
+  }
+
+  async dispatchGuiJourneys(): Promise<HoloGuiTreeResult> {
+    const { raw, refused } = await this.dispatchRaw('verdant\tgui\tjourneys');
+    const parts = !refused && raw.startsWith('journeys\t') ? raw.slice(9).split(',').filter(Boolean) : [];
+    return { parts, refused, raw };
+  }
+
+  async dispatchGuiUsability(journey: string): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(`verdant\tgui\tusability\t${journey}`);
+    return { ok: !refused && raw.startsWith('pass\tiso9241-11\t'), refused, raw };
+  }
+
+  async dispatchGuiDesign(activity = 'cycle'): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(`verdant\tgui\tdesign\t${activity}`);
+    return { ok: !refused && (raw.startsWith('cycle\t') || raw.startsWith('next\t')), refused, raw };
+  }
+
+  async dispatchObserverJourney(
+    participantPrismId: string,
+    kind: 'human' | 'agent',
+    journey: string,
+  ): Promise<HoloPartResult> {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant\tobserver\tjourney\t${participantPrismId}\t${kind}\t${journey}`,
+    );
+    return { ok: !refused && raw === `observed\t${kind}\t${journey}`, refused, raw };
+  }
 }

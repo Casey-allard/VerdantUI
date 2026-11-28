@@ -128,6 +128,15 @@ id = "OTEL-SEMCONV-1.37.0"
 name = "OpenTelemetry Semantic Conventions & OTLP 1.11.1"
 edition = "1.37.0 / OTLP 1.11.1"
 source = "https://opentelemetry.io/docs/specs/semconv/"
-citation = "OpenTelemetry Semantic Conventions 1.37.0 + OTLP 1.11.1 — standard service.*, error.type, and monotonic span timing export"
-scope = "Zero-dependency W3C OTLP/JSON 1.x span and log export in ObserverStreamBus and prism-code experimental_tracing"
+citation = "OpenTelemetry Semantic Conventions 1.37.0 + OTLP 1.11.1 + OTel 1.60.0 File Exporter — standard service.*, user.id, error.type, monotonic span timing, and newline-delimited OTLP/JSON export"
+scope = "Zero-dependency W3C OTLP/JSON 1.x and OTLP/JSONL span, log, and metric export in ObserverStreamBus and local verdant-host"
 realized_by = ["VUI-TELEMETRY-01", "VUI-TELEMETRY-TIMING-REFUSE-01"]
+
+[[authority]]
+id = "MCP-SCHEMA-2026-07-28"
+name = "Model Context Protocol Schema & Signed Instance Transport"
+edition = "2026-07-28"
+source = "https://modelcontextprotocol.io/specification"
+citation = "MCP-SCHEMA-2026-07-28 — closed tool input schemas, _meta instance audience binding, and CallToolResult isError refusal semantics"
+scope = "Verified MCP agent surface (surface/mcp-tools.json) and 2-stage Stitch sealed relay admission (VerdantUI.Relay)"
+realized_by = ["VUI-RELAY-01", "VUI-RELAY-02", "VUI-RELAY-03"]

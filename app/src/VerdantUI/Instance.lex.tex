@@ -1,0 +1,248 @@
+\begin{lexlean}{VerdantUI.Instance}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{prism.arch@1.0.0}
+\importmodule{VerdantUI.Protocol}
+\title{Text application model}
+\begin{semanticmodule}
+definition{
+  name: decideHost,
+  parameters: [prismOk : Nat, hasRuntimeHost : Nat],
+  result: Nat,
+  body: (if ((prismOk =? 1) && (hasRuntimeHost =? 1)) then 1 else 90)
+}
+
+definition{
+  name: breaks_refuses_github_mirror_only,
+  parameters: [prismOk : Nat],
+  result: Bool,
+  body: (not ((decideHost prismOk 0) =? 90))
+}
+
+theorem{
+  name: refuses_github_mirror_only,
+  parameters: [prismOk : Nat],
+  statement: ((breaks_refuses_github_mirror_only prismOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_refuses_github_mirror_only, decideHost]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_accepts_browser_or_phone_host,
+  parameters: [],
+  result: Bool,
+  body: (not ((decideHost 1 1) =? 1))
+}
+
+theorem{
+  name: accepts_browser_or_phone_host,
+  parameters: [],
+  statement: ((breaks_accepts_browser_or_phone_host) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_accepts_browser_or_phone_host, decideHost]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decideSync,
+  parameters: [sameId : Nat],
+  result: Nat,
+  body: (if (sameId =? 1) then 1 else 91)
+}
+
+definition{
+  name: breaks_same_prism_id_sync_allowed,
+  parameters: [],
+  result: Bool,
+  body: (not ((decideSync 1) =? 1))
+}
+
+theorem{
+  name: same_prism_id_sync_allowed,
+  parameters: [],
+  statement: ((breaks_same_prism_id_sync_allowed) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_same_prism_id_sync_allowed, decideSync]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_cross_prism_id_sync_refused,
+  parameters: [],
+  result: Bool,
+  body: (not ((decideSync 0) =? 91))
+}
+
+theorem{
+  name: cross_prism_id_sync_refused,
+  parameters: [],
+  statement: ((breaks_cross_prism_id_sync_refused) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_cross_prism_id_sync_refused, decideSync]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decideRead,
+  parameters: [isOwner : Nat, isShared : Nat],
+  result: Nat,
+  body: (if ((isOwner =? 1) || (isShared =? 1)) then 1 else 92)
+}
+
+definition{
+  name: breaks_private_data_owner_only,
+  parameters: [],
+  result: Bool,
+  body: (not ((decideRead 0 0) =? 92))
+}
+
+theorem{
+  name: private_data_owner_only,
+  parameters: [],
+  statement: ((breaks_private_data_owner_only) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_private_data_owner_only, decideRead]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_shared_data_readable,
+  parameters: [isOwner : Nat],
+  result: Bool,
+  body: (not ((decideRead isOwner 1) =? 1))
+}
+
+theorem{
+  name: shared_data_readable,
+  parameters: [isOwner : Nat],
+  statement: ((breaks_shared_data_readable isOwner) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_shared_data_readable, decideRead]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decideCatalog,
+  parameters: [isShared : Nat, permOk : Nat],
+  result: Nat,
+  body: (if (isShared =? 0) then 93 else (if (permOk =? 0) then 94 else 1))
+}
+
+definition{
+  name: breaks_catalog_publish_refuses_private,
+  parameters: [permOk : Nat],
+  result: Bool,
+  body: (not ((decideCatalog 0 permOk) =? 93))
+}
+
+theorem{
+  name: catalog_publish_refuses_private,
+  parameters: [permOk : Nat],
+  statement: ((breaks_catalog_publish_refuses_private permOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_catalog_publish_refuses_private, decideCatalog]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decidePin,
+  parameters: [prefixOk : Nat, safePath : Nat],
+  result: Nat,
+  body: (if ((prefixOk =? 1) && (safePath =? 1)) then 1 else 95)
+}
+
+definition{
+  name: breaks_pin_uri_requires_stitch_verdant_prefix,
+  parameters: [safePath : Nat],
+  result: Bool,
+  body: (not ((decidePin 0 safePath) =? 95))
+}
+
+theorem{
+  name: pin_uri_requires_stitch_verdant_prefix,
+  parameters: [safePath : Nat],
+  statement: ((breaks_pin_uri_requires_stitch_verdant_prefix safePath) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_pin_uri_requires_stitch_verdant_prefix, decidePin]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: isRuntimeCarrier,
+  parameters: [c : Bytes],
+  result: Bool,
+  body: ((VerdantUI.Protocol::bytesEq c 0x62726f77736572) || ((VerdantUI.Protocol::bytesEq c 0x70686f6e65) || (VerdantUI.Protocol::bytesEq c 0x6c6f63616c)))
+}
+
+definition{
+  name: hasRuntimeCarrierLoop,
+  parameters: [rest : Bytes, fuel : Nat],
+  result: Bool,
+  body: (match fuel
+    | Nat.zero => false
+    | Nat.succ more => (let len : Nat := (prim length rest : Nat);
+      (if (len =? 0) then false else
+      (let c : Bytes := (VerdantUI.Protocol::field0 rest);
+      (let tail : Bytes := (VerdantUI.Protocol::afterField0 rest);
+      (if (isRuntimeCarrier c) then true else (hasRuntimeCarrierLoop tail more))))))),
+  recursive_argument: fuel
+}
+
+definition{
+  name: isCatalogPermission,
+  parameters: [p : Bytes],
+  result: Bool,
+  body: ((VerdantUI.Protocol::bytesEq p 0x6d61696e7461696e) || ((VerdantUI.Protocol::bytesEq p 0x7075626c697368) || ((VerdantUI.Protocol::bytesEq p 0x637572617465) || (VerdantUI.Protocol::bytesEq p 0x6d6f646572617465))))
+}
+
+definition{
+  name: handleInstance,
+  parameters: [args : Bytes],
+  result: Bytes,
+  body: (let verb : Bytes := (VerdantUI.Protocol::field0 args);
+    (let rest : Bytes := (VerdantUI.Protocol::afterField0 args);
+    (if (VerdantUI.Protocol::bytesEq verb 0x686f7374) then
+      (let pid : Bytes := (VerdantUI.Protocol::field0 rest);
+      (let carriers : Bytes := (VerdantUI.Protocol::afterField0 rest);
+      (let pOk : Nat := (if (VerdantUI.Protocol::isPrismId pid) then 1 else 0);
+      (let hOk : Nat := (if (hasRuntimeCarrierLoop carriers 16) then 1 else 0);
+      (if ((decideHost pOk hOk) =? 1) then 0x6f6b09686f7374 else 0x726566757365643a20676974687562206973206d6972726f72206f6e6c79)))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x73796e63) then
+      (let origin : Bytes := (VerdantUI.Protocol::field0 rest);
+      (let peer : Bytes := (VerdantUI.Protocol::afterField0 rest);
+      (let same : Nat := (if ((VerdantUI.Protocol::isPrismId origin) && (VerdantUI.Protocol::bytesEq origin peer)) then 1 else 0);
+      (if ((decideSync same) =? 1) then 0x6f6b0973796e63 else 0x726566757365643a2063726f737320707269736d2d69642073796e6320666f7262696464656e))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x72656164) then
+      (let owner : Bytes := (VerdantUI.Protocol::field0 rest);
+      (let r1 : Bytes := (VerdantUI.Protocol::afterField0 rest);
+      (let reader : Bytes := (VerdantUI.Protocol::field0 r1);
+      (let share : Bytes := (VerdantUI.Protocol::afterField0 r1);
+      (let isO : Nat := (if (VerdantUI.Protocol::bytesEq owner reader) then 1 else 0);
+      (let isS : Nat := (if (VerdantUI.Protocol::bytesEq share 0x736861726564) then 1 else 0);
+      (if ((decideRead isO isS) =? 1) then 0x6f6b0972656164 else 0x726566757365643a20707269766174652064617461206f776e6572206f6e6c79)))))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x636174616c6f67) then
+      (let share : Bytes := (VerdantUI.Protocol::field0 rest);
+      (let perm : Bytes := (VerdantUI.Protocol::afterField0 rest);
+      (let isS : Nat := (if (VerdantUI.Protocol::bytesEq share 0x736861726564) then 1 else 0);
+      (let pOk : Nat := (if (isCatalogPermission perm) then 1 else 0);
+      (let code : Nat := (decideCatalog isS pOk);
+      (if (code =? 1) then 0x6f6b09636174616c6f67 else
+      (if (code =? 93) then 0x726566757365643a20636174616c6f672072657175697265732073686172656420636f6e74656e74 else
+      0x726566757365643a20756e6b6e6f776e20636174616c6f67207065726d697373696f6e)))))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x70696e) then
+      (let prefOk : Nat := (if ((17 <? (prim length rest : Nat)) && (VerdantUI.Protocol::startsWith rest 0x7374697463683a2f2f76657264616e742f)) then 1 else 0);
+      (let safeOk : Nat := (if (VerdantUI.Protocol::hasDotDot rest) then 0 else 1);
+      (if ((decidePin prefOk safeOk) =? 1) then 0x6f6b0970696e else 0x726566757365643a2070696e207265717569726573207374697463683a2f2f76657264616e742f20757269)))
+    else 0x726566757365643a20696e76616c696420696e7374616e63652076657262)))))))
+}
+\end{semanticmodule}
+\end{lexlean}

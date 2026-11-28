@@ -1,7 +1,7 @@
 {
-  "schema": "verdant-ui/gui-resources/1",
-  "holoAddress": "blake3:1412741d3a3be7da0a8bb199960ce5cd06ac8cf7efb83d2f079c9dc459c136c7",
-  "vectorsVerified": "29/29",
+  "schema": "verdant-ui/gui-resources/2",
+  "holoAddress": "blake3:e5ccf8b867fb32d9891e661bbabdc4b8d90b61eafd8ecd7f721dbe919cce9522",
+  "vectorsVerified": "61/61",
   "surfaces": [
     "home",
     "gallery",
@@ -10,12 +10,33 @@
     "preview",
     "details"
   ],
+  "journeys": [
+    "coordination",
+    "creator",
+    "approval",
+    "instances",
+    "mirror"
+  ],
+  "guiResourceUris": [
+    "verdant-ui://gui/coordination",
+    "verdant-ui://gui/creator",
+    "verdant-ui://gui/approval",
+    "verdant-ui://gui/instances",
+    "verdant-ui://gui/mirror"
+  ],
   "observerParity": true,
   "wcag22Criteria": [
     "2.4.2",
     "2.4.6",
     "3.3.1",
     "4.1.2"
+  ],
+  "iso9241_11Usability": true,
+  "iso9241_210DesignCycle": [
+    "context",
+    "requirements",
+    "solutions",
+    "evaluation"
   ],
   "registeredMediaTypes": [
     "picture",

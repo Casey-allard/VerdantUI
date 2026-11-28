@@ -2,6 +2,14 @@
 
 > Generated mechanically by `npm run studio:publish` from `model/release-ledger.json` and `model/features.json`.
 
+## v0.15.0 (2026-11-28)
+
+Verdant Bootstrap Custody (VE-82..VE-84): Byte-Exact STCH2_RS 4-of-8 Codec, OPFS Custody, WebRTC verdant-kernel-v1 Peer Exchange, & Offline-First PWA; Mirror-Only Distributed Hosting & Studio Governance: Lean-Proved Instance/Contributor/Mirror/Relay Modules, Local Node 22 Host, Mirror Publisher, & OTLP/JSONL Sink
+
+- **Engine Pin:** `afflom/verdant-engine@v2.22.4`
+- **Studio Pin:** `afflom/verdant-studio@77a336569643`
+- **Active Features:** `VUI-FEAT-001`, `VUI-FEAT-002`, `VUI-FEAT-003`, `VUI-FEAT-004`, `VUI-FEAT-005`, `VUI-FEAT-006`, `VUI-FEAT-007`, `VUI-FEAT-008`, `VUI-FEAT-009`, `VUI-FEAT-010`, `VUI-FEAT-011`, `VUI-FEAT-012`, `VUI-FEAT-013`, `VUI-FEAT-014`, `VUI-FEAT-015`, `VUI-FEAT-016`, `VUI-FEAT-017`, `VUI-FEAT-018`, `VUI-FEAT-019`, `VUI-FEAT-020`, `VUI-FEAT-021`, `VUI-FEAT-022`, `VUI-FEAT-023`
+
 ## v0.14.0 (2026-11-28)
 
 Lean-Proved VerdantUI Root Prism (verdant-ui.holo), Thin OTEL-Traced Host Substrate & Studio.Telemetry W3C Trace Parity; Unified Declarative Organ Registry, Mechanical MCP/WCAG/Facet Acceptance Gates & Zero-Dependency Chrome CDP Eval Harness

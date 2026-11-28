@@ -30,3 +30,4 @@ require_owner_decisions_register = true
 require_free_public_benefit_charter = true
 require_zero_user_facing_jargon = true
 require_explicit_refusal_no_fallbacks = true
+require_mirror_only_offline_hosting = true

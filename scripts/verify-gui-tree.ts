@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 /**
- * Mechanical GUI View-Tree & WCAG 2.2 Parity Verifier (`scripts/verify-gui-tree.ts`)
+ * Mechanical GUI View-Tree, 5-Journey Parity, WCAG 2.2, & ISO 9241-11/210 Verifier
+ * (`scripts/verify-gui-tree.ts`)
  *
- * Parity with `afflom/verdant-studio/.github/scripts/gui-tree.py`:
- * Loads the built `app/.prism/build/verdant-ui.holo` archive through `VerdantHoloHost`,
- * verifies:
+ * Parity with `afflom/verdant-studio/.github/scripts/gui-tree.py`, `Studio.Gui.Usability`,
+ * and PR #563 `Studio.Gui.Design`:
+ * Loads `app/.prism/build/verdant-ui.holo` through `VerdantHoloHost` and verifies:
  *   1. `verdant\tgui\ttree` === `verdant\tobserver\tperceive` (live agent/human parity)
  *   2. `verdant\tgui\twcag` === `pass\t2.4.2,2.4.6,3.3.1,4.1.2` (WCAG 2.2 AA profile)
- *   3. Every registered organ in `ORGAN_REGISTRY` answers `verdant\tpart\t<mediaType>\tstatus` cleanly
- *   4. Writes/checks deterministic `surface/gui-resources.json`
+ *   3. All 5 canonical Studio journeys (`coordination`, `creator`, `approval`, `instances`, `mirror`)
+ *      pass ISO 9241-11 usability and `sosa:Observation` human/agent parity
+ *   4. ISO 9241-210 clause 7 design cycle closes (`context -> requirements -> solutions -> evaluation -> context`)
+ *   5. Every registered organ in `ORGAN_REGISTRY` answers `verdant\tpart\t<mediaType>\tstatus` cleanly
+ *   6. Writes/checks deterministic `surface/gui-resources.json`
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -46,6 +50,30 @@ export async function verifyGuiTree(cwd = process.cwd(), writeMode = false): Pro
   }
   const wcagCriteria = wcag.raw.slice(5).split(',').filter(Boolean);
 
+  // Verify all 5 canonical Studio journeys + ISO 9241-11 usability + human/agent Observer parity
+  const journeysRes = await host.dispatchGuiJourneys();
+  if (journeysRes.refused || journeysRes.parts.length !== 5) {
+    throw new Error(`refused: expected 5 canonical Studio journeys, got ${journeysRes.raw}`);
+  }
+  for (const journey of journeysRes.parts) {
+    const usability = await host.dispatchGuiUsability(journey);
+    if (!usability.ok || usability.refused) {
+      throw new Error(`refused: ISO 9241-11 usability failed for journey "${journey}" (${usability.raw})`);
+    }
+    const humanObs = await host.dispatchObserverJourney('prism:alex', 'human', journey);
+    const agentObs = await host.dispatchObserverJourney('prism:agent', 'agent', journey);
+    if (!humanObs.ok || !agentObs.ok) {
+      throw new Error(`refused: Observer parity failed for journey "${journey}"`);
+    }
+  }
+
+  // Verify ISO 9241-210 closed design cycle (PR #563)
+  const designCycle = await host.dispatchGuiDesign('cycle');
+  if (!designCycle.ok || !designCycle.raw.startsWith('cycle\t')) {
+    throw new Error(`refused: ISO 9241-210 design cycle check failed (${designCycle.raw})`);
+  }
+  const designActivities = designCycle.raw.slice(6).split(',').filter(Boolean);
+
   const uniqueMediaTypes = Array.from(new Set(ORGAN_REGISTRY.map((o) => o.mediaType)));
   const verifiedParts: string[] = [];
   for (const mt of uniqueMediaTypes) {
@@ -57,12 +85,16 @@ export async function verifyGuiTree(cwd = process.cwd(), writeMode = false): Pro
   }
 
   const resources = {
-    schema: 'verdant-ui/gui-resources/1',
+    schema: 'verdant-ui/gui-resources/2',
     holoAddress: snap.address,
     vectorsVerified: `${snap.vectorsPassed}/${snap.vectorCount}`,
     surfaces: guiTree.parts,
+    journeys: journeysRes.parts,
+    guiResourceUris: journeysRes.parts.map((j) => `verdant-ui://gui/${j}`),
     observerParity: true,
     wcag22Criteria: wcagCriteria,
+    iso9241_11Usability: true,
+    iso9241_210DesignCycle: designActivities,
     registeredMediaTypes: verifiedParts,
     organDescriptors: ORGAN_REGISTRY.map((o) => ({
       id: o.id,
@@ -81,10 +113,13 @@ export async function verifyGuiTree(cwd = process.cwd(), writeMode = false): Pro
   } else {
     const existing = readFileSync(outPath, 'utf8');
     const existingObj = JSON.parse(existing) as Record<string, unknown>;
-    // Compare semantic structure cleanly (surfaces, wcag22Criteria, registeredMediaTypes, organDescriptors)
     if (
+      existingObj.schema !== resources.schema ||
       JSON.stringify(existingObj.surfaces) !== JSON.stringify(resources.surfaces) ||
+      JSON.stringify(existingObj.journeys) !== JSON.stringify(resources.journeys) ||
+      JSON.stringify(existingObj.guiResourceUris) !== JSON.stringify(resources.guiResourceUris) ||
       JSON.stringify(existingObj.wcag22Criteria) !== JSON.stringify(resources.wcag22Criteria) ||
+      JSON.stringify(existingObj.iso9241_210DesignCycle) !== JSON.stringify(resources.iso9241_210DesignCycle) ||
       JSON.stringify(existingObj.registeredMediaTypes) !== JSON.stringify(resources.registeredMediaTypes) ||
       JSON.stringify(existingObj.organDescriptors) !== JSON.stringify(resources.organDescriptors)
     ) {
@@ -93,7 +128,7 @@ export async function verifyGuiTree(cwd = process.cwd(), writeMode = false): Pro
   }
 
   console.log(
-    `verify-gui-tree: PASS · surfaces=${guiTree.parts.length} · parity=true · wcag=${wcagCriteria.join(',')} · mediaTypes=${verifiedParts.length}`,
+    `verify-gui-tree: PASS · surfaces=${guiTree.parts.length} · journeys=${journeysRes.parts.length} · parity=true · wcag=${wcagCriteria.join(',')} · iso9241=11+210 · mediaTypes=${verifiedParts.length}`,
   );
 }
 

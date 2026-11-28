@@ -29,22 +29,38 @@ definition{
 }
 
 definition{
-  name: findTabLoop,
-  parameters: [bs : Bytes, pos : Nat, fuel : Nat],
+  name: startsWith,
+  parameters: [bs : Bytes, prefixBytes : Bytes],
+  result: Bool,
+  body: (let pl : Nat := (prim length prefixBytes : Nat);
+    (let bl : Nat := (prim length bs : Nat);
+    (if (pl <=? bl) then (bytesEqAt bs prefixBytes 0 pl 128) else false)))
+}
+
+definition{
+  name: findCharLoop,
+  parameters: [bs : Bytes, code : Nat, pos : Nat, fuel : Nat],
   result: Nat,
   body: (match fuel
     | Nat.zero => pos
     | Nat.succ rest => (match (prim index bs pos : (Option UInt8))
       | Option.none => pos
-      | Option.some b => (if ((prim to_nat b : Nat) =? 9) then pos else (findTabLoop bs (pos + 1) rest)))),
+      | Option.some b => (if ((prim to_nat b : Nat) =? code) then pos else (findCharLoop bs code (pos + 1) rest)))),
   recursive_argument: fuel
+}
+
+definition{
+  name: findChar,
+  parameters: [bs : Bytes, code : Nat, start : Nat],
+  result: Nat,
+  body: (findCharLoop bs code start 256)
 }
 
 definition{
   name: findTab,
   parameters: [bs : Bytes, start : Nat],
   result: Nat,
-  body: (findTabLoop bs start 256)
+  body: (findChar bs 9 start)
 }
 
 definition{
@@ -75,6 +91,110 @@ definition{
   parameters: [bs : Bytes],
   result: Nat,
   body: (if (bytesEq bs 0x31) then 1 else 0)
+}
+
+definition{
+  name: parseDigitsNat,
+  parameters: [bs : Bytes, pos : Nat, len : Nat, acc : Nat, fuel : Nat],
+  result: (Option Nat),
+  body: (match fuel
+    | Nat.zero => (if (len <=? pos) then (ctor Option.some [Nat] acc) else (ctor Option.none [Nat]))
+    | Nat.succ rest => (if (len <=? pos) then (ctor Option.some [Nat] acc) else (match (prim index bs pos : (Option UInt8))
+      | Option.none => (ctor Option.none [Nat])
+      | Option.some b => (let c : Nat := (prim to_nat b : Nat); (if ((48 <=? c) && (c <=? 57)) then (parseDigitsNat bs (pos + 1) len ((prim multiply acc 10 : Nat) + (prim subtract c 48 : Nat)) rest) else (ctor Option.none [Nat])))))),
+  recursive_argument: fuel
+}
+
+definition{
+  name: parseNatBytes,
+  parameters: [bs : Bytes],
+  result: (Option Nat),
+  body: (let len : Nat := (prim length bs : Nat); (if (len =? 0) then (ctor Option.none [Nat]) else (parseDigitsNat bs 0 len 0 24)))
+}
+
+definition{
+  name: isHexLower,
+  parameters: [c : Nat],
+  result: Bool,
+  body: (((48 <=? c) && (c <=? 57)) || ((97 <=? c) && (c <=? 102)))
+}
+
+definition{
+  name: hexSpanOk,
+  parameters: [bs : Bytes, pos : Nat, rem : Nat],
+  result: Bool,
+  body: (match rem
+    | Nat.zero => true
+    | Nat.succ rest => (match (prim index bs pos : (Option UInt8))
+      | Option.none => false
+      | Option.some b => ((isHexLower (prim to_nat b : Nat)) && (hexSpanOk bs (pos + 1) rest)))),
+  recursive_argument: rem
+}
+
+definition{
+  name: isPrismId,
+  parameters: [bs : Bytes],
+  result: Bool,
+  body: ((6 <? (prim length bs : Nat)) && (startsWith bs 0x707269736d3a))
+}
+
+definition{
+  name: isBlake3Digest,
+  parameters: [bs : Bytes],
+  result: Bool,
+  body: (((prim length bs : Nat) =? 71) && ((startsWith bs 0x626c616b65333a) && (hexSpanOk bs 7 64)))
+}
+
+definition{
+  name: hasDotDotLoop,
+  parameters: [bs : Bytes, pos : Nat, fuel : Nat],
+  result: Bool,
+  body: (match fuel
+    | Nat.zero => false
+    | Nat.succ rest => (match (prim index bs pos : (Option UInt8))
+      | Option.none => false
+      | Option.some b0 => (match (prim index bs (pos + 1) : (Option UInt8))
+        | Option.none => false
+        | Option.some b1 => (if (((prim to_nat b0 : Nat) =? 46) && ((prim to_nat b1 : Nat) =? 46)) then true else (hasDotDotLoop bs (pos + 1) rest))))),
+  recursive_argument: fuel
+}
+
+definition{
+  name: hasDotDot,
+  parameters: [bs : Bytes],
+  result: Bool,
+  body: (hasDotDotLoop bs 0 128)
+}
+
+definition{
+  name: isSemverPart,
+  parameters: [bs : Bytes],
+  result: Bool,
+  body: (let len : Nat := (prim length bs : Nat);
+    (match (parseNatBytes bs)
+      | Option.none => false
+      | Option.some n => (if (len =? 1) then true else (match (prim index bs 0 : (Option UInt8))
+        | Option.none => false
+        | Option.some b => (not ((prim to_nat b : Nat) =? 48))))))
+}
+
+definition{
+  name: isSemver,
+  parameters: [bs : Bytes],
+  result: Bool,
+  body: (let len : Nat := (prim length bs : Nat);
+    (let d1 : Nat := (findChar bs 46 0);
+    (if (len <=? d1) then false else
+    (let p1 : Bytes := (sliceBetween bs 0 d1);
+    (let s2 : Nat := (d1 + 1);
+    (let d2 : Nat := (findChar bs 46 s2);
+    (if (len <=? d2) then false else
+    (let p2 : Bytes := (sliceBetween bs s2 d2);
+    (let s3 : Nat := (d2 + 1);
+    (let d3 : Nat := (findChar bs 46 s3);
+    (if (d3 <? len) then false else
+    (let p3 : Bytes := (sliceBetween bs s3 len);
+    ((isSemverPart p1) && ((isSemverPart p2) && (isSemverPart p3)))))))))))))))
 }
 \end{semanticmodule}
 \end{lexlean}

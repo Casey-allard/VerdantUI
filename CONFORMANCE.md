@@ -102,6 +102,23 @@ The three honesty levels (R2):
 | `VUI-TELEMETRY-ZERO-REFUSE-01` | `build` | W3C traceparent with all-zero trace-id or parent-id is explicitly refused by name | `VerdantUI.Telemetry.zero_trace_or_parent_refused`, refuses with `refused: traceparent zero trace or parent id` |
 | `VUI-TELEMETRY-TIMING-REFUSE-01` | `build` | OTEL spans whose end timestamp precedes their start timestamp are explicitly refused by name | `VerdantUI.Telemetry.end_before_start_refused`, refuses with `refused: span end before start` |
 
+## hosting
+
+| ID | Level | Statement | Evidence |
+| --- | --- | --- | --- |
+| `VUI-HOST-01` | `build` | GitHub is strictly a write-only mirror and never accepted as the sole runtime host (Studio.Instance / VE-77 parity) | `VerdantUI.Instance.refuses_github_mirror_only`, `VerdantUI.Instance.accepts_browser_or_phone_host`, refuses with `refused: github is mirror only` |
+| `VUI-HOST-02` | `build` | Only instances of the same Prism ID synchronize directly; cross-identity sync is refused explicitly (VE-24 parity) | `VerdantUI.Instance.same_prism_id_sync_allowed`, `VerdantUI.Instance.cross_prism_id_sync_refused`, refuses with `refused: cross prism-id sync forbidden` |
+| `VUI-HOST-03` | `build` | Private instance data is readable only by its owner while shared data is readable by subscribers | `VerdantUI.Instance.private_data_owner_only`, `VerdantUI.Instance.shared_data_readable`, refuses with `refused: private data owner only` |
+| `VUI-HOST-04` | `build` | Shared catalogs explicitly refuse publishing private content (Studio.SharedCatalog parity) | `VerdantUI.Instance.catalog_publish_refuses_private`, refuses with `refused: catalog requires shared content` |
+| `VUI-HOST-05` | `build` | Verdant history and service pins require canonical stitch://verdant/ URIs (verdant/git-history-pin/2 VE-82 parity) | `VerdantUI.Instance.pin_uri_requires_stitch_verdant_prefix`, refuses with `refused: pin requires stitch://verdant/ uri` |
+| `VUI-CONTRIB-01` | `build` | Linked agent standing is required for coordination and change approvals, and only the maintainer decides approvals (Studio.Agent.Contributor parity) | `VerdantUI.Contributor.linked_agent_has_standing`, `VerdantUI.Contributor.unlinked_agent_refused`, `VerdantUI.Contributor.unlinked_pair_never_sends`, `VerdantUI.Contributor.only_maintainer_decides_approval`, refuses with `refused: unlinked agent` |
+| `VUI-MIRROR-01` | `build` | Only the maintainer publishes outward to the GitHub mirror and only when all local gates pass (Studio.Gui.Mirror parity) | `VerdantUI.Mirror.only_maintainer_publishes_mirror`, `VerdantUI.Mirror.all_gates_passed_cuts_mirror_release`, refuses with `refused: only maintainer publishes mirror` |
+| `VUI-MIRROR-02` | `build` | Failed or zero local verification gates hold any mirror release (Studio.Runtime.judge parity) | `VerdantUI.Mirror.failed_gate_holds_mirror`, `VerdantUI.Mirror.zero_gates_holds_mirror`, refuses with `refused: mirror gates failed` |
+| `VUI-RELAY-01` | `build` | Stitch sealed relay holds incomplete messages until all frames and bytes are assembled (Stitch.Relay ready) | `VerdantUI.Relay.assembled_verified_relay_admits_signed_call`, `VerdantUI.Relay.incomplete_frames_held`, refuses with `refused: relay not assembled` |
+| `VUI-RELAY-02` | `build` | Stitch sealed relay refuses delivery when digest, UTF-8, envelope, session, or consent verification fails (Stitch.Relay deliveryAllowed) | `VerdantUI.Relay.unverified_factor_refused`, refuses with `refused: relay checks unverified` |
+| `VUI-RELAY-03` | `build` | Signed MCP transport enforces audience verdant-ui, unseen replay nonces, 60-second clock window, and granted tool scope | `VerdantUI.Relay.wrong_audience_refused`, `VerdantUI.Relay.replay_nonce_refused`, `VerdantUI.Relay.stale_60s_window_refused`, `VerdantUI.Relay.ungranted_scope_refused`, refuses with `refused: wrong mcp audience` |
+| `VUI-DESIGN-01` | `build` | ISO 9241-210 human-centred design activities form one closed iterative cycle across context, requirements, solutions, and evaluation | `VerdantUI.Gui.design_cycle_closes` |
+
 ## Cited authorities
 
 An authority is cited, never re-derived: what it states is not claimed as established here, so the claim that reproduces it stays `some-true`.
@@ -121,7 +138,8 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `JSON-SCHEMA-2020-12` | JSON Schema Draft 2020-12 — typed declarative weight schemas and Prism tool stream contracts | `VUI-STUDIO-01` |
 | `DORA-METRICS` | DORA 2024 — fast automated CI/CD (~60s GitHub Pages publish), automated upstream tracking, and deterministic semantic releases | `VUI-PAGES-01`, `VUI-LIFECYCLE-01` |
 | `W3C-TRACE-CONTEXT-1` | W3C Trace Context 1.0 — 55-byte lowercase hex traceparent (version-trace-id-parent-id-flags), rejecting version ff and all-zero trace/parent IDs | `VUI-TELEMETRY-01`, `VUI-TELEMETRY-VER-REFUSE-01`, `VUI-TELEMETRY-ZERO-REFUSE-01` |
-| `OTEL-SEMCONV-1.37.0` | OpenTelemetry Semantic Conventions 1.37.0 + OTLP 1.11.1 — standard service.*, error.type, and monotonic span timing export | `VUI-TELEMETRY-01`, `VUI-TELEMETRY-TIMING-REFUSE-01` |
+| `OTEL-SEMCONV-1.37.0` | OpenTelemetry Semantic Conventions 1.37.0 + OTLP 1.11.1 + OTel 1.60.0 File Exporter — standard service.*, user.id, error.type, monotonic span timing, and newline-delimited OTLP/JSON export | `VUI-TELEMETRY-01`, `VUI-TELEMETRY-TIMING-REFUSE-01` |
+| `MCP-SCHEMA-2026-07-28` | MCP-SCHEMA-2026-07-28 — closed tool input schemas, _meta instance audience binding, and CallToolResult isError refusal semantics | `VUI-RELAY-01`, `VUI-RELAY-02`, `VUI-RELAY-03` |
 
 ## Claims that are not conformance IDs
 

@@ -1,29 +1,39 @@
 #!/usr/bin/env node
 /**
- * GitHub Pages Build Integrity Verifier (`scripts/verify-pages.ts`)
+ * VerdantUI Mirror & VE-84 Sharded Bundle Integrity Verifier (`scripts/verify-pages.ts`)
  *
- * Fast static verification of the assembled `dist/` bundle before deployment:
+ * Verifies the assembled `dist/` bundle before local hosting or mirror publishing:
  *   1. Confirms all required static outputs exist (`index.html`, `404.html`, `.nojekyll`,
- *      `coi-serviceworker.js`, `models/stories260K.gguf`, `app.json`, `manifest.webmanifest`).
- *   2. Verifies `index.html` uses relative paths (`./`) safe for GitHub Pages subpath hosting,
- *      registers `./coi-serviceworker.js`, and every local `<script>` / `<link>` resolves on disk.
- *   3. Verifies `coi-serviceworker.js` sets COOP (`same-origin`) and COEP headers for
- *      `SharedArrayBuffer` multi-threaded WASM SIMD.
- *   4. Confirms built JS chunks include the multi-core compute worker and zero `navigator.gpu`
- *      or server-runtime references.
+ *      `coi-serviceworker.js`, `app.json`, `manifest.webmanifest`, `precache-manifest.json`,
+ *      `verdant-pin.json`, `generated/service-pins.json`, `models/stories260K.gguf`,
+ *      `holos/verdant-ui.holo`, `prism-toolchain/*`).
+ *   2. Verifies `index.html` uses relative paths (`./`) safe for subpath mirrors and local hosts.
+ *   3. Verifies `coi-serviceworker.js` sets COOP/COEP headers AND offline precaching.
+ *   4. Verifies every entry in `dist/precache-manifest.json` exists on disk with matching SHA-256.
+ *   5. VE-84 Parity-Only Rebuild Gate: parses `dist/verdant-pin.json` (`verdant/git-history-pin/2`)
+ *      and `dist/generated/service-pins.json` and rebuilds the kernel capsule AND every service Prism
+ *      (`holo`, `models`, `toolchain`) from its 4 parity shards (`shard-4..7.stch`) ALONE, verifying
+ *      exact SHA-256 match against each pin.
+ *   6. Enforces zero `navigator.gpu`, zero server capability refs, and ISO-25010 JS bundle budgets.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import {
+  parseKernelPin,
+  recoverStch2KofN,
+  type ServicePrismPin,
+} from '../src/engine/stitchKernelCustody';
 
 function fail(message: string): never {
   console.error(`verify-pages: REFUSED — ${message}`);
   process.exit(1);
 }
 
-export function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): void {
+export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): Promise<void> {
   const distDir = resolve(cwd, distArg);
   if (!existsSync(distDir)) {
     fail(`Build directory not found: ${distDir}`);
@@ -34,8 +44,12 @@ export function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): void {
     '404.html',
     '.nojekyll',
     'coi-serviceworker.js',
+    'icon.svg',
     'app.json',
     'manifest.webmanifest',
+    'precache-manifest.json',
+    'verdant-pin.json',
+    'generated/service-pins.json',
     'models/stories260K.gguf',
     'holos/verdant-ui.holo',
     'prism-toolchain/evaluator.wasm',
@@ -66,7 +80,7 @@ export function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): void {
       continue;
     }
     if (ref.startsWith('/')) {
-      fail(`Root-absolute reference "${ref}" in dist/index.html breaks GitHub Pages subpath hosting`);
+      fail(`Root-absolute reference "${ref}" in dist/index.html breaks subpath mirror hosting`);
     }
     const cleanRel = ref.replace(/^\.\//, '').split(/[?#]/)[0];
     if (!existsSync(join(distDir, cleanRel))) {
@@ -78,9 +92,62 @@ export function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): void {
   const coiSw = readFileSync(join(distDir, 'coi-serviceworker.js'), 'utf8');
   if (
     !coiSw.includes('Cross-Origin-Opener-Policy') ||
-    !coiSw.includes('Cross-Origin-Embedder-Policy')
+    !coiSw.includes('Cross-Origin-Embedder-Policy') ||
+    !coiSw.includes('precache-manifest.json')
   ) {
-    fail('dist/coi-serviceworker.js is missing COOP/COEP headers');
+    fail('dist/coi-serviceworker.js is missing COOP/COEP headers or offline precaching');
+  }
+
+  // Verify offline PWA precache manifest integrity
+  const precache = JSON.parse(readFileSync(join(distDir, 'precache-manifest.json'), 'utf8')) as {
+    cacheName?: string;
+    entries?: Array<{ url: string; sha256: string; bytes: number }>;
+  };
+  if (!precache.cacheName?.startsWith('verdant-ui-shell-') || !Array.isArray(precache.entries) || precache.entries.length === 0) {
+    fail('dist/precache-manifest.json is malformed');
+  }
+  const precacheUrls = new Set<string>();
+  for (const entry of precache.entries) {
+    precacheUrls.add(entry.url);
+    const rel = entry.url === './' ? 'index.html' : entry.url.replace(/^\.\//, '');
+    const full = join(distDir, rel);
+    if (!existsSync(full)) {
+      fail(`Precache entry missing on disk: ${entry.url}`);
+    }
+    const actualSha = createHash('sha256').update(readFileSync(full)).digest('hex');
+    if (actualSha !== entry.sha256) {
+      fail(`Precache SHA-256 mismatch for ${entry.url}`);
+    }
+  }
+  if (!precacheUrls.has('./holos/verdant-ui.holo') || !precacheUrls.has('./models/stories260K.gguf')) {
+    fail('precache-manifest.json must include ./holos/verdant-ui.holo and ./models/stories260K.gguf for offline boot');
+  }
+
+  // VE-82 / VE-84: Verify verdant-pin.json + rebuild kernel & every service Prism from parity shards ALONE!
+  const kernelPin = parseKernelPin(readFileSync(join(distDir, 'verdant-pin.json'), 'utf8'));
+  const kernelParityShards = (kernelPin.shardFiles ?? [])
+    .slice(kernelPin.dataShardsK)
+    .map((f) => new Uint8Array(readFileSync(join(distDir, 'shards', f))));
+  const rebuiltKernel = await recoverStch2KofN(kernelParityShards);
+  if (rebuiltKernel.manifestRootHex !== kernelPin.capsuleKappa) {
+    fail('VE-84 kernel parity-only rebuild kappa mismatch');
+  }
+
+  const servicePins = JSON.parse(
+    readFileSync(join(distDir, 'generated/service-pins.json'), 'utf8'),
+  ) as Record<string, ServicePrismPin>;
+  const serviceNames = Object.keys(servicePins);
+  if (serviceNames.length === 0) {
+    fail('generated/service-pins.json carries zero service Prisms');
+  }
+  for (const [part, sp] of Object.entries(servicePins)) {
+    const parityShards = sp.shardFiles
+      .slice(sp.dataShardsK)
+      .map((f) => new Uint8Array(readFileSync(join(distDir, 'shards', f))));
+    const rebuilt = await recoverStch2KofN(parityShards);
+    if (rebuilt.manifestRootHex !== sp.capsuleKappa) {
+      fail(`VE-84 service Prism "${part}" parity-only rebuild kappa mismatch`);
+    }
   }
 
   const assetsDir = join(distDir, 'assets');
@@ -137,7 +204,7 @@ export function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): void {
   }
 
   console.log(
-    `verify-pages: PASS · refs=${checkedRefs} · js_chunks=${jsFiles.length} (${(totalJsBytes / 1024).toFixed(1)} KiB) · workers=inference+compute · coi=COOP/COEP`,
+    `verify-pages: PASS · refs=${checkedRefs} · js_chunks=${jsFiles.length} (${(totalJsBytes / 1024).toFixed(1)} KiB) · offline=${precache.entries.length} · parity_rebuilt=[kernel,${serviceNames.join(',')}] · coi=COOP/COEP`,
   );
 }
 
@@ -146,5 +213,7 @@ const isMain =
   resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
 if (isMain) {
-  verifyPagesBundle(process.argv[2] ?? 'dist');
+  verifyPagesBundle(process.argv[2] ?? 'dist').catch((err) => {
+    fail(err instanceof Error ? err.message : String(err));
+  });
 }

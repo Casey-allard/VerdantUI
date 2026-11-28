@@ -588,14 +588,19 @@ export class ObserverStreamBus {
   }
 
   /** Exports recent spans and events in standard OTLP/JSON 1.x format. */
-  toOtlpJson(endpointId?: string): {
+  toOtlpJson(
+    endpointId?: string,
+    identity?: { readonly actorPrismId?: string; readonly instanceId?: string; readonly serviceVersion?: string },
+  ): {
     readonly resourceSpans: readonly unknown[];
     readonly resourceLogs: readonly unknown[];
   } {
     const resource = {
       attributes: toOtlpAttributes({
         'service.name': 'verdant-ui',
-        'service.version': '0.14.0',
+        'service.version': identity?.serviceVersion ?? '0.15.0',
+        ...(identity?.instanceId ? { 'service.instance.id': identity.instanceId } : {}),
+        ...(identity?.actorPrismId ? { 'user.id': identity.actorPrismId } : {}),
       }),
     };
     const scope = { name: 'verdant-ui.observer-bus', version: '1.0.0' };
@@ -645,5 +650,69 @@ export class ObserverStreamBus {
       resourceSpans: [{ resource, scopeSpans: [{ scope, spans }] }],
       resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords }] }],
     };
+  }
+
+  /**
+   * Exports W3C OTLP/JSON Lines (`OTEL-SPEC-1.60.0-FILE-EXPORTER`, `Studio.Telemetry` `VS-250..258`):
+   * one JSON object per line (`resourceSpans`, `resourceLogs`, `resourceMetrics`) attributed to
+   * `service.name = "verdant-ui"`, `service.instance.id`, and `user.id = prism:<actor>`.
+   */
+  exportOtlpJsonLines(opts?: {
+    readonly actorPrismId?: string;
+    readonly instanceId?: string;
+    readonly endpointId?: string;
+    readonly serviceVersion?: string;
+  }): string {
+    const otlp = this.toOtlpJson(opts?.endpointId, {
+      actorPrismId: opts?.actorPrismId ?? 'prism:owner',
+      instanceId: opts?.instanceId ?? 'browser-local',
+      serviceVersion: opts?.serviceVersion ?? '0.15.0',
+    });
+    const recentSpans = this.getRecentSpans(opts?.endpointId);
+    const refusalCount = recentSpans.filter(
+      (s) => s.status === 'error' || s.attributes['error.type'] === 'refusal' || s.attributes['verdant.holo_refused'] === true,
+    ).length;
+    const nowNano = msToUnixNano(Date.now());
+    const resourceMetrics = [
+      {
+        resource: {
+          attributes: toOtlpAttributes({
+            'service.name': 'verdant-ui',
+            'service.version': opts?.serviceVersion ?? '0.15.0',
+            'service.instance.id': opts?.instanceId ?? 'browser-local',
+            'user.id': opts?.actorPrismId ?? 'prism:owner',
+          }),
+        },
+        scopeMetrics: [
+          {
+            scope: { name: 'verdant-ui.observer-bus', version: '1.0.0' },
+            metrics: [
+              {
+                name: 'verdant.operations.total',
+                sum: {
+                  isMonotonic: true,
+                  aggregationTemporality: 2,
+                  dataPoints: [{ timeUnixNano: nowNano, asInt: String(recentSpans.length) }],
+                },
+              },
+              {
+                name: 'verdant.refusals.total',
+                sum: {
+                  isMonotonic: true,
+                  aggregationTemporality: 2,
+                  dataPoints: [{ timeUnixNano: nowNano, asInt: String(refusalCount) }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    return [
+      JSON.stringify({ resourceSpans: otlp.resourceSpans }),
+      JSON.stringify({ resourceLogs: otlp.resourceLogs }),
+      JSON.stringify({ resourceMetrics }),
+    ].join('\n') + '\n';
   }
 }

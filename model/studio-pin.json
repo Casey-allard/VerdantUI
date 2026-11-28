@@ -4,7 +4,7 @@
   "repository": "afflom/verdant-studio",
   "branch": "main",
   "commit": "77a336569643eb51316d31cdfa6d34bc176b53bd",
-  "pinnedAt": "2026-11-28T14:12:36.730Z",
+  "pinnedAt": "2026-11-28T19:43:03.746Z",
   "registers": [
     {
       "idPrefix": "VERDANT-STUDIO-AUTHORITIES-",
@@ -23,6 +23,42 @@
       "path": "model/admissions.json",
       "mediaType": "application/json",
       "sha256": "ffabe2d18ab59efec4ac1cb33004e70d7cb675d422eedebe5c75b16c677db9c5"
+    },
+    {
+      "idPrefix": "VERDANT-STUDIO-INSTANCE-",
+      "path": "app/src/Studio/Instance.lex.tex",
+      "mediaType": "text/plain",
+      "sha256": "dd09c1d163d42841969c827377957cb9dc5253883bedc5ab137994a8afba3330"
+    },
+    {
+      "idPrefix": "VERDANT-STUDIO-CONTRIBUTOR-",
+      "path": "app/src/Studio/Agent/Contributor.lex.tex",
+      "mediaType": "text/plain",
+      "sha256": "7710dafe3e318f2bd1e8296b6fe1cef95c5d6762a73b09de2cc2d72e38a4a743"
+    },
+    {
+      "idPrefix": "VERDANT-STUDIO-MIRROR-",
+      "path": "app/src/Studio/Gui/Mirror.lex.tex",
+      "mediaType": "text/plain",
+      "sha256": "febdc07cca076ec48853ab767f342e6a8da49dd226c4076d9b2bbad31dae143f"
+    },
+    {
+      "idPrefix": "VERDANT-STUDIO-TRANSPORT-",
+      "path": "app/src/Studio/Agent/Interface/Transport.lex.tex",
+      "mediaType": "text/plain",
+      "sha256": "522fe9122ba20a9207ab1ab2b0c6bd04e3da1814c2c8ab1fcbe75dd261d1f3da"
+    },
+    {
+      "idPrefix": "VERDANT-STUDIO-TELEMETRY-",
+      "path": "app/src/Studio/Telemetry.lex.tex",
+      "mediaType": "text/plain",
+      "sha256": "23e34891092587fbd86c8a8fe7a2914fbd2e36003b2579a0b0bf0fec5cbaa8d6"
+    },
+    {
+      "idPrefix": "VERDANT-STUDIO-MCP-SURFACE-",
+      "path": "surface/mcp-tools.json",
+      "mediaType": "application/json",
+      "sha256": "979823ccac1716a4650169ef8313adb4e882dbe5ab74c7ae05f45c182cbad3f4"
     }
   ]
 }

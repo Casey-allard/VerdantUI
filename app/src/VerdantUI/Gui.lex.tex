@@ -37,12 +37,61 @@ theorem{
 }
 
 definition{
+  name: nextDesignActivity,
+  parameters: [stage : Nat],
+  result: Nat,
+  body: (if (stage =? 0) then 1 else (if (stage =? 1) then 2 else (if (stage =? 2) then 3 else 0)))
+}
+
+definition{
+  name: breaks_design_cycle_closes,
+  parameters: [],
+  result: Bool,
+  body: (not ((nextDesignActivity (nextDesignActivity (nextDesignActivity (nextDesignActivity 0)))) =? 0))
+}
+
+theorem{
+  name: design_cycle_closes,
+  parameters: [],
+  statement: ((breaks_design_cycle_closes) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_design_cycle_closes, nextDesignActivity]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: isKnownJourney,
+  parameters: [j : Bytes],
+  result: Bool,
+  body: ((VerdantUI.Protocol::bytesEq j 0x636f6f7264696e6174696f6e) || ((VerdantUI.Protocol::bytesEq j 0x63726561746f72) || ((VerdantUI.Protocol::bytesEq j 0x617070726f76616c) || ((VerdantUI.Protocol::bytesEq j 0x696e7374616e636573) || (VerdantUI.Protocol::bytesEq j 0x6d6972726f72)))))
+}
+
+definition{
+  name: handleDesign,
+  parameters: [arg : Bytes],
+  result: Bytes,
+  body: (if (VerdantUI.Protocol::bytesEq arg 0x6379636c65) then 0x6379636c6509636f6e746578742c726571756972656d656e74732c736f6c7574696f6e732c6576616c756174696f6e else
+    (if (VerdantUI.Protocol::bytesEq arg 0x636f6e74657874) then 0x6e65787409726571756972656d656e7473 else
+    (if (VerdantUI.Protocol::bytesEq arg 0x726571756972656d656e7473) then 0x6e65787409736f6c7574696f6e73 else
+    (if (VerdantUI.Protocol::bytesEq arg 0x736f6c7574696f6e73) then 0x6e657874096576616c756174696f6e else
+    (if (VerdantUI.Protocol::bytesEq arg 0x6576616c756174696f6e) then 0x6e65787409636f6e74657874 else
+    0x726566757365643a20756e6b6e6f776e2064657369676e206163746976697479)))))
+}
+
+definition{
   name: handleGui,
   parameters: [args : Bytes],
   result: Bytes,
-  body: (if (VerdantUI.Protocol::bytesEq args 0x74726565) then (canonicalTree) else
+  body: (let verb : Bytes := (VerdantUI.Protocol::field0 args);
+    (let rest : Bytes := (VerdantUI.Protocol::afterField0 args);
+    (if (VerdantUI.Protocol::bytesEq args 0x74726565) then (canonicalTree) else
     (if (VerdantUI.Protocol::bytesEq args 0x77636167) then 0x7061737309322e342e322c322e342e362c332e332e312c342e312e32 else
-    0x726566757365643a20756e6b6e6f776e206775692073757266616365))
+    (if (VerdantUI.Protocol::bytesEq args 0x6a6f75726e657973) then 0x6a6f75726e65797309636f6f7264696e6174696f6e2c63726561746f722c617070726f76616c2c696e7374616e6365732c6d6972726f72 else
+    (if (VerdantUI.Protocol::bytesEq verb 0x75736162696c697479) then
+      (if (isKnownJourney rest) then 0x706173730969736f393234312d3131096566666563746976656e6573732c656666696369656e63792c736174697366616374696f6e else 0x726566757365643a20756e6b6e6f776e206a6f75726e6579)
+    else (if (VerdantUI.Protocol::bytesEq verb 0x64657369676e) then (handleDesign rest) else
+    0x726566757365643a20756e6b6e6f776e206775692073757266616365)))))))
 }
 \end{semanticmodule}
 \end{lexlean}

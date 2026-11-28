@@ -1,31 +1,90 @@
 /**
- * VerdantUI Cross-Origin Isolation Service Worker (COOP/COEP).
+ * VerdantUI Cross-Origin Isolation & Offline-First PWA Service Worker (`public/coi-serviceworker.js`).
  *
- * Enables `window.crossOriginIsolated === true` and `SharedArrayBuffer` on static hosts
- * without custom HTTP response headers (such as GitHub Pages), unlocking VerdantUI's
- * zero-copy multi-threaded WASM Relaxed-SIMD VNNI thread pool (`VTensorThreadPool`).
+ * Guarantees two invariants simultaneously:
+ *   1. Cross-Origin Isolation (`COOP: same-origin`, `COEP: credentialless` / `require-corp`)
+ *      unlocking `window.crossOriginIsolated === true` and `SharedArrayBuffer` on static mirrors
+ *      (like GitHub Pages) and offline reloads alike.
+ *   2. 100% Offline-First Survival: precaches every local asset listed in `./precache-manifest.json`
+ *      under a versioned `verdant-ui-shell-<rev>` cache so desktop browsers and mobile phones keep
+ *      booting and running VerdantUI identically even when GitHub or the network is unreachable.
  *
  * Design guarantees:
- * - Zero overhead in dev/preview or hosts already sending COOP/COEP headers (complete no-op).
- * - Only intercepts same-origin requests so multi-GB Hugging Face GGUF downloads and HTTP
- *   Range streams bypass the service worker completely.
- * - Uses `Cross-Origin-Embedder-Policy: credentialless` by default with automatic one-shot
- *   fallback to `require-corp` for browsers that only recognize `require-corp`, bounded by a
- *   strict `sessionStorage` reload guard so it can never loop.
+ * - Never proxies cross-origin requests (multi-GB Hugging Face streams bypass completely).
+ * - Never caches dynamic local-host API endpoints (`/_verdant/*`).
+ * - Registers silently in the background (zero reload) when `window.crossOriginIsolated` is already
+ *   true (e.g., on `npm run host`), so offline precaching activates everywhere.
  */
 (() => {
   const COEP_MODE_CREDENTIALLESS = 'credentialless';
   const COEP_MODE_REQUIRE_CORP = 'require-corp';
+  const CACHE_PREFIX = 'verdant-ui-shell-';
 
   if (typeof window === 'undefined') {
     let coepMode = COEP_MODE_CREDENTIALLESS;
+    let activeCacheName = `${CACHE_PREFIX}default`;
 
-    self.addEventListener('install', () => {
-      self.skipWaiting();
+    const withIsolationHeaders = (response) => {
+      if (!response || response.status === 0) return response;
+      const headers = new Headers(response.headers);
+      headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+      headers.set('Cross-Origin-Embedder-Policy', coepMode);
+      headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    };
+
+    const precacheShell = async () => {
+      try {
+        const res = await fetch('./precache-manifest.json', { cache: 'no-store' });
+        if (!res.ok) return;
+        const manifest = await res.json();
+        if (manifest && typeof manifest.cacheName === 'string' && manifest.cacheName.startsWith(CACHE_PREFIX)) {
+          activeCacheName = manifest.cacheName;
+        }
+        const entries = Array.isArray(manifest?.entries) ? manifest.entries : [];
+        const urls = entries
+          .map((e) => (typeof e === 'string' ? e : e?.url))
+          .filter((u) => typeof u === 'string' && u.length > 0);
+        if (urls.length === 0) return;
+        const cache = await caches.open(activeCacheName);
+        await Promise.all(
+          urls.map(async (url) => {
+            try {
+              const assetRes = await fetch(url, { cache: 'reload' });
+              if (assetRes.ok) {
+                await cache.put(url, assetRes.clone());
+              }
+            } catch {
+              // Individual optional asset fetch failure must not abort SW install
+            }
+          }),
+        );
+      } catch {
+        // Dev server without precache-manifest.json still keeps COOP/COEP active
+      }
+    };
+
+    self.addEventListener('install', (event) => {
+      event.waitUntil(precacheShell().then(() => self.skipWaiting()));
     });
 
     self.addEventListener('activate', (event) => {
-      event.waitUntil(self.clients.claim());
+      event.waitUntil(
+        caches
+          .keys()
+          .then((keys) =>
+            Promise.all(
+              keys
+                .filter((k) => k.startsWith(CACHE_PREFIX) && k !== activeCacheName)
+                .map((k) => caches.delete(k)),
+            ),
+          )
+          .then(() => self.clients.claim()),
+      );
     });
 
     self.addEventListener('message', (event) => {
@@ -35,8 +94,13 @@
           event.data.mode === COEP_MODE_REQUIRE_CORP
             ? COEP_MODE_REQUIRE_CORP
             : COEP_MODE_CREDENTIALLESS;
+      } else if (event.data.type === 'verdant-precache-refresh') {
+        event.waitUntil(precacheShell());
       }
     });
+
+    const isImmutableStaticPath = (pathname) =>
+      /\/(?:assets|holos|models|prism-toolchain|shards)\//.test(pathname);
 
     self.addEventListener('fetch', (event) => {
       const request = event.request;
@@ -45,8 +109,12 @@
       }
 
       const url = new URL(request.url);
-      // Never proxy cross-origin requests (multi-GB Hugging Face GGUF streams, CDN fonts, etc.).
+      // Never proxy cross-origin requests (multi-GB Hugging Face streams, etc.).
       if (url.origin !== self.location.origin) {
+        return;
+      }
+      // Never cache or rewrite dynamic local host API endpoints (`/_verdant/*`) or non-GET requests.
+      if (url.pathname.startsWith('/_verdant/') || request.method !== 'GET') {
         return;
       }
 
@@ -55,21 +123,41 @@
           ? new Request(request, { credentials: 'omit' })
           : request;
 
+      if (isImmutableStaticPath(url.pathname)) {
+        event.respondWith(
+          caches.match(request).then((cached) => {
+            if (cached) return withIsolationHeaders(cached.clone());
+            return fetch(fetchRequest).then((response) => {
+              if (response.ok && response.status === 200) {
+                const clone = response.clone();
+                void caches.open(activeCacheName).then((c) => c.put(request, clone));
+              }
+              return withIsolationHeaders(response);
+            });
+          }),
+        );
+        return;
+      }
+
+      // Navigation & mutable manifests: network-first with full offline cache fallback.
       event.respondWith(
-        fetch(fetchRequest).then((response) => {
-          if (response.status === 0) {
-            return response;
-          }
-          const headers = new Headers(response.headers);
-          headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-          headers.set('Cross-Origin-Embedder-Policy', coepMode);
-          headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-          return new Response(response.body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers,
-          });
-        }),
+        fetch(fetchRequest)
+          .then((response) => {
+            if (response.ok && response.status === 200) {
+              const clone = response.clone();
+              void caches.open(activeCacheName).then((c) => c.put(request, clone));
+            }
+            return withIsolationHeaders(response);
+          })
+          .catch(async () => {
+            const cached =
+              (await caches.match(request)) ||
+              (request.mode === 'navigate'
+                ? (await caches.match('./index.html')) || (await caches.match('./'))
+                : undefined);
+            if (cached) return withIsolationHeaders(cached.clone());
+            return new Response('Offline cache miss', { status: 503, statusText: 'Offline' });
+          }),
       );
     });
     return;
@@ -78,16 +166,25 @@
   // Window bootstrap path
   const STORAGE_KEY = 'verdant-ui:coi-attempts:v1';
 
+  if (!window.isSecureContext || !('serviceWorker' in navigator)) {
+    return;
+  }
+
+  const currentScript = document.currentScript;
+  const swUrl =
+    currentScript && 'src' in currentScript && currentScript.src
+      ? currentScript.src
+      : new URL('./coi-serviceworker.js', document.baseURI || window.location.href).href;
+
+  // When already crossOriginIsolated (e.g., local host with COOP/COEP headers), register SW
+  // quietly in the background without reloading so offline precaching activates cleanly.
   if (window.crossOriginIsolated) {
     try {
       window.sessionStorage.removeItem(STORAGE_KEY);
     } catch {
-      // Ignore storage access errors in restricted contexts
+      // Ignore restricted storage
     }
-    return;
-  }
-
-  if (!window.isSecureContext || !('serviceWorker' in navigator)) {
+    navigator.serviceWorker.register(swUrl).catch(() => {});
     return;
   }
 
@@ -102,12 +199,6 @@
   if (attempts >= 2) {
     return;
   }
-
-  const currentScript = document.currentScript;
-  const swUrl =
-    currentScript && 'src' in currentScript && currentScript.src
-      ? currentScript.src
-      : new URL('./coi-serviceworker.js', document.baseURI || window.location.href).href;
 
   const triggerReload = (nextAttempt) => {
     window.__VERDANT_COI_RELOADING = true;
@@ -147,7 +238,6 @@
       };
 
       if (registration.active && navigator.serviceWorker.controller) {
-        // Already controlled, yet crossOriginIsolated is still false -> try fallback COEP mode once.
         activateAndReload(registration.active);
         return;
       }
@@ -171,7 +261,6 @@
       }
     })
     .catch(() => {
-      // Non-fatal: runtime degrades cleanly if browser policy forbids service workers.
       window.__VERDANT_COI_PENDING = false;
     });
 })();

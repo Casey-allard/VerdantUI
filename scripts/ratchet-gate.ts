@@ -28,6 +28,7 @@ export interface RatchetViolation {
     | 'user-facing-jargon'
     | 'silent-fallback'
     | 'prism-template-lock'
+    | 'mirror-hosting-contract'
     | 'policy-config';
   readonly path: string;
   readonly line?: number;
@@ -44,6 +45,7 @@ export interface RatchetSnapshot {
   readonly indexHtmlRaw: string;
   readonly viteConfigRaw: string;
   readonly coiSwRaw: string | null;
+  readonly mcpToolsRaw: string | null;
   readonly rootFiles: readonly string[];
   readonly srcFiles: Readonly<Record<string, string>>;
 }
@@ -169,6 +171,7 @@ export function loadRatchetSnapshot(cwd = process.cwd()): RatchetSnapshot {
   };
 
   const coiPath = join(root, 'public/coi-serviceworker.js');
+  const mcpPath = join(root, 'surface/mcp-tools.json');
   return {
     policyToml: readReq('model/verdant-ratchet.toml'),
     idsTomlRaw: readReq('model/ids.toml'),
@@ -179,6 +182,7 @@ export function loadRatchetSnapshot(cwd = process.cwd()): RatchetSnapshot {
     indexHtmlRaw: readReq('index.html'),
     viteConfigRaw: readReq('vite.config.ts'),
     coiSwRaw: existsSync(coiPath) ? readFileSync(coiPath, 'utf8') : null,
+    mcpToolsRaw: existsSync(mcpPath) ? readFileSync(mcpPath, 'utf8') : null,
     rootFiles: readdirSync(root),
     srcFiles: collectSrcFiles(root),
   };
@@ -529,6 +533,20 @@ export function evaluateVerdantRatchet(snapshot: RatchetSnapshot): RatchetReport
     });
   }
 
+  // 14. Mirror-only hosting & offline PWA precache contract (`VUI-HOST-01`, `VE-82..84`)
+  if (
+    !snapshot.coiSwRaw?.includes('precache-manifest.json') ||
+    !snapshot.mcpToolsRaw?.includes('"io.github.afflom/instance"') ||
+    !snapshot.idsTomlRaw.includes('id = "VUI-HOST-01"')
+  ) {
+    violations.push({
+      category: 'mirror-hosting-contract',
+      path: 'public/coi-serviceworker.js',
+      detail:
+        'Mirror-only hosting contract requires offline precache-manifest.json support in coi-serviceworker.js, _meta["io.github.afflom/instance"] in surface/mcp-tools.json, and VUI-HOST-01 in model/ids.toml',
+    });
+  }
+
   return {
     ok: violations.length === 0,
     schema,
@@ -684,6 +702,14 @@ export function verifyPlantedDefects(cleanSnapshot: RatchetSnapshot): {
       mutate: (s) => ({
         ...s,
         rootFiles: s.rootFiles.filter((f) => f !== 'template.lock'),
+      }),
+    },
+    {
+      name: 'planted-missing-mirror-hosting-contract',
+      expectedCategory: 'mirror-hosting-contract',
+      mutate: (s) => ({
+        ...s,
+        coiSwRaw: (s.coiSwRaw ?? '').replace(/precache-manifest\.json/g, 'removed.json'),
       }),
     },
   ];

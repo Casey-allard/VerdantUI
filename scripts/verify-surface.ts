@@ -26,6 +26,7 @@ interface McpTool {
 
 interface McpToolsDoc {
   readonly schema?: unknown;
+  readonly _meta?: Record<string, unknown>;
   readonly server?: { readonly name?: unknown; readonly version?: unknown; readonly authority?: unknown };
   readonly tools?: readonly McpTool[];
 }
@@ -34,12 +35,21 @@ export function verifyMcpSurface(cwd = process.cwd()): { readonly ok: boolean; r
   const root = resolve(cwd);
   const errors: string[] = [];
   const doc = JSON.parse(readFileSync(join(root, 'surface/mcp-tools.json'), 'utf8')) as McpToolsDoc;
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: string };
 
   if (doc.schema !== 'MCP-SCHEMA-2026-07-28') {
     errors.push(`Expected schema "MCP-SCHEMA-2026-07-28", found ${JSON.stringify(doc.schema)}`);
   }
+  if (!doc._meta || doc._meta['io.github.afflom/instance'] !== 'verdant-ui') {
+    errors.push('surface/mcp-tools.json must declare _meta["io.github.afflom/instance"] = "verdant-ui"');
+  }
   if (!doc.server || typeof doc.server.name !== 'string' || !doc.server.name) {
     errors.push('surface/mcp-tools.json missing server.name');
+  }
+  if (pkg.version && doc.server?.version !== pkg.version) {
+    errors.push(
+      `surface/mcp-tools.json server.version (${JSON.stringify(doc.server?.version)}) must match package.json version (${pkg.version})`,
+    );
   }
   if (!Array.isArray(doc.tools) || doc.tools.length < 5) {
     errors.push('surface/mcp-tools.json must publish at least 5 tools');

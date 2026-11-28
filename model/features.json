@@ -231,6 +231,28 @@
       "invariantId": "VUI-PARTS-01",
       "citation": { "kind": "req", "decisionId": "DEC-021" },
       "publicBenefitImpact": "Eliminates whack-a-mole drift across all 8 MediaTypes and 7 utility roles through one declarative OrganRegistry, 7 universal property invariants, mechanical MCP-SCHEMA-2026-07-28 + WCAG 2.2 + physical WAV/PNG/SVG/HTML acceptance gates, and a zero-dependency Node 22 Chrome CDP evaluation harness while reducing total dist JS by >250 KiB."
+    },
+    {
+      "id": "VUI-FEAT-022",
+      "title": "Verdant Bootstrap Custody (VE-82..VE-84): Byte-Exact STCH2_RS 4-of-8 Codec, OPFS Custody, WebRTC verdant-kernel-v1 Peer Exchange, & Offline-First PWA",
+      "stage": "active",
+      "introducedIn": "0.15.0",
+      "ownerFile": "src/engine/stitchKernelCustody.ts",
+      "testFile": "src/engine/stitchKernelCustody.test.ts",
+      "invariantId": "VUI-HOST-05",
+      "citation": { "kind": "req", "decisionId": "DEC-022" },
+      "publicBenefitImpact": "Turns every desktop browser and mobile phone into an offline-capable, zero-account sovereign Verdant host that holds verified STCH2_RS 4-of-8 shards in OPFS, exchanges them over WebRTC verdant-kernel-v1 (<=16 KiB chunks), and verifies VE-84 kernel + service Prisms from parity shards alone even when GitHub is offline."
+    },
+    {
+      "id": "VUI-FEAT-023",
+      "title": "Mirror-Only Distributed Hosting & Studio Governance: Lean-Proved Instance/Contributor/Mirror/Relay Modules, Local Node 22 Host, Mirror Publisher, & OTLP/JSONL Sink",
+      "stage": "active",
+      "introducedIn": "0.15.0",
+      "ownerFile": "scripts/verdant-host.ts",
+      "testFile": "src/engine/verdantHost.test.ts",
+      "invariantId": "VUI-HOST-01",
+      "citation": { "kind": "req", "decisionId": "DEC-022" },
+      "publicBenefitImpact": "Enforces GitHub strictly as a write-only mirror with Lean-proved maintainer/linked-agent standing, PR #565 2-stage Stitch sealed relay MCP admission, 5 canonical Studio journeys (ISO 9241-11/210), zero-dependency local runtime (`npm run host`), verified mirror publishing (`npm run mirror:push`), and W3C OTLP/JSONL file observability."
     }
   ]
 }

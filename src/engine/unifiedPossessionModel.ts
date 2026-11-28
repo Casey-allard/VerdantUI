@@ -96,6 +96,10 @@ export interface OpaqueConstraintImpulse {
 
 export interface UserModel {
   readonly userId: 'owner';
+  /** Sovereign Prism identity (`prism:<slug>-<fp8>`) shared across all of this user's devices (`VE-24`). */
+  readonly prismId?: string;
+  /** Distinct per-device instance identifier (`browser-<fp8>`, `phone-<fp8>`, `local-<fp8>`). */
+  readonly serviceInstanceId?: string;
   readonly ownedThreadIds: readonly string[];
   readonly ownedPrismIds: readonly string[];
   readonly compartments: Readonly<Record<string, ContextCompartment>>;

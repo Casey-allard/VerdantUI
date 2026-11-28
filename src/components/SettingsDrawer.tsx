@@ -22,6 +22,10 @@ const ContentStreamsSection = lazy(() =>
   import('./ContentStreamsSection').then((m) => ({ default: m.ContentStreamsSection })),
 );
 
+const DeviceSyncSection = lazy(() =>
+  import('./DeviceSyncSection').then((m) => ({ default: m.DeviceSyncSection })),
+);
+
 interface SettingsDrawerProps {
   frame: SynthesizedPrismFrame;
   surfaceMode: PrismSurfaceMode;
@@ -241,6 +245,17 @@ export const SettingsDrawer: FC<SettingsDrawerProps> = ({
             />
           </Suspense>
         )}
+
+        {/* Device, Offline & Sync */}
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#0F141C] dark:text-slate-400">
+              Loading device settings…
+            </div>
+          }
+        >
+          <DeviceSyncSection />
+        </Suspense>
 
         {/* Local Storage */}
         <section className="space-y-2.5">

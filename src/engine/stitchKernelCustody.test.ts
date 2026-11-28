@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { ObserverStreamBus } from './observerStreamBus';
+import { VerdantHoloHost } from '../host/verdantHoloHost';
+import {
+  KERNEL_CHUNK_BYTES,
+  KERNEL_PIN_SPEC,
+  STCH2_HEADER_BYTES,
+  STCH2_MAGIC,
+  attachKernelChannel,
+  createKernelCustody,
+  createMemoryKernelStore,
+  createPrismIdentity,
+  kernelShardByteLen,
+  parseKernelPin,
+  recoverStch2KofN,
+  sha256Hex,
+  shardStch2KofN,
+  signJournalBatch,
+  verifyCapsuleFromDataShards,
+  verifyJournalBatch,
+  verifyStch2Shard,
+  type KernelDataChannelLike,
+  type VerdantHistoryPinV2,
+} from './stitchKernelCustody';
+
+function createChannelPair(): [
+  KernelDataChannelLike & { maxMessage: number },
+  KernelDataChannelLike & { maxMessage: number },
+] {
+  const listenersA: Array<(evt: { data: unknown }) => void> = [];
+  const listenersB: Array<(evt: { data: unknown }) => void> = [];
+  const a = {
+    bufferedAmount: 0,
+    maxMessage: 0,
+    send(data: string | Uint8Array) {
+      const len = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+      if (len > a.maxMessage) a.maxMessage = len;
+      const copy = typeof data === 'string' ? data : new Uint8Array(data);
+      queueMicrotask(() => {
+        for (const fn of listenersB) fn({ data: copy });
+      });
+    },
+    addEventListener(type: string, fn: (evt: { data: unknown }) => void) {
+      if (type === 'message') listenersA.push(fn);
+    },
+  };
+  const b = {
+    bufferedAmount: 0,
+    maxMessage: 0,
+    send(data: string | Uint8Array) {
+      const len = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+      if (len > b.maxMessage) b.maxMessage = len;
+      const copy = typeof data === 'string' ? data : new Uint8Array(data);
+      queueMicrotask(() => {
+        for (const fn of listenersA) fn({ data: copy });
+      });
+    },
+    addEventListener(type: string, fn: (evt: { data: unknown }) => void) {
+      if (type === 'message') listenersB.push(fn);
+    },
+  };
+  return [a, b];
+}
+
+const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 25));
+
+describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals', () => {
+  it('shards a capsule to 4-of-8 STCH2_RS and recovers byte-identically from 4 parity shards alone', async () => {
+    const capsule = new Uint8Array(70_123);
+    for (let i = 0; i < capsule.length; i++) capsule[i] = (i * 37 + 13) & 0xff;
+    const expectedKappa = await sha256Hex(capsule);
+
+    const shards = await shardStch2KofN(capsule, 4, 8);
+    assert.equal(shards.length, 8);
+    for (let i = 0; i < 8; i++) {
+      const raw = shards[i].rawBytes;
+      assert.equal(new TextDecoder().decode(raw.subarray(0, 8)), STCH2_MAGIC);
+      assert.equal(raw[8], 4);
+      assert.equal(raw[9], 8);
+      assert.equal(raw[10], i);
+      assert.equal(raw.byteLength, STCH2_HEADER_BYTES + Math.ceil(capsule.byteLength / 4));
+      const verified = await verifyStch2Shard(raw, expectedKappa);
+      assert.equal(verified.manifestRootHex, expectedKappa);
+    }
+
+    // VE-84 parity-only recovery (shards 4, 5, 6, 7 alone!)
+    const parityOnly = await recoverStch2KofN(shards.slice(4).map((s) => s.rawBytes));
+    assert.equal(parityOnly.manifestRootHex, expectedKappa);
+    assert.deepEqual(parityOnly.capsuleBytes, capsule);
+
+    // Mixed subset recovery (shards 0, 2, 5, 7)
+    const mixed = await recoverStch2KofN([
+      shards[0].rawBytes,
+      shards[2].rawBytes,
+      shards[5].rawBytes,
+      shards[7].rawBytes,
+    ]);
+    assert.deepEqual(mixed.capsuleBytes, capsule);
+
+    // Tampering a single bit is explicitly refused
+    const tampered = new Uint8Array(shards[4].rawBytes);
+    tampered[tampered.length - 1] ^= 1;
+    await assert.rejects(() => verifyStch2Shard(tampered, expectedKappa), /SHA-256 mismatch/);
+    await assert.rejects(() => recoverStch2KofN(shards.slice(0, 3).map((s) => s.rawBytes)), /insufficient/);
+  });
+
+  it('enforces verdant/git-history-pin/2 stitch://verdant/ URIs and refuses GitHub names', async () => {
+    const capsule = new TextEncoder().encode('verdant-ui-kernel-capsule-v0.15.0');
+    const kappa = await sha256Hex(capsule);
+    const pin = parseKernelPin({
+      spec: KERNEL_PIN_SPEC,
+      name: 'stitch://verdant/verdant-ui',
+      capsuleKappa: kappa,
+      capsuleByteLen: capsule.byteLength,
+      dataShardsK: 4,
+      totalShardsN: 8,
+      mirrors: ['https://github.com/afflom/VerdantUI'],
+    });
+    assert.equal(pin.name, 'stitch://verdant/verdant-ui');
+    assert.equal(kernelShardByteLen(pin), STCH2_HEADER_BYTES + Math.ceil(capsule.byteLength / 4));
+
+    assert.throws(
+      () =>
+        parseKernelPin({
+          spec: KERNEL_PIN_SPEC,
+          name: 'https://github.com/afflom/VerdantUI',
+          capsuleKappa: kappa,
+          capsuleByteLen: capsule.byteLength,
+          dataShardsK: 4,
+          totalShardsN: 8,
+        }),
+      /stitch:\/\/verdant\//,
+    );
+  });
+
+  it('exchanges shards over WebRTC verdant-kernel-v1 in <=16 KiB chunks, refuses corrupt/wrong/budget peers, and restores cleanly', async () => {
+    const capsule = new Uint8Array(96_000);
+    for (let i = 0; i < capsule.length; i++) capsule[i] = (i * 19 + 7) & 0xff;
+    const kappa = await sha256Hex(capsule);
+    const shards = await shardStch2KofN(capsule, 4, 8);
+    const pin: VerdantHistoryPinV2 = {
+      spec: KERNEL_PIN_SPEC,
+      name: 'stitch://verdant/verdant-ui',
+      capsuleKappa: kappa,
+      capsuleByteLen: capsule.byteLength,
+      dataShardsK: 4,
+      totalShardsN: 8,
+    };
+
+    const seederStore = createMemoryKernelStore();
+    const seeder = createKernelCustody({ store: seederStore });
+    await seeder.addPin(pin);
+    for (const s of shards) await seeder.addShard(s.rawBytes);
+
+    // 1. Peer holding only parity shards 4..7 fetches data shards 0..3 over <=16 KiB messages
+    const peer = createKernelCustody({ store: createMemoryKernelStore() });
+    await peer.addPin(pin);
+    for (let i = 4; i < 8; i++) await peer.addShard(shards[i].rawBytes);
+
+    const [left, right] = createChannelPair();
+    const seederSide = attachKernelChannel(left, seeder);
+    const peerSide = attachKernelChannel(right, peer);
+    seederSide.announce();
+    await flushMicrotasks();
+
+    const fetched = await peerSide.fillFromPeer();
+    assert.equal(fetched.length, 4);
+    assert.ok(fetched.every((s) => s.index < 4));
+    assert.ok(left.maxMessage <= KERNEL_CHUNK_BYTES, `exceeded 16 KiB chunk ceiling: ${left.maxMessage}`);
+
+    const heldData = new Map<number, Uint8Array>();
+    for (let i = 0; i < 4; i++) heldData.set(i, peer.shardBytes(kappa, i)!);
+    const checked = await verifyCapsuleFromDataShards(pin, heldData);
+    assert.equal(checked.checked, true);
+    assert.equal(checked.capsuleKappa, kappa);
+
+    // 2. Corrupted shard from malicious peer is refused
+    const [victimCh, evilCh] = createChannelPair();
+    const victim = createKernelCustody({ store: createMemoryKernelStore() });
+    await victim.addPin(pin);
+    const victimSide = attachKernelChannel(victimCh, victim, { idleMs: 100 });
+    evilCh.addEventListener('message', ({ data }) => {
+      const msg = JSON.parse(String(data)) as { t: string; capsuleKappa: string; index: number };
+      if (msg.t !== 'want') return;
+      const bad = new Uint8Array(shards[0].rawBytes);
+      bad[bad.length - 1] ^= 0xff;
+      evilCh.send(JSON.stringify({ t: 'shard', capsuleKappa: msg.capsuleKappa, index: 0, bytes: bad.byteLength }));
+      for (let at = 0; at < bad.byteLength; at += KERNEL_CHUNK_BYTES) {
+        evilCh.send(bad.subarray(at, at + KERNEL_CHUNK_BYTES));
+      }
+    });
+    await assert.rejects(() => victimSide.want(kappa, 0), /SHA-256 mismatch/);
+
+    // 3. Budget-exhausted seeder explicitly answers refuse
+    const poor = createKernelCustody({
+      store: createMemoryKernelStore(),
+      budgetOverrides: { transferBytes: 1 },
+    });
+    await poor.addPin(pin);
+    await poor.addShard(shards[0].rawBytes);
+    const [pCh, qCh] = createChannelPair();
+    attachKernelChannel(pCh, poor);
+    const asker = createKernelCustody({ store: createMemoryKernelStore() });
+    await asker.addPin(pin);
+    await assert.rejects(() => attachKernelChannel(qCh, asker).want(kappa, 0), /refused/);
+
+    // 4. Restore re-verifies every stored shard cleanly
+    const reopened = createKernelCustody({ store: seederStore });
+    const restored = await reopened.restore();
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].held.length, 8);
+  });
+
+  it('signs and verifies VE-24 journal batches gated by verdant-ui.holo (admits same prism:id, refuses cross prism:id)', async () => {
+    const bus = new ObserverStreamBus();
+    const holoHost = new VerdantHoloHost(bus);
+    const holoBytes = new Uint8Array(readFileSync(join(process.cwd(), 'app/.prism/build/verdant-ui.holo')));
+    await holoHost.loadFromBytes(holoBytes);
+
+    const alex = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const bob = await createPrismIdentity({ slug: 'bob', carrier: 'phone' });
+    const batch = await signJournalBatch(alex, [
+      { seq: 1, at: '2026-11-28T19:30:00Z', kind: 'prism.publish', payload: { title: 'Meadow' } },
+    ]);
+
+    const sameId = await verifyJournalBatch(batch, alex.prismId, holoHost);
+    assert.equal(sameId.ok, true);
+    assert.equal(sameId.refused, false);
+
+    const crossId = await verifyJournalBatch(batch, bob.prismId, holoHost);
+    assert.equal(crossId.ok, false);
+    assert.equal(crossId.refused, true);
+    assert.match(crossId.reason, /cross prism-id sync forbidden/);
+
+    // Verify new Lean-proved holo routes end-to-end
+    assert.equal((await holoHost.verifyHostCarrier(alex.prismId, ['github'])).refused, true);
+    assert.equal((await holoHost.verifyHostCarrier(alex.prismId, ['github', 'browser'])).ok, true);
+    assert.equal((await holoHost.verifyPinUri('stitch://verdant/verdant-ui')).ok, true);
+    assert.equal((await holoHost.verifyPinUri('https://github.com/afflom/VerdantUI')).refused, true);
+    assert.equal(
+      (await holoHost.verifyContributorStanding('prism:agent', alex.prismId, `prism:agent=${alex.prismId}`)).ok,
+      true,
+    );
+    assert.equal(
+      (await holoHost.verifyMirrorRelease(alex.prismId, alex.prismId, 15, 0, '0.15.0')).ok,
+      true,
+    );
+    assert.equal(
+      (
+        await holoHost.verifyRelayMcpDelivery({
+          frames: 1,
+          receivedFrames: 1,
+          bytes: 64,
+          receivedBytes: 64,
+          digestVerified: true,
+          utf8Verified: true,
+          envelopeVerified: true,
+          sessionVerified: true,
+          consentVerified: true,
+          agentPrismId: 'prism:agent',
+          maintainerPrismId: alex.prismId,
+          link: `prism:agent=${alex.prismId}`,
+          audience: 'verdant-ui',
+          replay: 'unseen',
+          skewMs: 1000,
+          scopeGranted: true,
+        })
+      ).ok,
+      true,
+    );
+  });
+});

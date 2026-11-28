@@ -54,6 +54,18 @@
     { "construct": "VUI-GUI-PARITY-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
     { "construct": "VUI-A11Y-WCAG-01", "citation": { "kind": "std", "authorityId": "WCAG-2.2-AA" } },
     { "construct": "VUI-CELLS-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
-    { "construct": "VUI-TELEMETRY-01", "citation": { "kind": "std", "authorityId": "W3C-TRACE-CONTEXT-1" } }
+    { "construct": "VUI-TELEMETRY-01", "citation": { "kind": "std", "authorityId": "W3C-TRACE-CONTEXT-1" } },
+    { "construct": "VUI-HOST-01", "citation": { "kind": "req", "decisionId": "DEC-022" } },
+    { "construct": "VUI-HOST-02", "citation": { "kind": "std", "authorityId": "VERDANT-ENGINE" } },
+    { "construct": "VUI-HOST-03", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-HOST-04", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-HOST-05", "citation": { "kind": "std", "authorityId": "VERDANT-ENGINE" } },
+    { "construct": "VUI-CONTRIB-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-MIRROR-01", "citation": { "kind": "req", "decisionId": "DEC-022" } },
+    { "construct": "VUI-MIRROR-02", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-RELAY-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-RELAY-02", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-RELAY-03", "citation": { "kind": "std", "authorityId": "MCP-SCHEMA-2026-07-28" } },
+    { "construct": "VUI-DESIGN-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } }
   ]
 }

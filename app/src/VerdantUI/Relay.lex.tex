@@ -1,0 +1,201 @@
+\begin{lexlean}{VerdantUI.Relay}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{prism.arch@1.0.0}
+\importmodule{VerdantUI.Protocol}
+\importmodule{VerdantUI.Contributor}
+\title{Text application model}
+\begin{semanticmodule}
+definition{
+  name: decideRelay,
+  parameters: [assembled : Nat, checksOk : Nat, linked : Nat, audOk : Nat, unseen : Nat, skewMs : Nat, scopeOk : Nat],
+  result: Nat,
+  body: (if (assembled =? 0) then 90 else (if (checksOk =? 0) then 91 else (if (linked =? 0) then 92 else (if (audOk =? 0) then 93 else (if (unseen =? 0) then 94 else (if (60000 <? skewMs) then 95 else (if (scopeOk =? 0) then 96 else 1)))))))
+}
+
+definition{
+  name: breaks_assembled_verified_relay_admits_signed_call,
+  parameters: [skewMs : Nat],
+  result: Bool,
+  body: ((skewMs <=? 60000) && (not ((decideRelay 1 1 1 1 1 skewMs 1) =? 1)))
+}
+
+theorem{
+  name: assembled_verified_relay_admits_signed_call,
+  parameters: [skewMs : Nat],
+  statement: ((breaks_assembled_verified_relay_admits_signed_call skewMs) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_assembled_verified_relay_admits_signed_call, decideRelay]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_incomplete_frames_held,
+  parameters: [checksOk : Nat, linked : Nat, audOk : Nat, unseen : Nat, skewMs : Nat, scopeOk : Nat],
+  result: Bool,
+  body: (not ((decideRelay 0 checksOk linked audOk unseen skewMs scopeOk) =? 90))
+}
+
+theorem{
+  name: incomplete_frames_held,
+  parameters: [checksOk : Nat, linked : Nat, audOk : Nat, unseen : Nat, skewMs : Nat, scopeOk : Nat],
+  statement: ((breaks_incomplete_frames_held checksOk linked audOk unseen skewMs scopeOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_incomplete_frames_held, decideRelay]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_unverified_factor_refused,
+  parameters: [linked : Nat, audOk : Nat, unseen : Nat, skewMs : Nat, scopeOk : Nat],
+  result: Bool,
+  body: (not ((decideRelay 1 0 linked audOk unseen skewMs scopeOk) =? 91))
+}
+
+theorem{
+  name: unverified_factor_refused,
+  parameters: [linked : Nat, audOk : Nat, unseen : Nat, skewMs : Nat, scopeOk : Nat],
+  statement: ((breaks_unverified_factor_refused linked audOk unseen skewMs scopeOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_unverified_factor_refused, decideRelay]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_wrong_audience_refused,
+  parameters: [unseen : Nat, skewMs : Nat, scopeOk : Nat],
+  result: Bool,
+  body: (not ((decideRelay 1 1 1 0 unseen skewMs scopeOk) =? 93))
+}
+
+theorem{
+  name: wrong_audience_refused,
+  parameters: [unseen : Nat, skewMs : Nat, scopeOk : Nat],
+  statement: ((breaks_wrong_audience_refused unseen skewMs scopeOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_wrong_audience_refused, decideRelay]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_replay_nonce_refused,
+  parameters: [skewMs : Nat, scopeOk : Nat],
+  result: Bool,
+  body: (not ((decideRelay 1 1 1 1 0 skewMs scopeOk) =? 94))
+}
+
+theorem{
+  name: replay_nonce_refused,
+  parameters: [skewMs : Nat, scopeOk : Nat],
+  statement: ((breaks_replay_nonce_refused skewMs scopeOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_replay_nonce_refused, decideRelay]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_stale_60s_window_refused,
+  parameters: [skewMs : Nat, scopeOk : Nat],
+  result: Bool,
+  body: ((60000 <? skewMs) && (not ((decideRelay 1 1 1 1 1 skewMs scopeOk) =? 95)))
+}
+
+theorem{
+  name: stale_60s_window_refused,
+  parameters: [skewMs : Nat, scopeOk : Nat],
+  statement: ((breaks_stale_60s_window_refused skewMs scopeOk) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_stale_60s_window_refused, decideRelay]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_ungranted_scope_refused,
+  parameters: [skewMs : Nat],
+  result: Bool,
+  body: ((skewMs <=? 60000) && (not ((decideRelay 1 1 1 1 1 skewMs 0) =? 96)))
+}
+
+theorem{
+  name: ungranted_scope_refused,
+  parameters: [skewMs : Nat],
+  statement: ((breaks_ungranted_scope_refused skewMs) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_ungranted_scope_refused, decideRelay]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: handleRelay,
+  parameters: [args : Bytes],
+  result: Bytes,
+  body: (let verb : Bytes := (VerdantUI.Protocol::field0 args);
+    (let r0 : Bytes := (VerdantUI.Protocol::afterField0 args);
+    (if (VerdantUI.Protocol::bytesEq verb 0x64656c69766572) then
+      (let fTot : Bytes := (VerdantUI.Protocol::field0 r0);
+      (let r1 : Bytes := (VerdantUI.Protocol::afterField0 r0);
+      (let fRx : Bytes := (VerdantUI.Protocol::field0 r1);
+      (let r2 : Bytes := (VerdantUI.Protocol::afterField0 r1);
+      (let bTot : Bytes := (VerdantUI.Protocol::field0 r2);
+      (let r3 : Bytes := (VerdantUI.Protocol::afterField0 r2);
+      (let bRx : Bytes := (VerdantUI.Protocol::field0 r3);
+      (let r4 : Bytes := (VerdantUI.Protocol::afterField0 r3);
+      (let cDig : Bytes := (VerdantUI.Protocol::field0 r4);
+      (let r5 : Bytes := (VerdantUI.Protocol::afterField0 r4);
+      (let cUtf : Bytes := (VerdantUI.Protocol::field0 r5);
+      (let r6 : Bytes := (VerdantUI.Protocol::afterField0 r5);
+      (let cEnv : Bytes := (VerdantUI.Protocol::field0 r6);
+      (let r7 : Bytes := (VerdantUI.Protocol::afterField0 r6);
+      (let cSes : Bytes := (VerdantUI.Protocol::field0 r7);
+      (let r8 : Bytes := (VerdantUI.Protocol::afterField0 r7);
+      (let cCon : Bytes := (VerdantUI.Protocol::field0 r8);
+      (let r9 : Bytes := (VerdantUI.Protocol::afterField0 r8);
+      (let agent : Bytes := (VerdantUI.Protocol::field0 r9);
+      (let r10 : Bytes := (VerdantUI.Protocol::afterField0 r9);
+      (let maint : Bytes := (VerdantUI.Protocol::field0 r10);
+      (let r11 : Bytes := (VerdantUI.Protocol::afterField0 r10);
+      (let link : Bytes := (VerdantUI.Protocol::field0 r11);
+      (let r12 : Bytes := (VerdantUI.Protocol::afterField0 r11);
+      (let aud : Bytes := (VerdantUI.Protocol::field0 r12);
+      (let r13 : Bytes := (VerdantUI.Protocol::afterField0 r12);
+      (let rep : Bytes := (VerdantUI.Protocol::field0 r13);
+      (let r14 : Bytes := (VerdantUI.Protocol::afterField0 r13);
+      (let skewTok : Bytes := (VerdantUI.Protocol::field0 r14);
+      (let scopeTok : Bytes := (VerdantUI.Protocol::afterField0 r14);
+      (let asmOk : Nat := (match (VerdantUI.Protocol::parseNatBytes fTot)
+        | Option.none => 0
+        | Option.some ft => (match (VerdantUI.Protocol::parseNatBytes fRx)
+          | Option.none => 0
+          | Option.some fr => (match (VerdantUI.Protocol::parseNatBytes bTot)
+            | Option.none => 0
+            | Option.some bt => (match (VerdantUI.Protocol::parseNatBytes bRx)
+              | Option.none => 0
+              | Option.some br => (if ((0 <? ft) && ((ft =? fr) && ((0 <? bt) && (bt =? br)))) then 1 else 0)))));
+      (let chkOk : Nat := (if (((VerdantUI.Protocol::parseBoolBit cDig) =? 1) && (((VerdantUI.Protocol::parseBoolBit cUtf) =? 1) && (((VerdantUI.Protocol::parseBoolBit cEnv) =? 1) && (((VerdantUI.Protocol::parseBoolBit cSes) =? 1) && ((VerdantUI.Protocol::parseBoolBit cCon) =? 1))))) then 1 else 0);
+      (let lnkOk : Nat := (if (VerdantUI.Contributor::isLinkedPair agent maint link) then 1 else 0);
+      (let audOk : Nat := (if (VerdantUI.Protocol::bytesEq aud 0x76657264616e742d7569) then 1 else 0);
+      (let unsOk : Nat := (if (VerdantUI.Protocol::bytesEq rep 0x756e7365656e) then 1 else 0);
+      (let scpOk : Nat := (VerdantUI.Protocol::parseBoolBit scopeTok);
+      (let skew : Nat := (match (VerdantUI.Protocol::parseNatBytes skewTok)
+        | Option.none => 60001
+        | Option.some ms => ms);
+      (let code : Nat := (decideRelay asmOk chkOk lnkOk audOk unsOk skew scpOk);
+      (if (code =? 1) then 0x6f6b0972656c61790961646d6974746564 else
+      (if (code =? 90) then 0x726566757365643a2072656c6179206e6f7420617373656d626c6564 else
+      (if (code =? 91) then 0x726566757365643a2072656c617920636865636b7320756e7665726966696564 else
+      (if (code =? 92) then 0x726566757365643a20756e6c696e6b6564206167656e74 else
+      (if (code =? 93) then 0x726566757365643a2077726f6e67206d63702061756469656e6365 else
+      (if (code =? 94) then 0x726566757365643a207265706c61796564206d6370206e6f6e6365 else
+      (if (code =? 95) then 0x726566757365643a207374616c65206d63702074696d657374616d70 else
+      0x726566757365643a20746f6f6c206f757473696465206772616e7465642073636f7065)))))))))))))))))))))))))))))))))))))))))))))
+    else 0x726566757365643a20696e76616c69642072656c61792076657262)))
+}
+\end{semanticmodule}
+\end{lexlean}
