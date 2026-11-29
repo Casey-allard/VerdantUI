@@ -10,7 +10,7 @@
     "bootstrap:verdant": "tsx scripts/bootstrap-verdant.ts",
     "host": "tsx scripts/verdant-host.ts",
     "mcp": "tsx scripts/verdant-mcp-server.ts",
-    "watch": "tsx scripts/verdant-stitch-watch.ts",
+    "bridge": "tsx scripts/verdant-stitch-bridge.ts",
     "mirror:check": "tsx scripts/mirror-publish.ts --dry-run",
     "mirror:push": "tsx scripts/mirror-publish.ts",
     "build": "vite build",
