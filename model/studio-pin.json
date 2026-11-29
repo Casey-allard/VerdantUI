@@ -3,8 +3,8 @@
   "requirement": "REQ-STUDIO-TRACKING",
   "repository": "afflom/verdant-studio",
   "branch": "main",
-  "commit": "99ad9765e2a0bcc8ebf271a4fcf708e20d8b1620",
-  "pinnedAt": "2026-11-29T06:27:10.573Z",
+  "commit": "292f85b3df24c256d59c0da5ef54e1c3c471e1e8",
+  "pinnedAt": "2026-11-29T12:24:07.354Z",
   "registers": [
     {
       "idPrefix": "VERDANT-STUDIO-AUTHORITIES-",
