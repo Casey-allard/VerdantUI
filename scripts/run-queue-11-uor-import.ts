@@ -19,8 +19,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { asBytes, parseArchive, resolveArchive } from '@prism-code-internal/archive.mjs';
-import { CORE_CONTRACT, compileGuest, instantiateGuest, runInstance } from '@prism-code-internal/core.mjs';
+import { asBytes, parseArchive, resolveArchive } from '../.verdant/forge/prover/src/archive.mjs';
+import { CORE_CONTRACT, compileGuest, instantiateGuest, runInstance } from '../.verdant/forge/prover/src/core.mjs';
 
 const ROOT = resolve('/home/alex/Desktop/VerdantUI');
 const CUSTODY_DIR = join(ROOT, '.verdant/custody');
