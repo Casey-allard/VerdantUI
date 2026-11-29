@@ -1,194 +1,108 @@
 /**
- * In-App Studio Approval, Creators, and Coordination Panel (`src/components/StudioGovernanceSection.tsx`)
+ * In-App Real-Time Studio Conversation, Approvals, and Creators Panel
+ * (`src/components/StudioGovernanceSection.tsx`)
  *
- * Strictly plain-language (`VUI-UX-JARGON-01`): lets the maintainer review and approve/decline
- * pending Studio updates (new MediaType creators or app compositions), inspect active themes
- * and revisions, read helper coordination notes, and open the locally hosted Verdant Studio
- * unpacked from local custody shards.
+ * Strictly plain-language (`VUI-UX-JARGON-01`): subscribes to `VerdantLiveChannel`
+ * (`DEC-024`) so approvals, creators, themes, and two-way messages update in real time
+ * across all parts of VerdantUI without reloading.
  */
 
-import { useCallback, useEffect, useState, type FC } from 'react';
-import { CheckCircle2, ExternalLink, RefreshCw, Sparkles, XCircle } from 'lucide-react';
-
-interface StudioGeneratorSummary {
-  readonly mediaType: string;
-  readonly version: string;
-  readonly title: string;
-  readonly description: string;
-  readonly builtIn: boolean;
-}
-
-interface StudioProposalSummary {
-  readonly id: string;
-  readonly digest: string;
-  readonly kind: 'generator' | 'composition';
-  readonly title: string;
-  readonly summary: string;
-  readonly proposer: string;
-  readonly status: 'pending' | 'granted' | 'rejected';
-  readonly createdAt: string;
-  readonly decidedAt?: string;
-}
-
-interface StudioCoordinationSummary {
-  readonly id: string;
-  readonly at: string;
-  readonly from: string;
-  readonly body: string;
-}
-
-export interface StudioComposedPayload {
-  readonly version: number;
-  readonly updatedAt: string;
-  readonly kernelKappa: string;
-  readonly designTokens: {
-    readonly themeName: string;
-    readonly cssVars: Readonly<Record<string, string>>;
-  } | null;
-  readonly surface: {
-    readonly title: string;
-    readonly subtitle: string;
-    readonly actions: readonly string[];
-  } | null;
-}
-
-interface StudioStateResponse {
-  readonly ok: boolean;
-  readonly maintainerPrismId: string;
-  readonly generators: readonly StudioGeneratorSummary[];
-  readonly proposals: readonly StudioProposalSummary[];
-  readonly pendingProposals: readonly StudioProposalSummary[];
-  readonly prismsCount: number;
-  readonly composition: StudioComposedPayload | null;
-  readonly kernelCatalog: {
-    readonly genesis: string | null;
-    readonly head: string | null;
-    readonly depth: number;
-  };
-  readonly coordination: readonly StudioCoordinationSummary[];
-  readonly engineMount?: {
-    readonly mounted: boolean;
-    readonly version?: string;
-    readonly defaultUrl?: string;
-    readonly fileCount?: number;
-  };
-}
-
-export function applyComposedDesignTokens(composition: StudioComposedPayload | null): void {
-  if (!composition?.designTokens?.cssVars || typeof document === 'undefined') return;
-  const root = document.documentElement;
-  for (const [name, value] of Object.entries(composition.designTokens.cssVars)) {
-    if (name.startsWith('--') && typeof value === 'string') {
-      root.style.setProperty(name, value);
-    }
-  }
-  root.dataset.verdantTheme = composition.designTokens.themeName;
-  root.dataset.verdantRevision = String(composition.version);
-}
+import { useState, useSyncExternalStore, type FC, type FormEvent } from 'react';
+import { CheckCircle2, ExternalLink, RefreshCw, Send, Sparkles, XCircle } from 'lucide-react';
+import { getVerdantLiveChannel } from '../engine/verdantLiveChannel';
 
 export const StudioGovernanceSection: FC = () => {
-  const [state, setState] = useState<StudioStateResponse | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const liveChannel = getVerdantLiveChannel();
+  const snap = useSyncExternalStore(liveChannel.subscribe, liveChannel.getSnapshot);
+  const state = snap.state;
+
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
-  const loadState = useCallback(async () => {
-    try {
-      const res = await fetch('/_verdant/studio/state', { cache: 'no-store' });
-      if (!res.ok) {
-        setUnavailable(true);
-        return;
-      }
-      const ct = res.headers.get('content-type') ?? '';
-      if (!ct.includes('application/json')) {
-        setUnavailable(true);
-        return;
-      }
-      const data = (await res.json()) as StudioStateResponse;
-      if (!data.ok) {
-        setUnavailable(true);
-        return;
-      }
-      setUnavailable(false);
-      setState(data);
-      applyComposedDesignTokens(data.composition);
-    } catch {
-      setUnavailable(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadState();
-  }, [loadState]);
+  const [draftMessage, setDraftMessage] = useState('');
+  const [sending, setSending] = useState(false);
 
   const handleDecision = async (proposalId: string, decision: 'grant' | 'reject') => {
-    if (!state) return;
     setBusyId(proposalId);
     setStatusMessage(null);
-    try {
-      const nonce = `ui-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
-      const res = await fetch('/_verdant/mcp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tool: 'studio_decide_proposal',
-          agent: state.maintainerPrismId,
-          maintainer: state.maintainerPrismId,
-          audience: 'verdant-ui',
-          nonce,
-          issuedMs: Date.now(),
-          arguments: {
-            proposalId,
-            decision,
-            note: decision === 'grant' ? 'Approved in VerdantUI' : 'Declined in VerdantUI',
-          },
-        }),
-      });
-      const result = (await res.json()) as {
-        content?: Array<{ text?: string }>;
-        isError?: boolean;
-      };
-      const text = result.content?.[0]?.text ?? '';
-      if (result.isError) {
-        setStatusMessage(text || 'Could not update this proposal.');
-      } else {
-        setStatusMessage(decision === 'grant' ? 'Update approved and applied.' : 'Update declined.');
-        await loadState();
-      }
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Request failed.');
-    } finally {
-      setBusyId(null);
+    const res = await liveChannel.decideProposal(proposalId, decision);
+    if (!res.ok) {
+      setStatusMessage(res.error || 'Could not update this proposal.');
+    } else {
+      setStatusMessage(decision === 'grant' ? 'Update approved and applied.' : 'Update declined.');
     }
+    setBusyId(null);
   };
 
-  if (unavailable || !state) {
+  const handleSendMessage = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = draftMessage.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setStatusMessage(null);
+    const res = await liveChannel.sendMessage(text);
+    if (!res.ok) {
+      setStatusMessage(res.error || 'Could not send message.');
+    } else {
+      setDraftMessage('');
+    }
+    setSending(false);
+  };
+
+  if (!state) {
     return (
       <section className="space-y-2.5" data-testid="studio-governance-section">
         <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           Studio &amp; Approvals
         </h3>
         <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3.5 text-xs text-slate-600 shadow-xs dark:border-slate-800 dark:bg-[#0F141C] dark:text-slate-300">
-          Start your local Verdant host to review updates, approve new creators, and open the local Studio.
+          Start your local Verdant host to chat in real time, review updates, approve new creators, and open the local Studio.
         </div>
       </section>
     );
   }
 
+  const isLive = snap.connection === 'live' || snap.connection === 'frame';
+
   return (
     <section className="space-y-3" data-testid="studio-governance-section">
       <div className="flex items-center justify-between">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          Studio &amp; Approvals
-        </h3>
-        <button
-          type="button"
-          onClick={() => void loadState()}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-        >
-          <RefreshCw className="h-3 w-3" />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Studio &amp; Approvals
+          </h3>
+          <span
+            data-testid="studio-live-status"
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+              isLive
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${isLive ? 'bg-emerald-500' : 'bg-slate-400'}`}
+              aria-hidden="true"
+            />
+            {snap.frameHosted && isLive ? 'Frame Live' : isLive ? 'Live' : 'Reconnecting'}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {!snap.frameHosted && (
+            <a
+              href="./frame/"
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+            >
+              Open Live Frame
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => void liveChannel.refresh()}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Sync</span>
+          </button>
+        </div>
       </div>
 
       {/* Overview & Local Studio Link */}
@@ -231,6 +145,63 @@ export const StudioGovernanceSection: FC = () => {
         )}
       </div>
 
+      {/* Real-Time Conversation Inside Verdant */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
+        <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+          Live Conversation ({state.coordination.length})
+        </div>
+        <div
+          data-testid="studio-live-messages"
+          className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1"
+        >
+          {state.coordination.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Send a message below to communicate directly inside Verdant in real time.
+            </p>
+          ) : (
+            state.coordination.slice(-15).map((note) => {
+              const isYou = note.from === state.maintainerPrismId;
+              return (
+                <div
+                  key={note.id}
+                  className={`rounded-xl px-3 py-2 text-xs ${
+                    isYou
+                      ? 'ml-6 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-100'
+                      : 'mr-6 bg-slate-50 text-slate-700 dark:bg-[#141B26] dark:text-slate-200'
+                  }`}
+                >
+                  <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-65">
+                    {isYou ? 'You' : 'Studio Helper'}
+                  </div>
+                  <div>{note.body}</div>
+                </div>
+              );
+            })
+          )}
+        </div>
+        <form onSubmit={(e) => void handleSendMessage(e)} className="mt-2.5 flex items-center gap-2">
+          <input
+            id="verdant-live-chat-input"
+            name="verdant-live-chat"
+            type="text"
+            value={draftMessage}
+            onChange={(e) => setDraftMessage(e.target.value)}
+            placeholder="Message your Studio helper in real time…"
+            aria-label="Message your Studio helper in real time"
+            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-100"
+          />
+          <button
+            type="submit"
+            disabled={sending || !draftMessage.trim()}
+            data-testid="studio-send-message-btn"
+            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <Send className="h-3.5 w-3.5" />
+            <span>Send</span>
+          </button>
+        </form>
+      </div>
+
       {/* Pending Approvals */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
         <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -238,7 +209,7 @@ export const StudioGovernanceSection: FC = () => {
         </div>
         {state.pendingProposals.length === 0 ? (
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Everything is up to date. New creator and design updates will appear here for your approval.
+            Everything is up to date. New creator and design updates appear here automatically in real time.
           </p>
         ) : (
           <div className="mt-2.5 space-y-2.5">
@@ -309,25 +280,6 @@ export const StudioGovernanceSection: FC = () => {
           ))}
         </div>
       </div>
-
-      {/* Recent Coordination Notes */}
-      {state.coordination.length > 0 && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
-          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-            Recent Notes ({state.coordination.length})
-          </div>
-          <ul className="mt-2 space-y-1.5">
-            {state.coordination.slice(-5).map((note) => (
-              <li
-                key={note.id}
-                className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:bg-[#141B26] dark:text-slate-200"
-              >
-                {note.body}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </section>
   );
 };

@@ -72,6 +72,7 @@ import type { StudioChatBridge } from './engine/studioChatBridge';
 import { createVTensorThreadListAdapter } from './engine/threadStorage';
 import type { UnifiedExpertRegistry } from './engine/unifiedModelBasis';
 import { getVerdantRootPrismRuntime } from './engine/verdantRootPrism';
+import { getVerdantLiveChannel } from './engine/verdantLiveChannel';
 import type { LlamaVTensorWorkerClient } from './engine/workerClient';
 
 const StreamsStatusPill: FC<{
@@ -644,26 +645,8 @@ export default function App() {
         workerClient.cognitiveObserver.recordSensoryEvent(ev);
       }
     });
-    // Apply any approved Verdant Studio composed design tokens when served by a local Verdant host
-    void fetch('/_verdant/studio/composed', { cache: 'no-store' })
-      .then((res) => (res.ok && (res.headers.get('content-type') ?? '').includes('application/json') ? res.json() : null))
-      .then((data: { ok?: boolean; composition?: { version?: number; designTokens?: { themeName?: string; cssVars?: Record<string, string> } | null } | null } | null) => {
-        const cssVars = data?.composition?.designTokens?.cssVars;
-        if (!cssVars) return;
-        const root = document.documentElement;
-        for (const [k, v] of Object.entries(cssVars)) {
-          if (k.startsWith('--') && typeof v === 'string') root.style.setProperty(k, v);
-        }
-        if (data?.composition?.designTokens?.themeName) {
-          root.dataset.verdantTheme = data.composition.designTokens.themeName;
-        }
-        if (typeof data?.composition?.version === 'number') {
-          root.dataset.verdantRevision = String(data.composition.version);
-        }
-      })
-      .catch(() => {
-        // Static mirror hosting does not serve /_verdant/studio/composed; keep default theme.
-      });
+    // Start real-time Verdant live channel (SSE + BroadcastChannel + Blank Frame bridge, zero reloads)
+    getVerdantLiveChannel().start();
     return () => {
       if (toastTimer) clearTimeout(toastTimer);
       unsubStore();
@@ -1019,6 +1002,9 @@ export default function App() {
   );
 
   const settingsActive = activeView.kind === 'settings';
+  const liveChannel = getVerdantLiveChannel();
+  const liveSnap = useSyncExternalStore(liveChannel.subscribe, liveChannel.getSnapshot);
+  const liveSurfaceTitle = liveSnap.state?.composition?.surface?.title || 'VerdantUI';
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -1053,9 +1039,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveView({ kind: 'thread' })}
+              data-testid="verdant-brand-title"
               className="font-display text-[15px] font-bold tracking-tight text-slate-950 whitespace-nowrap truncate hover:opacity-80 dark:text-white"
             >
-              VerdantUI
+              {liveSurfaceTitle}
             </button>
           </div>
 
@@ -1078,6 +1065,14 @@ export default function App() {
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>Settings</span>
+              {liveSnap.pendingCount > 0 && (
+                <span
+                  data-testid="live-pending-badge"
+                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white"
+                >
+                  {liveSnap.pendingCount}
+                </span>
+              )}
             </button>
 
             <button

@@ -116,3 +116,8 @@
 
 - **Requirements:** `REQ-STUDIO-API-ONLY`, `REQ-CATALOG-PIN-V1`, `REQ-SELF-EXTENDING-GENERATORS`
 - **Decision:** "All subsequent VerdantUI generation and management operates exclusively through the closed Verdant Studio API without GitHub interaction or general workspace programming; missing MediaType generators (such as design-tokens and ui-surface) are proposed, verified, and admitted through the Studio API itself, and VerdantUI emits strict verdant/catalog-pin/1 (VE-86) catalog pins with zero relay/mirror/URL fields."
+
+## DEC-024 (2026-11-28)
+
+- **Requirements:** `REQ-REALTIME-VERDANT-COMM`, `REQ-FRAME-LOADED-UI`, `REQ-ZERO-RELOAD-PARTS`
+- **Decision:** "Communication with VerdantUI must happen directly through Verdant in real time on the published site, and all parts of VerdantUI must receive real-time updates without reloading because VerdantUI is loaded dynamically through its Blank Frame rather than statically."

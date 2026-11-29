@@ -25,8 +25,11 @@ import {
   createSelfVerifiedKernelRecord,
   parseCatalogPin,
   shardStch2KofN,
+  signHostedPin,
   type CatalogPin,
   type KernelRecord,
+  type PrismInstanceIdentity,
+  type SignedPinRecord,
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
 import {
@@ -84,6 +87,7 @@ export interface ComposedAppManifest {
   readonly kernelKappa: string;
   readonly catalogPin: CatalogPin;
   readonly catalogKappa: string;
+  readonly pinSignature?: SignedPinRecord;
   readonly partDigests: readonly string[];
   readonly designTokens: {
     readonly digest: string;
@@ -249,6 +253,7 @@ export class StudioApiStore {
       readonly maintainerPrismId: string;
       readonly link: string;
       readonly body: string;
+      readonly toPrismId?: string;
       readonly proposalDigest?: string;
     },
   ): Promise<{ readonly ok: true; readonly message: StudioCoordinationMessage } | { readonly ok: false; readonly reason: string }> {
@@ -264,11 +269,13 @@ export class StudioApiStore {
     if (!text) {
       return { ok: false, reason: 'refused: coordination message body cannot be empty' };
     }
+    const defaultTarget =
+      params.agentPrismId === params.maintainerPrismId ? 'prism:agent' : params.maintainerPrismId;
     const msg: StudioCoordinationMessage = {
       id: `coord-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
       at: new Date().toISOString(),
       from: params.agentPrismId,
-      to: params.maintainerPrismId,
+      to: params.toPrismId?.trim() || defaultTarget,
       body: text,
       ...(params.proposalDigest ? { proposalDigest: params.proposalDigest } : {}),
     };
@@ -489,6 +496,7 @@ export class StudioApiStore {
       readonly viewerPrismId: string;
       readonly decision: 'grant' | 'reject';
       readonly note?: string;
+      readonly signerIdentity?: PrismInstanceIdentity;
     },
   ): Promise<
     | {
@@ -662,6 +670,17 @@ export class StudioApiStore {
     });
     const checkedPin = await checkCatalogPin(catalogPin, kernelKappa, holoHost);
 
+    const pinSignature =
+      params.signerIdentity && params.signerIdentity.prismId === params.viewerPrismId
+        ? await signHostedPin(params.signerIdentity, {
+            name: 'stitch://verdant/verdant-ui',
+            capsuleKappa: kernelKappa,
+            headRef: 'refs/heads/main',
+            headCommit: kernelKappa.slice(0, 40),
+            parentKappa: currentHead,
+          })
+        : undefined;
+
     const composition: ComposedAppManifest = {
       schema: 'verdant-studio/composed-app/1',
       version: nextVersion,
@@ -669,6 +688,7 @@ export class StudioApiStore {
       kernelKappa,
       catalogPin,
       catalogKappa: checkedPin.catalogKappa,
+      ...(pinSignature ? { pinSignature } : {}),
       partDigests,
       designTokens: tokenArtifact
         ? {

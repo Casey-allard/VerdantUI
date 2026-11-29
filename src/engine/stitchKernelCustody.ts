@@ -1537,3 +1537,153 @@ export async function checkCatalogPin(
   const catalogKappa = await sha256Hex(te.encode(JSON.stringify(canonical)));
   return { ok: true, catalogKappa };
 }
+
+// ---------------------------------------------------------------------------
+// VE-88 Maintainer-Signed Hosted History Pin (`verdant/pin-signature/1`)
+// ---------------------------------------------------------------------------
+
+export const PIN_SIGNATURE_SPEC = 'verdant/pin-signature/1';
+
+export interface SignedPinRecord {
+  readonly spec: typeof PIN_SIGNATURE_SPEC;
+  readonly action: 'verdant/pin/1';
+  readonly name: string;
+  readonly capsuleKappa: string;
+  readonly headRef: string;
+  readonly headCommit: string;
+  readonly parentKappa: string | null;
+  readonly signerPrismId: string;
+  readonly signedAt: string;
+  readonly publicKeyJwk: JsonWebKey;
+  readonly signatureHex: string;
+}
+
+function pinSignaturePreimage(params: {
+  readonly name: string;
+  readonly capsuleKappa: string;
+  readonly headRef: string;
+  readonly headCommit: string;
+  readonly parentKappa: string | null;
+  readonly signerPrismId: string;
+  readonly signedAt: string;
+}): Uint8Array {
+  return te.encode(
+    [
+      PIN_SIGNATURE_SPEC,
+      'verdant/pin/1',
+      params.name,
+      params.capsuleKappa,
+      params.headRef,
+      params.headCommit,
+      params.parentKappa ?? 'genesis',
+      params.signerPrismId,
+      params.signedAt,
+    ].join('\n'),
+  );
+}
+
+/**
+ * Signs a hosted history pin with the maintainer's Prism ID (`VE-88`).
+ */
+export async function signHostedPin(
+  identity: PrismInstanceIdentity,
+  params: {
+    readonly name: string;
+    readonly capsuleKappa: string;
+    readonly headRef: string;
+    readonly headCommit: string;
+    readonly parentKappa: string | null;
+  },
+): Promise<SignedPinRecord> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || !identity.privateKeyJwk) {
+    throw new Error('refused: maintainer private key unavailable to sign VE-88 pin');
+  }
+  if (!CATALOG_NAME_RE.test(params.name)) {
+    throw new Error('refused: VE-88 pin name must match stitch://verdant/<seg>(/<seg>)*');
+  }
+  const signedAt = new Date().toISOString();
+  const privKey = await subtle.importKey(
+    'jwk',
+    identity.privateKeyJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  );
+  const preimage = pinSignaturePreimage({
+    ...params,
+    signerPrismId: identity.prismId,
+    signedAt,
+  });
+  const sigBuf = await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privKey, new Uint8Array(preimage));
+  return {
+    spec: PIN_SIGNATURE_SPEC,
+    action: 'verdant/pin/1',
+    name: params.name,
+    capsuleKappa: params.capsuleKappa,
+    headRef: params.headRef,
+    headCommit: params.headCommit,
+    parentKappa: params.parentKappa,
+    signerPrismId: identity.prismId,
+    signedAt,
+    publicKeyJwk: identity.publicKeyJwk,
+    signatureHex: toHex(new Uint8Array(sigBuf)),
+  };
+}
+
+/**
+ * Verifies a `verdant/pin-signature/1` record (`VE-88`).
+ * The expected maintainer comes from the project record, never from the signature alone.
+ */
+export async function verifyHostedPinSignature(
+  record: SignedPinRecord,
+  expected: {
+    readonly maintainerPrismId: string;
+    readonly name: string;
+    readonly capsuleKappa: string;
+    readonly parentKappa: string | null;
+  },
+): Promise<{ readonly ok: boolean; readonly refused: boolean; readonly reason: string }> {
+  if (record?.spec !== PIN_SIGNATURE_SPEC || record.action !== 'verdant/pin/1') {
+    return { ok: false, refused: true, reason: 'refused: unsupported VE-88 pin signature spec' };
+  }
+  if (record.signerPrismId !== expected.maintainerPrismId) {
+    return { ok: false, refused: true, reason: 'refused: VE-88 pin signed by non-maintainer Prism ID' };
+  }
+  if (record.name !== expected.name || record.capsuleKappa !== expected.capsuleKappa) {
+    return { ok: false, refused: true, reason: 'refused: VE-88 pin signature name or capsule kappa mismatch' };
+  }
+  if ((record.parentKappa ?? null) !== (expected.parentKappa ?? null)) {
+    return { ok: false, refused: true, reason: 'refused: VE-88 pin signature parent kappa mismatch' };
+  }
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    return { ok: false, refused: true, reason: 'refused: WebCrypto SubtleCrypto unavailable' };
+  }
+  try {
+    const pubKey = await subtle.importKey(
+      'jwk',
+      record.publicKeyJwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    );
+    const preimage = pinSignaturePreimage(record);
+    const valid = await subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      pubKey,
+      new Uint8Array(fromHex(record.signatureHex)),
+      new Uint8Array(preimage),
+    );
+    if (!valid) {
+      return { ok: false, refused: true, reason: 'refused: VE-88 pin signature cryptographically invalid' };
+    }
+    return { ok: true, refused: false, reason: 'ok\tpin-signature' };
+  } catch (err) {
+    return {
+      ok: false,
+      refused: true,
+      reason: `refused: VE-88 pin signature verification failed (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+}

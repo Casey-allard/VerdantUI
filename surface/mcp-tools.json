@@ -321,11 +321,12 @@
     },
     {
       "name": "studio_coordinate",
-      "description": "Post a linked contributor coordination message to the VerdantUI maintainer thread.",
+      "description": "Post a real-time bidirectional coordination message between linked contributors and the VerdantUI maintainer inside Verdant.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "body": { "type": "string", "minLength": 1 },
+          "to": { "type": "string", "minLength": 7 },
           "proposalDigest": { "type": "string" }
         },
         "required": ["body"],
@@ -334,6 +335,22 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_list_messages",
+      "description": "Read the real-time Verdant coordination thread between the maintainer and linked contributors.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "number" }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
         "openWorldHint": false
       }
     },

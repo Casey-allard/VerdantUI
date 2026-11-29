@@ -12,7 +12,9 @@ import {
   parseCatalogPin,
   recoverStch2KofN,
   shardStch2KofN,
+  verifyHostedPinSignature,
   type CatalogPin,
+  type SignedPinRecord,
 } from './stitchKernelCustody';
 import { blake3Hex, wcagContrastRatio } from './studioGeneratorCatalog';
 
@@ -301,11 +303,42 @@ describe('Closed Verdant Studio API-Only Loop (DEC-023, VUI-STUDIO-API-01..04, V
       assert.equal(genSurface.isError, false);
       const surfaceDigest = (genSurface.json?.artifact as { digest: string }).digest;
 
-      // 8. Agent posts coordination note & stages app composition
+      // 8. Open real-time SSE stream (`GET /_verdant/events`) and verify zero-reload push events!
+      const sseController = new AbortController();
+      const sseRes = await fetch(`${running.url}_verdant/events`, { signal: sseController.signal });
+      assert.equal(sseRes.status, 200);
+      assert.match(sseRes.headers.get('content-type') ?? '', /text\/event-stream/);
+      const sseReader = sseRes.body!.getReader();
+      const sseDec = new TextDecoder();
+      let sseBuf = '';
+      const readUntilEvent = async (eventName: string): Promise<void> => {
+        const deadline = Date.now() + 3000;
+        while (!sseBuf.includes(`event: ${eventName}\n`)) {
+          assert.ok(Date.now() < deadline, `timed out waiting for SSE event "${eventName}"`);
+          const chunk = await sseReader.read();
+          if (chunk.done) break;
+          sseBuf += sseDec.decode(chunk.value, { stream: true });
+        }
+        assert.ok(sseBuf.includes(`event: ${eventName}\n`));
+      };
+      await readUntilEvent('snapshot');
+
+      // Agent posts coordination note & maintainer replies in real time inside Verdant
       const coord = await callMcp('prism:agent', 'studio_coordinate', {
         body: 'Staged Verdant Sage tokens and plain-language surface for approval.',
       });
       assert.equal(coord.isError, false);
+      await readUntilEvent('coordination.message');
+
+      const maintReply = await callMcp(running.prismId, 'studio_coordinate', {
+        body: 'Looks great — approving now in real time.',
+        to: 'prism:agent',
+      });
+      assert.equal(maintReply.isError, false);
+
+      const listedMsgs = await callMcp('prism:agent', 'studio_list_messages', { limit: 10 });
+      assert.equal(listedMsgs.isError, false);
+      assert.equal((listedMsgs.json?.messages as unknown[]).length, 2);
 
       const compStage = await callMcp('prism:agent', 'studio_compose_app', {
         title: 'Verdant Sage Refresh',
@@ -314,23 +347,44 @@ describe('Closed Verdant Studio API-Only Loop (DEC-023, VUI-STUDIO-API-01..04, V
         partDigests: [tokenDigest, surfaceDigest],
       });
       assert.equal(compStage.isError, false);
+      await readUntilEvent('proposal.created');
       const compProp = compStage.json?.proposal as { id: string; digest: string };
 
-      // 9. Maintainer approves composition -> VE-85 keyless KernelCatalog + STCH2_RS shards + VE-86 CatalogPin!
+      // 9. Maintainer approves composition -> VE-85 keyless KernelCatalog + STCH2_RS shards + VE-86 CatalogPin + VE-88 SignedPin + SSE push!
       const compGrant = await callMcp(running.prismId, 'studio_decide_proposal', {
         proposalId: compProp.id,
         decision: 'grant',
       });
       assert.equal(compGrant.isError, false);
+      await readUntilEvent('composition.promoted');
+      sseController.abort();
+
       const composition = compGrant.json?.composition as {
         version: number;
         kernelKappa: string;
         catalogPin: CatalogPin;
+        pinSignature: SignedPinRecord;
         designTokens: { themeName: string; cssVars: Record<string, string> };
       };
       assert.equal(composition.version, 1);
       assert.equal(composition.designTokens.themeName, 'Verdant Sage');
       assert.equal(composition.designTokens.cssVars['--color-accent'], '#236b48');
+
+      // Verify VE-88 maintainer-signed pin (passes maintainer, refuses non-maintainer)
+      const sigOk = await verifyHostedPinSignature(composition.pinSignature, {
+        maintainerPrismId: running.prismId,
+        name: 'stitch://verdant/verdant-ui',
+        capsuleKappa: composition.kernelKappa,
+        parentKappa: null,
+      });
+      assert.equal(sigOk.ok, true);
+      const sigWrongMaint = await verifyHostedPinSignature(composition.pinSignature, {
+        maintainerPrismId: 'prism:impostor',
+        name: 'stitch://verdant/verdant-ui',
+        capsuleKappa: composition.kernelKappa,
+        parentKappa: null,
+      });
+      assert.equal(sigWrongMaint.refused, true);
 
       // Verify strict VE-86 catalog pin (`deny_unknown_fields`, zero relay/mirror/URL fields)
       const parsedPin = parseCatalogPin(composition.catalogPin as unknown as Record<string, unknown>);

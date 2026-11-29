@@ -288,6 +288,23 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
   };
   writeFileSync(join(distDir, 'catalog-pin.json'), `${JSON.stringify(catalogPin, null, 2)}\n`);
 
+  // Emit `dist/frame/frame-pin.json` (`verdant/frame-pin/1`) alongside the Blank Frame
+  const frameDir = join(distDir, 'frame');
+  mkdirSync(frameDir, { recursive: true });
+  const framePin = {
+    spec: 'verdant/frame-pin/1',
+    releaseVersion: pkg.version ?? '0.16.0',
+    releaseKappaHex: kernelPin.capsuleKappa,
+    prevKappaHex: 'genesis',
+    defaultStitchUri: 'stitch://verdant/verdant-ui',
+    dataShardsK: kernelPin.dataShardsK,
+    totalShardsN: kernelPin.totalShardsN,
+    capsuleByteLen: kernelPin.capsuleByteLen,
+    catalogPin: '../catalog-pin.json',
+    kernel: kernelPin.kernel,
+  };
+  writeFileSync(join(frameDir, 'frame-pin.json'), `${JSON.stringify(framePin, null, 2)}\n`);
+
   const appManifest = {
     schema: 'verdant-ui/pages-app/2',
     verdantUri: 'stitch://verdant/verdant-ui',

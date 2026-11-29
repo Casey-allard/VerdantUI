@@ -339,6 +339,75 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
 
   const seenNonces = new Map<string, number>();
   const startedAt = Date.now();
+  const sseClients = new Set<ServerResponse>();
+  let liveEventSeq = 0;
+
+  const buildStudioStatePayload = async () => {
+    const engineMount = await getEngineMount();
+    return {
+      ok: true,
+      ...studioStore.snapshot(),
+      engineMount: engineMount
+        ? {
+            mounted: true,
+            capsuleKappa: engineMount.capsuleKappa,
+            version: engineMount.version,
+            defaultUrl: `/_verdant/engine/${engineMount.defaultRoute}`,
+            fileCount: engineMount.files.size,
+          }
+        : { mounted: false },
+    };
+  };
+
+  const broadcastLiveEvent = async (
+    eventType:
+      | 'snapshot'
+      | 'coordination.message'
+      | 'proposal.created'
+      | 'proposal.decided'
+      | 'generator.admitted'
+      | 'prism.generated'
+      | 'composition.promoted'
+      | 'decision.recorded',
+    detail: Record<string, unknown>,
+  ): Promise<void> => {
+    if (sseClients.size === 0) return;
+    liveEventSeq += 1;
+    const statePayload = await buildStudioStatePayload();
+    const frame = `id: ${liveEventSeq}\nevent: ${eventType}\ndata: ${JSON.stringify({
+      seq: liveEventSeq,
+      type: eventType,
+      at: new Date().toISOString(),
+      detail,
+      state: statePayload,
+    })}\n\n`;
+    for (const client of Array.from(sseClients)) {
+      if (client.writableEnded || client.destroyed) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const sseKeepalive = setInterval(() => {
+    for (const client of Array.from(sseClients)) {
+      if (client.writableEnded || client.destroyed) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(': keepalive\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 20_000);
+  sseKeepalive.unref();
 
   const flushOtlpLine = (actorPrismId: string) => {
     try {
@@ -396,22 +465,34 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
       return;
     }
 
-    // 1c. Read-Only Sovereign Verdant Studio State & Live Composed App (`GET /_verdant/studio/*`)
-    if (pathname === '/_verdant/studio/state' && method === 'GET') {
-      const engineMount = await getEngineMount();
-      sendJson(res, 200, {
-        ok: true,
-        ...studioStore.snapshot(),
-        engineMount: engineMount
-          ? {
-              mounted: true,
-              capsuleKappa: engineMount.capsuleKappa,
-              version: engineMount.version,
-              defaultUrl: `/_verdant/engine/${engineMount.defaultRoute}`,
-              fileCount: engineMount.files.size,
-            }
-          : { mounted: false },
+    // 1c. Read-Only Sovereign Verdant Studio State, Live Composed App, & Real-Time SSE Stream
+    if (pathname === '/_verdant/events' && method === 'GET') {
+      setSecurityHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
       });
+      sseClients.add(res);
+      req.on('close', () => {
+        sseClients.delete(res);
+      });
+      const initial = await buildStudioStatePayload();
+      liveEventSeq += 1;
+      res.write(
+        `id: ${liveEventSeq}\nevent: snapshot\ndata: ${JSON.stringify({
+          seq: liveEventSeq,
+          type: 'snapshot',
+          at: new Date().toISOString(),
+          detail: { connectedClients: sseClients.size },
+          state: initial,
+        })}\n\n`,
+      );
+      return;
+    }
+    if (pathname === '/_verdant/studio/state' && method === 'GET') {
+      sendJson(res, 200, await buildStudioStatePayload());
       return;
     }
     if (pathname === '/_verdant/studio/composed' && method === 'GET') {
@@ -666,6 +747,11 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
           resultPayload = { generators: studioStore.listGenerators() };
         } else if (tool === 'studio_list_proposals') {
           resultPayload = { proposals: studioStore.listProposals() };
+        } else if (tool === 'studio_list_messages') {
+          const args = (body.arguments ?? {}) as Record<string, unknown>;
+          const limit = Math.max(1, Math.min(200, Number(args.limit ?? 50)));
+          const all = studioStore.listCoordination();
+          resultPayload = { messages: all.slice(-limit), total: all.length };
         } else if (tool === 'studio_record_decision') {
           const args = (body.arguments ?? {}) as Record<string, unknown>;
           const quote = String(args.quote ?? '').trim();
@@ -681,6 +767,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             : [];
           const decision = studioStore.recordDecision({ author: agent, quote, requirements });
           resultPayload = { decision };
+          void broadcastLiveEvent('decision.recorded', { decision });
         } else if (tool === 'studio_coordinate') {
           const args = (body.arguments ?? {}) as Record<string, unknown>;
           const coord = await studioStore.postCoordination(holoHost, {
@@ -688,6 +775,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             maintainerPrismId: maintainer,
             link,
             body: String(args.body ?? ''),
+            ...(args.to ? { toPrismId: String(args.to) } : {}),
             ...(args.proposalDigest ? { proposalDigest: String(args.proposalDigest) } : {}),
           });
           if (!coord.ok) {
@@ -698,6 +786,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             return;
           }
           resultPayload = { message: coord.message };
+          void broadcastLiveEvent('coordination.message', { message: coord.message });
         } else if (tool === 'studio_propose_generator') {
           const args = (body.arguments ?? {}) as Record<string, unknown>;
           const proposed = await studioStore.proposeGenerator(holoHost, {
@@ -723,6 +812,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             return;
           }
           resultPayload = { proposal: proposed.proposal };
+          void broadcastLiveEvent('proposal.created', { proposal: proposed.proposal });
         } else if (tool === 'studio_generate_prism') {
           const args = (body.arguments ?? {}) as Record<string, unknown>;
           const gen = await studioStore.generatePrism(holoHost, {
@@ -740,6 +830,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             return;
           }
           resultPayload = { artifact: gen.artifact };
+          void broadcastLiveEvent('prism.generated', { artifact: gen.artifact });
         } else if (tool === 'studio_compose_app') {
           const args = (body.arguments ?? {}) as Record<string, unknown>;
           const partDigests = Array.isArray(args.partDigests)
@@ -762,6 +853,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             return;
           }
           resultPayload = { proposal: comp.proposal };
+          void broadcastLiveEvent('proposal.created', { proposal: comp.proposal });
         } else if (tool === 'studio_decide_proposal') {
           const args = (body.arguments ?? {}) as Record<string, unknown>;
           const decision = args.decision === 'reject' ? 'reject' : 'grant';
@@ -770,6 +862,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             viewerPrismId: agent,
             decision,
             ...(args.note ? { note: String(args.note) } : {}),
+            signerIdentity: identity,
           });
           if (!decided.ok) {
             span.setAttributes({ 'error.type': 'refusal', 'mcp.tool': tool });
@@ -783,6 +876,19 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             ...(decided.admittedGenerator ? { admittedGenerator: decided.admittedGenerator } : {}),
             ...(decided.composition ? { composition: decided.composition } : {}),
           };
+          if (decided.composition) {
+            void broadcastLiveEvent('composition.promoted', {
+              proposal: decided.proposal,
+              composition: decided.composition,
+            });
+          } else if (decided.admittedGenerator) {
+            void broadcastLiveEvent('generator.admitted', {
+              proposal: decided.proposal,
+              admittedGenerator: decided.admittedGenerator,
+            });
+          } else {
+            void broadcastLiveEvent('proposal.decided', { proposal: decided.proposal });
+          }
         } else {
           resultPayload = { tool, admitted: true, instance: 'verdant-ui', actor };
         }
@@ -891,6 +997,15 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
     server,
     close: () =>
       new Promise<void>((resolveClose, rejectClose) => {
+        clearInterval(sseKeepalive);
+        for (const client of Array.from(sseClients)) {
+          try {
+            client.end();
+          } catch {
+            // ignore
+          }
+        }
+        sseClients.clear();
         server.close((err) => (err ? rejectClose(err) : resolveClose()));
       }),
   };
