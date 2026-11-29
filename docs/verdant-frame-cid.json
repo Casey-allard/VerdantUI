@@ -19,7 +19,7 @@
     },
     {
       "path": "live-bundle.json",
-      "cid": "bafkreigqsiw47lgz4aj7m6unp2xta72375bfssp4ujq63ob7qgfuqimx6y",
+      "cid": "bafkreicy6b7ihhrp74ndtjlrqlohmxytwhvha6nbyuynenyqgsaqrmxiwq",
       "bytes": 692
     },
     {
@@ -28,6 +28,6 @@
       "bytes": 1104
     }
   ],
-  "rootCid": "bafkreifczfmv3kedzc5iywlusj2fyf7zgqfhosozdncqxwa3sit6x73534",
+  "rootCid": "bafkreidwhocf6ntex3iudykkgqyo6kdrjeq7kf2tiig66dgv3pfrahesnq",
   "carBytes": 6585
 }

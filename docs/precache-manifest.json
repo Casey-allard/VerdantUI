@@ -1,6 +1,6 @@
 {
   "schema": "verdant-ui/precache-manifest/1",
-  "cacheName": "verdant-ui-shell-457ecae19b6c",
+  "cacheName": "verdant-ui-shell-662534d040d0",
   "version": "0.15.3",
   "verdantUri": "stitch://verdant/verdant-ui",
   "entries": [
@@ -191,7 +191,7 @@
     },
     {
       "url": "./bootstrap-manifest.json",
-      "sha256": "acb8b4903d966ba0c77d32a3080e21a88216e0623a9df542a4884f70fe56cec5",
+      "sha256": "398d50c2a8218d8c6a4ca95a910d273dbb6e68aaf2d346752cad81fc8970ac4c",
       "bytes": 4244
     },
     {
