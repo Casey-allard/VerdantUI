@@ -203,7 +203,15 @@ export class VerdantRootPrismRuntime {
   private readonly partTaskListeners = new Map<string, Set<() => void>>();
 
   constructor(opts?: VerdantRootPrismOptions) {
-    this.workerClient = opts?.workerClient ?? new LlamaVTensorWorkerClient();
+    const warmWindow =
+      typeof window !== 'undefined'
+        ? (window as unknown as { __VERDANT_WARM_WORKER__?: LlamaVTensorWorkerClient })
+        : null;
+    const reusedWorker = warmWindow?.__VERDANT_WARM_WORKER__;
+    if (reusedWorker) {
+      delete warmWindow!.__VERDANT_WARM_WORKER__;
+    }
+    this.workerClient = opts?.workerClient ?? reusedWorker ?? new LlamaVTensorWorkerClient();
     this.observerBus = opts?.observerBus ?? new ObserverStreamBus();
     this.prismStore = opts?.prismStore ?? new PrismStore();
     this.galleryStore = opts?.galleryStore ?? new ContentGalleryStore();
@@ -1627,17 +1635,29 @@ export class VerdantRootPrismRuntime {
     return this.galleryStore.listAll();
   }
 
-  dispose(): void {
+  dispose(options?: { readonly preserveWorker?: boolean }): void {
     for (const ctrl of this.partAbortControllers.values()) ctrl.abort();
     this.partAbortControllers.clear();
     this.pendingReconciliations.length = 0;
     this.prismPool.dispose();
     this.buildClientInstance?.dispose();
-    this.workerClient.dispose();
+    if (options?.preserveWorker && typeof window !== 'undefined') {
+      (window as unknown as { __VERDANT_WARM_WORKER__?: LlamaVTensorWorkerClient }).__VERDANT_WARM_WORKER__ =
+        this.workerClient;
+    } else {
+      this.workerClient.dispose();
+    }
   }
 }
 
 let singletonRootPrism: VerdantRootPrismRuntime | null = null;
+
+/** Tears down the active root Prism runtime during a zero-reload live update. */
+export function disposeVerdantRootPrismRuntime(options?: { readonly preserveWorker?: boolean }): void {
+  if (!singletonRootPrism) return;
+  singletonRootPrism.dispose(options);
+  singletonRootPrism = null;
+}
 
 /** Returns the single live `verdant-ui-root` Prism runtime instance for the browser session. */
 export function getVerdantRootPrismRuntime(): VerdantRootPrismRuntime {

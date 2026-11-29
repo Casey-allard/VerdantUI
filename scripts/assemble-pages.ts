@@ -265,6 +265,46 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
 
   writeFileSync(join(distDir, '.nojekyll'), '');
   const indexHtmlPath = join(distDir, 'index.html');
+
+  // Inject `<link rel="modulepreload">` and `<link rel="stylesheet">` for the dynamic `appEntry`
+  // bundle into `dist/index.html` so cold boot has ZERO waterfall delay and ZERO FOUC while
+  // keeping `src/main.tsx` a pure immutable zero-reload shell host.
+  const viteManifestPathPre = join(distDir, '.vite', 'manifest.json');
+  const viteManifestPre = existsSync(viteManifestPathPre)
+    ? (JSON.parse(readFileSync(viteManifestPathPre, 'utf8')) as Record<
+        string,
+        { file?: string; css?: string[]; imports?: string[] }
+      >)
+    : {};
+  const appEntryPre = viteManifestPre['src/appEntry.tsx'];
+  if (existsSync(indexHtmlPath) && appEntryPre?.file) {
+    let html = readFileSync(indexHtmlPath, 'utf8');
+    const preloadTags: string[] = [];
+    for (const cssRel of appEntryPre.css ?? []) {
+      const href = `./${cssRel}`;
+      if (!html.includes(href)) {
+        preloadTags.push(`    <link rel="stylesheet" crossorigin href="${href}" />`);
+      }
+    }
+    const entryHref = `./${appEntryPre.file}`;
+    if (!html.includes(entryHref)) {
+      preloadTags.push(`    <link rel="modulepreload" crossorigin href="${entryHref}" />`);
+    }
+    for (const impKey of appEntryPre.imports ?? []) {
+      const impFile = viteManifestPre[impKey]?.file;
+      if (impFile) {
+        const impHref = `./${impFile}`;
+        if (!html.includes(impHref)) {
+          preloadTags.push(`    <link rel="modulepreload" crossorigin href="${impHref}" />`);
+        }
+      }
+    }
+    if (preloadTags.length > 0) {
+      html = html.replace('  </head>', `${preloadTags.join('\n')}\n  </head>`);
+      writeFileSync(indexHtmlPath, html, 'utf8');
+    }
+  }
+
   if (existsSync(indexHtmlPath)) {
     copyFileSync(indexHtmlPath, join(distDir, '404.html'));
   }
@@ -402,12 +442,15 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
   }
 
   // Emit offline-first PWA precache manifest covering shell, holo, local model, toolchain, and JS/CSS assets
-  // (excluding shards/ so regular PWA install stays lightweight while shards remain pullable on demand).
+  // (excluding shards/, .vite/, and live-bundle.json so regular PWA install stays lightweight and live updates
+  // always read the freshest live-bundle.json network-first).
   const allDistFiles = collectFilesRecursive(distDir).filter(
     (p) =>
       p !== '.nojekyll' &&
       p !== '404.html' &&
       p !== 'precache-manifest.json' &&
+      p !== 'live-bundle.json' &&
+      !p.startsWith('.vite/') &&
       !p.startsWith('shards/'),
   );
   const precacheEntries = [
@@ -439,6 +482,62 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
     join(distDir, 'precache-manifest.json'),
     `${JSON.stringify(precacheManifest, null, 2)}\n`,
   );
+
+  // Emit `dist/live-bundle.json` (`verdant-ui/live-bundle/1`) for zero-reload verified hot-swapping
+  const viteManifestPath = join(distDir, '.vite', 'manifest.json');
+  const viteManifest = existsSync(viteManifestPath)
+    ? (JSON.parse(readFileSync(viteManifestPath, 'utf8')) as Record<
+        string,
+        { file?: string; css?: string[]; isEntry?: boolean; isDynamicEntry?: boolean }
+      >)
+    : {};
+  const appEntryRecord = viteManifest['src/appEntry.tsx'];
+  const indexEntryRecord = viteManifest['index.html'];
+  const assetsDir = join(distDir, 'assets');
+  const assetList = existsSync(assetsDir) ? readdirSync(assetsDir) : [];
+  const entryJsRel =
+    appEntryRecord?.file ??
+    assetList.find((f) => /^appEntry-[^.]+\.js$/.test(f))?.replace(/^/, 'assets/') ??
+    indexEntryRecord?.file ??
+    assetList.find((f) => /^index-[^.]+\.js$/.test(f))?.replace(/^/, 'assets/') ??
+    '';
+  const entryCssRels = Array.from(
+    new Set([
+      ...(appEntryRecord?.css ?? []),
+      ...(indexEntryRecord?.css ?? []),
+      ...assetList
+        .filter((f) => /^(?:appEntry|index)-[^.]+\.css$/.test(f))
+        .map((f) => `assets/${f}`),
+    ]),
+  ).filter((rel) => existsSync(join(distDir, rel)));
+  const cssSha256: Record<string, string> = {};
+  for (const rel of entryCssRels) {
+    cssSha256[`./${rel}`] = sha256File(readFileSync(join(distDir, rel)));
+  }
+  const inferenceWorkerRel = assetList
+    .filter((f) => /^inference\.worker-[^.]+\.js$/.test(f))
+    .map((f) => `assets/${f}`)[0];
+  const liveBundle = {
+    schema: 'verdant-ui/live-bundle/1',
+    rev: revHash,
+    version: pkg.version ?? '0.15.1',
+    commit: commitSha,
+    kernelKappa: kernelPin.capsuleKappa,
+    entryJs: entryJsRel ? `./${entryJsRel}` : '',
+    entryJsSha256:
+      entryJsRel && existsSync(join(distDir, entryJsRel))
+        ? sha256File(readFileSync(join(distDir, entryJsRel)))
+        : '',
+    entryCss: entryCssRels.map((rel) => `./${rel}`),
+    cssSha256,
+    workerSha256:
+      inferenceWorkerRel && existsSync(join(distDir, inferenceWorkerRel))
+        ? sha256File(readFileSync(join(distDir, inferenceWorkerRel)))
+        : '',
+    precacheManifest: './precache-manifest.json',
+    builtAt: new Date().toISOString(),
+  };
+  writeFileSync(join(distDir, 'live-bundle.json'), `${JSON.stringify(liveBundle, null, 2)}\n`);
 
   const relOut = relative(cwd, distDir) || 'dist';
   console.log(

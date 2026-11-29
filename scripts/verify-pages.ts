@@ -52,6 +52,7 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     'app.json',
     'manifest.webmanifest',
     'precache-manifest.json',
+    'live-bundle.json',
     'bootstrap-manifest.json',
     'verdant-pin.json',
     'catalog-pin.json',
@@ -132,6 +133,42 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
   }
   if (!precacheUrls.has('./holos/verdant-ui.holo') || !precacheUrls.has('./models/stories260K.gguf')) {
     fail('precache-manifest.json must include ./holos/verdant-ui.holo and ./models/stories260K.gguf for offline boot');
+  }
+
+  // Verify zero-reload `live-bundle.json` SHA-256 integrity
+  const liveBundle = JSON.parse(readFileSync(join(distDir, 'live-bundle.json'), 'utf8')) as {
+    schema?: string;
+    rev?: string;
+    entryJs?: string;
+    entryJsSha256?: string;
+    entryCss?: string[];
+    cssSha256?: Record<string, string>;
+  };
+  if (
+    liveBundle.schema !== 'verdant-ui/live-bundle/1' ||
+    !liveBundle.rev ||
+    !liveBundle.entryJs ||
+    !liveBundle.entryJsSha256
+  ) {
+    fail('dist/live-bundle.json is missing required zero-reload manifest fields');
+  }
+  const entryJsFull = join(distDir, liveBundle.entryJs.replace(/^\.\//, ''));
+  if (!existsSync(entryJsFull)) {
+    fail(`live-bundle.json entryJs missing on disk: ${liveBundle.entryJs}`);
+  }
+  const actualEntrySha = createHash('sha256').update(readFileSync(entryJsFull)).digest('hex');
+  if (actualEntrySha !== liveBundle.entryJsSha256) {
+    fail('live-bundle.json entryJs SHA-256 mismatch');
+  }
+  for (const cssUrl of liveBundle.entryCss ?? []) {
+    const cssFull = join(distDir, cssUrl.replace(/^\.\//, ''));
+    if (!existsSync(cssFull)) {
+      fail(`live-bundle.json entryCss missing on disk: ${cssUrl}`);
+    }
+    const actualCssSha = createHash('sha256').update(readFileSync(cssFull)).digest('hex');
+    if (actualCssSha !== liveBundle.cssSha256?.[cssUrl]) {
+      fail(`live-bundle.json CSS SHA-256 mismatch for ${cssUrl}`);
+    }
   }
 
   // VE-82 / VE-84 / VE-85: Verify keyless verdant-pin.json + rebuild kernel & every service Prism from parity shards ALONE!
@@ -220,12 +257,12 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     if (totalKiB > maxTotalKiB) {
       fail(`Total JS bundle (${totalKiB.toFixed(1)} KiB) exceeds performance budget (${maxTotalKiB} KiB)`);
     }
-    const mainIndex = jsFiles.find((f) => /^index-[^.]+\.js$/.test(f));
+    const mainChunks = jsFiles.filter((f) => /^(?:index|appEntry)-[^.]+\.js$/.test(f));
     const maxMainGzipKiB = budgetsFile.budgets?.mainIndexChunkGzipKiBMax ?? 160;
-    if (mainIndex) {
-      const gzKiB = gzipSync(readFileSync(join(assetsDir, mainIndex))).byteLength / 1024;
+    for (const chunk of mainChunks) {
+      const gzKiB = gzipSync(readFileSync(join(assetsDir, chunk))).byteLength / 1024;
       if (gzKiB > maxMainGzipKiB) {
-        fail(`Main index chunk gzip (${gzKiB.toFixed(1)} KiB) exceeds performance budget (${maxMainGzipKiB} KiB)`);
+        fail(`Entry chunk ${chunk} gzip (${gzKiB.toFixed(1)} KiB) exceeds performance budget (${maxMainGzipKiB} KiB)`);
       }
     }
   }

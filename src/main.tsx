@@ -1,48 +1,148 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
-import App from './App.tsx';
-import './index.css';
+/**
+ * Immutable Zero-Reload Shell Host (`src/main.tsx`)
+ *
+ * Intentionally contains ZERO React imports so any future React or UI bundle update
+ * hot-swaps cleanly in place inside `#root` without dual-React conflicts or page reloads.
+ */
 
-class RootErrorBoundary extends Component<
-  { children: ReactNode },
-  { hasError: boolean; message: string }
-> {
-  state = { hasError: false, message: '' };
+import {
+  VerdantLiveUpdater,
+  type LiveUpdaterSnapshot,
+  type VerdantAppModule,
+} from './engine/verdantLiveUpdater';
 
-  static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error?.message || 'Something went wrong.' };
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('VerdantUI render error:', error, info.componentStack);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-[#F8F9FA] p-6 text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-slate-800 dark:bg-[#0F141C]">
-            <h1 className="text-base font-semibold">VerdantUI hit an unexpected snag</h1>
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              {this.state.message}
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-4 inline-flex items-center justify-center rounded-lg bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3D25]"
-            >
-              Reload VerdantUI
-            </button>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
+declare global {
+  interface Window {
+    __PAGE_LOAD_TOKEN__?: string;
+    __VERDANT_UPDATER__?: {
+      readonly getSnapshot: () => LiveUpdaterSnapshot;
+      readonly checkNow: () => Promise<boolean>;
+      readonly applyPendingNow: () => boolean;
+    };
   }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <RootErrorBoundary>
-    <App />
-  </RootErrorBoundary>,
-);
+function renderStatusToast(
+  snapshot: LiveUpdaterSnapshot,
+  onApplyNow: () => void,
+): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  const toastId = 'verdant-live-update-toast';
+  let el = document.getElementById(toastId);
+
+  if (snapshot.status === 'deferred' && snapshot.pendingRev) {
+    if (!el) {
+      el = document.createElement('div');
+      el.id = toastId;
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      el.style.cssText = [
+        'position:fixed',
+        'right:16px',
+        'bottom:16px',
+        'z-index:2147483000',
+        'display:inline-flex',
+        'align-items:center',
+        'gap:10px',
+        'padding:8px 12px',
+        'border-radius:999px',
+        'background:#0F5132',
+        'color:#FFFFFF',
+        'font:500 12px/1.2 system-ui,-apple-system,sans-serif',
+        'box-shadow:0 8px 24px rgba(15,23,42,0.24)',
+      ].join(';');
+      document.body.appendChild(el);
+    }
+    el.textContent = '';
+    const label = document.createElement('span');
+    label.textContent = 'Update ready';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Apply now';
+    btn.style.cssText = [
+      'border:0',
+      'border-radius:999px',
+      'padding:4px 10px',
+      'background:rgba(255,255,255,0.18)',
+      'color:#FFFFFF',
+      'font:600 11px/1.2 system-ui,-apple-system,sans-serif',
+      'cursor:pointer',
+    ].join(';');
+    btn.onclick = onApplyNow;
+    el.append(label, btn);
+    return;
+  }
+
+  if (snapshot.status === 'updated' && snapshot.swapCount > 0) {
+    if (!el) {
+      el = document.createElement('div');
+      el.id = toastId;
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      el.style.cssText = [
+        'position:fixed',
+        'right:16px',
+        'bottom:16px',
+        'z-index:2147483000',
+        'display:inline-flex',
+        'align-items:center',
+        'gap:8px',
+        'padding:8px 14px',
+        'border-radius:999px',
+        'background:#0F5132',
+        'color:#FFFFFF',
+        'font:500 12px/1.2 system-ui,-apple-system,sans-serif',
+        'box-shadow:0 8px 24px rgba(15,23,42,0.24)',
+        'transition:opacity 200ms ease',
+      ].join(';');
+      document.body.appendChild(el);
+    }
+    el.style.opacity = '1';
+    el.textContent = 'Updated to the latest version';
+    const currentSwap = snapshot.swapCount;
+    window.setTimeout(() => {
+      const node = document.getElementById(toastId);
+      if (node && window.__VERDANT_UPDATER__?.getSnapshot().swapCount === currentSwap) {
+        node.style.opacity = '0';
+        window.setTimeout(() => {
+          const latest = document.getElementById(toastId);
+          if (latest && window.__VERDANT_UPDATER__?.getSnapshot().status === 'updated') {
+            latest.remove();
+          }
+        }, 220);
+      }
+    }, 2_500);
+    return;
+  }
+
+  if (el && snapshot.status !== 'swapping') {
+    el.remove();
+  }
+}
+
+async function bootVerdantShell(): Promise<void> {
+  const rootEl = document.getElementById('root');
+  if (!rootEl) return;
+
+  window.__PAGE_LOAD_TOKEN__ = `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+
+  // Load the initial application entry immediately (zero added latency on cold boot)
+  const initialModule = (await import('./appEntry')) as VerdantAppModule;
+  const updater = new VerdantLiveUpdater({
+    container: rootEl,
+    initialModule,
+    onStatusChange: (snap) => {
+      renderStatusToast(snap, () => {
+        updater.applyPendingNow();
+      });
+    },
+  });
+
+  window.__VERDANT_UPDATER__ = Object.freeze({
+    getSnapshot: () => updater.getSnapshot(),
+    checkNow: () => updater.checkNow(),
+    applyPendingNow: () => updater.applyPendingNow(),
+  });
+}
+
+void bootVerdantShell();

@@ -394,6 +394,13 @@ export class VerdantHostingPeer {
       this.recompute();
     }
   }
+
+  dispose(): void {
+    this.pc?.close();
+    this.pc = null;
+    this.peerConnected = false;
+    this.listeners.clear();
+  }
 }
 
 let hostingPeerSingleton: VerdantHostingPeer | null = null;
@@ -403,4 +410,10 @@ export function getVerdantHostingPeer(): VerdantHostingPeer {
     hostingPeerSingleton = new VerdantHostingPeer();
   }
   return hostingPeerSingleton;
+}
+
+export function disposeVerdantHostingPeer(): void {
+  if (!hostingPeerSingleton) return;
+  hostingPeerSingleton.dispose();
+  hostingPeerSingleton = null;
 }

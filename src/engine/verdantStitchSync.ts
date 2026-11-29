@@ -526,6 +526,14 @@ export class VerdantStitchSyncClient {
     this.emit({ connected: false, connecting: false, config: null });
   }
 
+  /** Cleanly closes active SSE stream for a zero-reload hot-swap without clearing saved config. */
+  suspendForHotSwap(): void {
+    this.es?.close();
+    this.es = null;
+    this.listeners.clear();
+    this.kernelSignalListeners.clear();
+  }
+
   private async announcePresence(config: StitchStreamConfig, id: PrismInstanceIdentity): Promise<void> {
     try {
       await fetch(`${config.relayUrl}/${encodeURIComponent(config.syncTopic)}`, {
@@ -816,4 +824,10 @@ export function getVerdantStitchSyncClient(): VerdantStitchSyncClient {
     stitchSingleton = new VerdantStitchSyncClient();
   }
   return stitchSingleton;
+}
+
+export function suspendVerdantStitchSyncForHotSwap(): void {
+  if (!stitchSingleton) return;
+  stitchSingleton.suspendForHotSwap();
+  stitchSingleton = null;
 }

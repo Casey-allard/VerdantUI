@@ -135,6 +135,8 @@ export class VerdantLiveChannel {
   private bc: BroadcastChannel | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
+  private localHostChecked = false;
+  private localHostAvailable = false;
   private snapshot: VerdantLiveSnapshot = {
     connection: 'connecting',
     seq: 0,
@@ -242,6 +244,27 @@ export class VerdantLiveChannel {
       }
     }
 
+    void this.probeAndConnectLocalHost();
+  }
+
+  private async probeAndConnectLocalHost(): Promise<void> {
+    if (!this.started) return;
+    // Probe once so static mirrors (like GitHub Pages) never spam 404 `/_verdant/events` retries.
+    if (!this.localHostChecked) {
+      this.localHostChecked = true;
+      const state = await this.refresh();
+      this.localHostAvailable = state !== null;
+    }
+    if (!this.localHostAvailable || !this.started) {
+      if (this.snapshot.connection === 'connecting') {
+        this.snapshot = {
+          ...this.snapshot,
+          connection: this.snapshot.frameHosted ? 'frame' : 'offline',
+        };
+        this.emit();
+      }
+      return;
+    }
     this.connectSse();
   }
 
@@ -420,4 +443,10 @@ export function getVerdantLiveChannel(): VerdantLiveChannel {
     singleton = new VerdantLiveChannel();
   }
   return singleton;
+}
+
+export function disposeVerdantLiveChannel(): void {
+  if (!singleton) return;
+  singleton.stop();
+  singleton = null;
 }
