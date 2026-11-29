@@ -914,6 +914,7 @@ export class VerdantDiskForge {
 
     let resolveGate!: (res: ForgeGateResult) => void;
     let rejectGate!: (err: Error) => void;
+    const gateStartMs = Date.now();
     const gateDone = new Promise<ForgeGateResult>((res, rej) => {
       resolveGate = res;
       rejectGate = rej;
@@ -942,6 +943,11 @@ const start = {
   kernel: URL.createObjectURL(new Blob([JSON.stringify(kernelPins)], { type: 'application/json' })),
   base: new URL('src/', base).href,
 };
+async function postStage(stage) {
+  try {
+    await fetch('/gate-stage?token=' + encodeURIComponent(TOKEN) + '&stage=' + encodeURIComponent(String(stage)));
+  } catch {}
+}
 async function postResult(payload) {
   await fetch('/gate-result?token=' + encodeURIComponent(TOKEN), {
     method: 'POST',
@@ -950,17 +956,20 @@ async function postResult(payload) {
   });
 }
 try {
+  await postStage('open-gate');
   const { worker, ready } = startGateInline(new URL('/candidate/self-runtime/browser/studio-gate-core.mjs', location.origin).href, start);
+  await ready;
+  await postStage('prover-ready');
   const paths = await (await fetch('/candidate-list?token=' + encodeURIComponent(TOKEN))).json();
   const tree = {
     list: (prefix = '') => !prefix ? paths : paths.filter((p) => p === prefix || p.startsWith(prefix.replace(/\\/+$/, '') + '/')),
     read: async (path) => {
-      const r = await fetch('/candidate/' + path.replace(/^\\/+/, ''));
+      const r = await fetch('/candidate/' + encodeURI(path.replace(/^\\/+/, '')));
       if (!r.ok) return null;
       return new Uint8Array(await r.arrayBuffer());
     },
   };
-  const gate = studioGate({ worker, ready });
+  const gate = studioGate({ worker, ready, onStage: (s) => { void postStage(s); } });
   const result = await gate(tree);
   await postResult({ ok: true, result });
 } catch (err) {
@@ -1004,6 +1013,18 @@ try {
         } catch (err) {
           res.writeHead(502).end(err instanceof Error ? err.message : String(err));
         }
+        return;
+      }
+
+      if (url.pathname === '/gate-stage') {
+        if (url.searchParams.get('token') !== token) {
+          res.writeHead(403).end('forbidden');
+          return;
+        }
+        const stage = url.searchParams.get('stage') ?? 'unknown';
+        const elapsedS = Math.round((Date.now() - gateStartMs) / 1000);
+        process.stdout.write(`[studioGate +${elapsedS}s] stage=${stage}\n`);
+        res.writeHead(200).end('ok');
         return;
       }
 
@@ -1074,8 +1095,8 @@ try {
     if (!bin.includes('headless')) args.unshift('--headless=new');
     const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     const timeout = setTimeout(
-      () => rejectGate(new Error('refused: studioGate timed out after 300s')),
-      300_000,
+      () => rejectGate(new Error('refused: studioGate timed out after 900s')),
+      900_000,
     );
 
     try {
@@ -1114,10 +1135,24 @@ try {
 
     const basePathsRaw = execFileSync(
       'git',
-      ['--git-dir', bareDir, 'ls-tree', '-r', '--name-only', parentCommit],
+      ['--git-dir', bareDir, 'ls-tree', '-r', '-z', '--name-only', parentCommit],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-    ).trim();
-    const basePaths = basePathsRaw ? basePathsRaw.split('\n') : [];
+    );
+    const basePaths = basePathsRaw ? basePathsRaw.split('\0').filter(Boolean) : [];
+
+    // Materialize a read-only worktree cache for `parentCommit` ONCE (eliminates 3,000+ sequential `git show` forks!)
+    const worktreeRoot = join(dirname(this.wasmPath), 'worktrees', parentCommit);
+    const worktreeReadyMarker = join(dirname(this.wasmPath), 'worktrees', `${parentCommit}.ready`);
+    if (!existsSync(worktreeReadyMarker)) {
+      rmSync(worktreeRoot, { recursive: true, force: true });
+      mkdirSync(worktreeRoot, { recursive: true });
+      execFileSync(
+        'git',
+        ['--git-dir', bareDir, `--work-tree=${worktreeRoot}`, 'checkout', '-f', parentCommit, '--', '.'],
+        { stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 },
+      );
+      writeFileSync(worktreeReadyMarker, `${parentCommit}\n`);
+    }
 
     const candidateTree: ForgeTreeView = {
       commit: parentCommit,
@@ -1125,6 +1160,14 @@ try {
         const clean = path.replace(/^\/+/, '');
         if (putMap.has(clean)) return putMap.get(clean)!;
         if (delSet.has(clean)) return null;
+        const full = join(worktreeRoot, clean);
+        if (existsSync(full)) {
+          try {
+            return new Uint8Array(readFileSync(full));
+          } catch {
+            // Fall through to git show
+          }
+        }
         try {
           return new Uint8Array(
             execFileSync('git', ['--git-dir', bareDir, 'show', `${parentCommit}:${clean}`], {
