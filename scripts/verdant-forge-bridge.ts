@@ -633,6 +633,11 @@ export class VerdantDiskForge {
       if (parsedUrl.protocol !== 'https:') {
         throw new Error(`refused: url put for "${cleanPath}" must use https:// (${parsedUrl.protocol})`);
       }
+      if (/(^|\.)github\.(io|com)$/i.test(parsedUrl.hostname)) {
+        throw new Error(
+          `refused: url put for "${cleanPath}" must fetch from canonical authority issuer, never GitHub Pages/GitHub (${parsedUrl.hostname})`,
+        );
+      }
       const res = await this.fetchImpl(parsedUrl.toString(), { redirect: 'follow' });
       if (!res.ok) {
         throw new Error(`refused: url fetch for "${cleanPath}" failed with HTTP ${res.status}`);
@@ -1339,8 +1344,8 @@ try {
     if (!bin.includes('headless')) args.unshift('--headless=new');
     const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     const timeout = setTimeout(
-      () => rejectWrite(new Error('refused: in-page verdantForge + studioGate timed out after 900s')),
-      900_000,
+      () => rejectWrite(new Error('refused: in-page verdantForge + studioGate timed out after 2400s')),
+      2_400_000,
     );
 
     try {
@@ -1562,6 +1567,15 @@ export class ForgeProposalAssembler {
       this.chunkBuckets.delete(key);
       try {
         const parsed = JSON.parse(joined) as Record<string, unknown>;
+        // Only treat chunked JSON as a Forge write if it actually carries write fields (branch+message or steps);
+        // non-write custody transfers (e.g. stitch://verdant/register) are ignored cleanly without posting a refusal.
+        if (
+          typeof parsed.branch !== 'string' &&
+          typeof parsed.message !== 'string' &&
+          !Array.isArray(parsed.steps)
+        ) {
+          return { ready: false };
+        }
         return this.validatePayload(parsed);
       } catch (err) {
         return {
