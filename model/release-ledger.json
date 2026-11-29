@@ -487,6 +487,40 @@
         "VUI-FEAT-023"
       ],
       "summary": "Maintenance & upstream pin release (v2.22.4)"
+    },
+    {
+      "version": "0.15.2",
+      "tag": "v0.15.2",
+      "releasedAt": "2026-11-29T13:04:06.837Z",
+      "commit": "7a1afaade31d689bc7ebc6b438f612aa041889d9",
+      "engineTag": "v2.22.4",
+      "studioCommit": "292f85b3df24c256d59c0da5ef54e1c3c471e1e8",
+      "activeFeatureIds": [
+        "VUI-FEAT-001",
+        "VUI-FEAT-002",
+        "VUI-FEAT-003",
+        "VUI-FEAT-004",
+        "VUI-FEAT-005",
+        "VUI-FEAT-006",
+        "VUI-FEAT-007",
+        "VUI-FEAT-008",
+        "VUI-FEAT-009",
+        "VUI-FEAT-010",
+        "VUI-FEAT-011",
+        "VUI-FEAT-012",
+        "VUI-FEAT-013",
+        "VUI-FEAT-014",
+        "VUI-FEAT-015",
+        "VUI-FEAT-016",
+        "VUI-FEAT-017",
+        "VUI-FEAT-018",
+        "VUI-FEAT-019",
+        "VUI-FEAT-020",
+        "VUI-FEAT-021",
+        "VUI-FEAT-022",
+        "VUI-FEAT-023"
+      ],
+      "summary": "Maintenance & upstream pin release (v2.22.4)"
     }
   ]
 }
