@@ -313,13 +313,25 @@ export class VerdantIpnsMailboxClient {
     this.seenDigestsByPeer.set(peerIpnsName, seenDigests);
     const refused: string[] = [];
 
-    const res = await this.fetchImpl(
-      `${this.routingUrl}/routing/v1/ipns/${encodeURIComponent(peerIpnsName)}`,
-      {
-        headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
-        cache: 'no-store',
-      },
-    );
+    const headUrl = `${this.routingUrl}/routing/v1/ipns/${encodeURIComponent(peerIpnsName)}`;
+    let res = await this.fetchImpl(headUrl, {
+      headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const ageSec = Number(res.headers?.get?.('age') ?? '0');
+      const cc = res.headers?.get?.('cache-control') ?? '';
+      const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
+      const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 60;
+      if (Number.isFinite(ageSec) && ageSec >= maxAgeSec) {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const refreshed = await this.fetchImpl(headUrl, {
+          headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+          cache: 'no-store',
+        });
+        if (refreshed.ok) res = refreshed;
+      }
+    }
     if (!res.ok) {
       return {
         ipnsName: peerIpnsName,
