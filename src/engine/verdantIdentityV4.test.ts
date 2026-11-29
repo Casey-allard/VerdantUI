@@ -123,22 +123,38 @@ describe('verdantIdentityV4 (prism/identity/4 + VE-88 + arbitrary gateways)', ()
     assert.equal(afterRevoke.ok, false);
   });
 
-  it('bridges open mailbox bus beside a secondary bus with deduplication and retained catch-up', async () => {
+  it('bridges pure IPFS/IPNS Trustless Gateway + Delegated Routing V1 mailbox bus beside a secondary bus', async () => {
     const mod = await loadPrismIdModule();
     const memoryBus = mod.createMemoryBus();
-    const framesByTopic = new Map<string, Array<{ id: string; bytesBase64: string }>>();
+    const blocks = new Map<string, Uint8Array>();
+    const ipnsRecords = new Map<string, Uint8Array>();
 
     const mockFetch: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
-      const topic = decodeURIComponent(url.pathname.split('/topic/')[1] ?? '');
-      if (init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { bytesBase64: string };
-        const arr = framesByTopic.get(topic) ?? [];
-        arr.push({ id: `f-${arr.length + 1}`, bytesBase64: body.bytesBase64 });
-        framesByTopic.set(topic, arr);
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      if (url.pathname.startsWith('/ipfs/')) {
+        const cid = decodeURIComponent(url.pathname.slice('/ipfs/'.length));
+        if (init?.method === 'PUT') {
+          blocks.set(cid, new Uint8Array(init.body as ArrayBuffer));
+          return new Response(JSON.stringify({ ok: true, cid }), { status: 200 });
+        }
+        const b = blocks.get(cid);
+        if (!b) return new Response('not found', { status: 404 });
+        return new Response(b.slice(), { status: 200, headers: { 'content-type': 'application/vnd.ipld.raw' } });
       }
-      return new Response(JSON.stringify({ frames: framesByTopic.get(topic) ?? [] }), { status: 200 });
+      if (url.pathname.startsWith('/routing/v1/ipns/')) {
+        const name = decodeURIComponent(url.pathname.slice('/routing/v1/ipns/'.length));
+        if (init?.method === 'PUT') {
+          ipnsRecords.set(name, new Uint8Array(init.body as ArrayBuffer));
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+      }
+      if (url.pathname.startsWith('/ipns/')) {
+        const name = decodeURIComponent(url.pathname.slice('/ipns/'.length));
+        const r = ipnsRecords.get(name);
+        if (!r) return new Response('not found', { status: 404 });
+        return new Response(r.slice(), { status: 200, headers: { 'content-type': 'application/vnd.ipfs.ipns-record' } });
+      }
+      return new Response('not found', { status: 404 });
     };
 
     const openBus = createOpenMailboxPrismBus({
@@ -153,16 +169,18 @@ describe('verdantIdentityV4 (prism/identity/4 + VE-88 + arbitrary gateways)', ()
       received.push(new TextDecoder().decode(bytes));
     });
 
-    await dualBus.publish('prism-public-log:test', new TextEncoder().encode('hello-open-mailbox'));
+    await dualBus.publish('prism-public-log:test', new TextEncoder().encode('hello-ipfs-ipns-mailbox'));
+    await dualBus.publish('prism-public-log:test', new TextEncoder().encode('second-ipns-frame'));
     await new Promise((r) => setTimeout(r, 20));
 
-    // Dual publish emits once to subscribers (deduplicated across both buses)
-    assert.deepEqual(received, ['hello-open-mailbox']);
+    // Dual publish emits each frame once to subscribers (deduplicated across both buses)
+    assert.deepEqual(received, ['hello-ipfs-ipns-mailbox', 'second-ipns-frame']);
 
-    // Offline catch-up via retained() retrieves deduplicated frame
+    // Offline catch-up via standard /ipns/<name>?format=ipns-record + /ipfs/<cid>?format=raw chain walk
     const retained = await dualBus.retained('prism-public-log:test');
-    assert.equal(retained.length, 1);
-    assert.equal(new TextDecoder().decode(retained[0]), 'hello-open-mailbox');
+    assert.equal(retained.length, 2);
+    assert.equal(new TextDecoder().decode(retained[0]), 'hello-ipfs-ipns-mailbox');
+    assert.equal(new TextDecoder().decode(retained[1]), 'second-ipns-frame');
 
     unsub();
     dualBus.close?.();

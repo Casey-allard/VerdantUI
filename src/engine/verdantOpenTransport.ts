@@ -370,6 +370,196 @@ export async function publishIpnsRecordDelegated(
   }
 }
 
+export interface DelegatedProviderRecord {
+  readonly Schema: 'peer';
+  readonly ID: string;
+  readonly Addrs: readonly string[];
+  readonly Protocols: readonly string[];
+}
+
+/**
+ * Queries Delegated Routing V1 (`IPIP-337`: `GET /routing/v1/providers/<cid>`).
+ */
+export async function fetchDelegatedProviders(
+  routingBaseUrl: string,
+  cid: string,
+  fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+): Promise<readonly DelegatedProviderRecord[]> {
+  decodeCidV1Raw(cid);
+  const base = routingBaseUrl.replace(/\/+$/, '');
+  const res = await fetchImpl(`${base}/routing/v1/providers/${encodeURIComponent(cid)}`, {
+    headers: { Accept: 'application/json' },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`refused: Delegated Routing V1 providers query HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { Providers?: DelegatedProviderRecord[] };
+  return Array.isArray(data.Providers) ? data.Providers : [];
+}
+
+/**
+ * Fetches an IPNS record from a Trustless Gateway (`GET /ipns/<name>?format=ipns-record`)
+ * or Delegated Routing V1 (`GET /routing/v1/ipns/<name>`). Returns `null` on 404.
+ */
+export async function fetchIpnsRecord(
+  gatewayBaseUrl: string,
+  ipnsName: string,
+  fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+): Promise<Uint8Array | null> {
+  const base = gatewayBaseUrl.replace(/\/+$/, '');
+  const res = await fetchImpl(
+    `${base}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`,
+    { headers: { Accept: 'application/vnd.ipfs.ipns-record' }, cache: 'no-store' },
+  );
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`refused: Trustless IPNS fetch HTTP ${res.status} for ${ipnsName}`);
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+const textEncoder = new TextEncoder();
+
+/**
+ * Derives a deterministic base32/alphanumeric IPNS mailbox name from a topic or Prism ID.
+ */
+export async function deriveIpnsMailboxName(topic: string): Promise<string> {
+  const digest = await sha256Bytes(textEncoder.encode(`verdant/ipns-mailbox/1:${topic}`));
+  return `k${base32EncodeLower(digest)}`;
+}
+
+export interface IpnsMailboxHead {
+  readonly schema: 'verdant/ipns-mailbox-head/1';
+  readonly seq: number;
+  readonly prevCid: string | null;
+  readonly itemCid: string;
+  readonly at: string;
+}
+
+/**
+ * Standard open-protocol mailbox append:
+ *   1. Put raw item block at `PUT /ipfs/<itemCid>` (verified by CIDv1 SHA-256).
+ *   2. Put linked `verdant/ipns-mailbox-head/1` block at `PUT /ipfs/<headCid>`.
+ *   3. Update IPNS pointer via Delegated Routing V1 (`PUT /routing/v1/ipns/<name>`).
+ */
+export async function appendIpnsMailboxItem(opts: {
+  readonly endpointUrl: string;
+  readonly ipnsName: string;
+  readonly itemBytes: Uint8Array;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<{ readonly headCid: string; readonly itemCid: string; readonly seq: number }> {
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const base = opts.endpointUrl.replace(/\/+$/, '');
+
+  const putVerifiedBlock = async (bytes: Uint8Array): Promise<string> => {
+    const { cid } = await computeCidV1Raw(bytes);
+    const bodyBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const res = await fetchFn(`${base}/ipfs/${encodeURIComponent(cid)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/vnd.ipld.raw' },
+      body: bodyBuf,
+    });
+    if (!res.ok) {
+      throw new Error(`refused: block PUT HTTP ${res.status} for ${cid}`);
+    }
+    return cid;
+  };
+
+  // Resolve current IPNS head if any
+  let prevCid: string | null = null;
+  let prevSeq = 0;
+  const existingRec = await fetchIpnsRecord(base, opts.ipnsName, fetchFn);
+  if (existingRec && existingRec.byteLength > 0) {
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(existingRec)) as { value?: string };
+      if (typeof parsed.value === 'string' && parsed.value.startsWith('/ipfs/')) {
+        const curHeadCid = parsed.value.slice('/ipfs/'.length);
+        const curHeadBytes = await fetchVerifiedCidBlock(base, curHeadCid, fetchFn);
+        const curHead = JSON.parse(new TextDecoder().decode(curHeadBytes)) as IpnsMailboxHead;
+        if (curHead.schema === 'verdant/ipns-mailbox-head/1') {
+          prevCid = curHeadCid;
+          prevSeq = curHead.seq;
+        }
+      }
+    } catch {
+      // Start fresh chain if prior pointer was unreadable
+    }
+  }
+
+  const itemCid = await putVerifiedBlock(opts.itemBytes);
+  const head: IpnsMailboxHead = {
+    schema: 'verdant/ipns-mailbox-head/1',
+    seq: prevSeq + 1,
+    prevCid,
+    itemCid,
+    at: new Date().toISOString(),
+  };
+  const headCid = await putVerifiedBlock(textEncoder.encode(JSON.stringify(head)));
+
+  const ipnsPayload = textEncoder.encode(
+    JSON.stringify({
+      schema: 'verdant/ipns-pointer/1',
+      value: `/ipfs/${headCid}`,
+      sequence: head.seq,
+      at: head.at,
+    }),
+  );
+  await publishIpnsRecordDelegated(base, opts.ipnsName, ipnsPayload, fetchFn);
+  return { headCid, itemCid, seq: head.seq };
+}
+
+/**
+ * Standard open-protocol mailbox catch-up:
+ *   1. `GET /ipns/<name>?format=ipns-record` to read current `/ipfs/<headCid>`.
+ *   2. Walk verified `/ipfs/<cid>?format=raw` head blocks back to `sinceHeadCid` (or maxItems).
+ *   3. Return verified item bytes in chronological order (oldest -> newest).
+ */
+export async function readIpnsMailboxSince(opts: {
+  readonly endpointUrl: string;
+  readonly ipnsName: string;
+  readonly sinceHeadCid?: string | null;
+  readonly maxItems?: number;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<{
+  readonly headCid: string | null;
+  readonly items: readonly { readonly headCid: string; readonly itemCid: string; readonly seq: number; readonly bytes: Uint8Array }[];
+}> {
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const base = opts.endpointUrl.replace(/\/+$/, '');
+  const limit = Math.max(1, opts.maxItems ?? 128);
+
+  const rec = await fetchIpnsRecord(base, opts.ipnsName, fetchFn);
+  if (!rec || rec.byteLength === 0) {
+    return { headCid: null, items: [] };
+  }
+  let topHeadCid: string | null = null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(rec)) as { value?: string };
+    if (typeof parsed.value === 'string' && parsed.value.startsWith('/ipfs/')) {
+      topHeadCid = parsed.value.slice('/ipfs/'.length);
+    }
+  } catch {
+    return { headCid: null, items: [] };
+  }
+  if (!topHeadCid) return { headCid: null, items: [] };
+
+  const collected: Array<{ headCid: string; itemCid: string; seq: number; bytes: Uint8Array }> = [];
+  let cursor: string | null = topHeadCid;
+  const visited = new Set<string>();
+  while (cursor && cursor !== opts.sinceHeadCid && collected.length < limit && !visited.has(cursor)) {
+    visited.add(cursor);
+    const headBytes = await fetchVerifiedCidBlock(base, cursor, fetchFn);
+    const head = JSON.parse(new TextDecoder().decode(headBytes)) as IpnsMailboxHead;
+    if (head.schema !== 'verdant/ipns-mailbox-head/1' || !head.itemCid) break;
+    const itemBytes = await fetchVerifiedCidBlock(base, head.itemCid, fetchFn);
+    collected.push({ headCid: cursor, itemCid: head.itemCid, seq: head.seq, bytes: itemBytes });
+    cursor = head.prevCid;
+  }
+  collected.reverse();
+  return { headCid: topHeadCid, items: collected };
+}
+
 /**
  * Discovers DNSLink records (`_dnslink.<domain>`, TXT `dnslink=/ipfs/...` or `/ipns/...`)
  * over standard DNS-over-HTTPS (RFC 8484 JSON API).

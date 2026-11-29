@@ -12,9 +12,13 @@ import {
   type VerdantEnvelopeV2,
 } from './verdantEnvelopeV2';
 import {
+  appendIpnsMailboxItem,
+  deriveIpnsMailboxName,
+  fetchDelegatedProviders,
   fetchVerifiedCarFromGateway,
   fetchVerifiedCidBlock,
   publishIpnsRecordDelegated,
+  readIpnsMailboxSince,
 } from './verdantOpenTransport';
 
 describe('Verdant Open-Protocol Peer Server — Trustless Gateway, Mailbox v2, IPIP-337 & Signed Refusals', () => {
@@ -125,6 +129,38 @@ describe('Verdant Open-Protocol Peer Server — Trustless Gateway, Mailbox v2, I
       const ipnsRes = await fetch(`${peer.url}/ipns/${ipnsName}?format=ipns-record`);
       assert.equal(ipnsRes.status, 200);
       assert.deepEqual(new Uint8Array(await ipnsRes.arrayBuffer()), fakeRecord);
+
+      // 7. Delegated Routing V1 (IPIP-337) GET /routing/v1/providers/<cid>
+      const providers = await fetchDelegatedProviders(peer.url, peer.challengeCid);
+      assert.equal(providers.length, 1);
+      assert.equal(providers[0].Schema, 'peer');
+      assert.equal(providers[0].ID, peer.prismId);
+
+      // 8. Pure IPFS/IPNS mailbox append + catch-up (zero bespoke topic route)
+      const mailboxName = await deriveIpnsMailboxName(alex.prismId);
+      const first = await appendIpnsMailboxItem({
+        endpointUrl: peer.url,
+        ipnsName: mailboxName,
+        itemBytes: new TextEncoder().encode(JSON.stringify(env)),
+      });
+      const second = await appendIpnsMailboxItem({
+        endpointUrl: peer.url,
+        ipnsName: mailboxName,
+        itemBytes: new TextEncoder().encode('signed-ack-payload'),
+      });
+      assert.equal(second.seq, 2);
+
+      // Catch-up from scratch returns both items in order; since first.headCid returns only second
+      const allItems = await readIpnsMailboxSince({ endpointUrl: peer.url, ipnsName: mailboxName });
+      assert.equal(allItems.items.length, 2);
+      assert.equal(allItems.items[0].itemCid, first.itemCid);
+      const delta = await readIpnsMailboxSince({
+        endpointUrl: peer.url,
+        ipnsName: mailboxName,
+        sinceHeadCid: first.headCid,
+      });
+      assert.equal(delta.items.length, 1);
+      assert.equal(new TextDecoder().decode(delta.items[0].bytes), 'signed-ack-payload');
     } finally {
       await peer.close();
       rmSync(tmp, { recursive: true, force: true });

@@ -28,6 +28,11 @@
  *        `ntfy.sh` during zero-downtime cutover.
  */
 
+import {
+  appendIpnsMailboxItem,
+  deriveIpnsMailboxName,
+  readIpnsMailboxSince,
+} from './verdantOpenTransport';
 import type {
   PrismBus,
   PrismDeviceHandle,
@@ -408,9 +413,9 @@ export async function verifyVerdantPinSignature(
 }
 
 /**
- * Adapts a `verdant-open-peer` 443 HTTP mailbox (`POST /verdant/v2/mailbox` & `GET /verdant/v2/mailbox`)
- * into `prism/identity/4`'s 4-method `PrismBus` interface so link offers, rendezvous handoffs,
- * and identity logs travel over open HTTPS 443 without relying on `ntfy.sh`.
+ * Adapts any standard IPFS Trustless Gateway + Delegated Routing V1 endpoint
+ * (`PUT/GET /ipfs/<cid>`, `PUT /routing/v1/ipns/<name>`, `GET /ipns/<name>?format=ipns-record`)
+ * into `prism/identity/4`'s 4-method `PrismBus` interface — ZERO bespoke relay routes!
  */
 export function createOpenMailboxPrismBus(opts: {
   readonly endpointUrl: string;
@@ -423,33 +428,14 @@ export function createOpenMailboxPrismBus(opts: {
   const timers = new Set<ReturnType<typeof setInterval>>();
   const localListeners = new Map<string, Set<(bytes: Uint8Array) => void>>();
 
-  const toB64 = (bytes: Uint8Array): string => {
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-  };
-  const fromB64 = (b64: string): Uint8Array => {
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  };
-
   async function publish(topic: string, bytes: Uint8Array): Promise<void> {
-    const payload = {
-      schema: 'verdant/prism-bus-frame/1',
-      topic,
-      bytesBase64: toB64(bytes),
-      at: Date.now(),
-    };
-    const res = await fetchFn(`${base}/verdant/v2/mailbox/topic/${encodeURIComponent(topic)}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
+    const ipnsName = await deriveIpnsMailboxName(topic);
+    await appendIpnsMailboxItem({
+      endpointUrl: base,
+      ipnsName,
+      itemBytes: bytes,
+      fetchImpl: fetchFn,
     });
-    if (!res.ok) {
-      throw new Error(`refused: open mailbox publish HTTP ${res.status} on topic ${topic}`);
-    }
     const listeners = localListeners.get(topic);
     if (listeners) {
       for (const fn of listeners) {
@@ -459,28 +445,19 @@ export function createOpenMailboxPrismBus(opts: {
   }
 
   async function retained(topic: string): Promise<Uint8Array[]> {
-    const res = await fetchFn(`${base}/verdant/v2/mailbox/topic/${encodeURIComponent(topic)}`, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
+    const ipnsName = await deriveIpnsMailboxName(topic);
+    const { items } = await readIpnsMailboxSince({
+      endpointUrl: base,
+      ipnsName,
+      fetchImpl: fetchFn,
     });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { frames?: Array<{ bytesBase64?: string }> };
-    const out: Uint8Array[] = [];
-    for (const f of data.frames ?? []) {
-      if (typeof f.bytesBase64 === 'string') {
-        try {
-          out.push(fromB64(f.bytesBase64));
-        } catch {
-          // Ignore malformed frame
-        }
-      }
-    }
-    return out;
+    return items.map((item) => item.bytes);
   }
 
   function subscribe(topic: string, fn: (bytes: Uint8Array) => void): () => void {
     let open = true;
-    const seen = new Set<string>();
+    let lastHeadCid: string | null = null;
+    const seenCids = new Set<string>();
     const set = localListeners.get(topic) ?? new Set<(bytes: Uint8Array) => void>();
     set.add(fn);
     localListeners.set(topic, set);
@@ -488,20 +465,22 @@ export function createOpenMailboxPrismBus(opts: {
     const poll = async (): Promise<void> => {
       if (!open) return;
       try {
-        const res = await fetchFn(`${base}/verdant/v2/mailbox/topic/${encodeURIComponent(topic)}`, {
-          method: 'GET',
-          headers: { accept: 'application/json' },
+        const ipnsName = await deriveIpnsMailboxName(topic);
+        const { headCid, items } = await readIpnsMailboxSince({
+          endpointUrl: base,
+          ipnsName,
+          sinceHeadCid: lastHeadCid,
+          fetchImpl: fetchFn,
         });
-        if (!res.ok || !open) return;
-        const data = (await res.json()) as { frames?: Array<{ id?: string; bytesBase64?: string }> };
-        for (const f of data.frames ?? []) {
-          const key = f.id || f.bytesBase64 || '';
-          if (!key || seen.has(key) || typeof f.bytesBase64 !== 'string') continue;
-          seen.add(key);
+        if (!open) return;
+        if (headCid) lastHeadCid = headCid;
+        for (const item of items) {
+          if (seenCids.has(item.headCid)) continue;
+          seenCids.add(item.headCid);
           try {
-            fn(fromB64(f.bytesBase64));
+            fn(item.bytes);
           } catch {
-            // Skip malformed frame
+            // Skip failing subscriber
           }
         }
       } catch {

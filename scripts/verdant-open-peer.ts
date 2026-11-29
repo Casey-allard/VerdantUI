@@ -119,7 +119,6 @@ export async function startVerdantOpenPeerServer(
 
   const seenNonces = new Set<string>();
   const mailboxes = new Map<string, MailboxRecord[]>();
-  const topicFrames = new Map<string, Array<{ id: string; bytesBase64: string; at: number }>>();
   const sseSubscribers = new Map<string, Set<ServerResponse>>();
   let globalSeq = 0;
 
@@ -193,16 +192,39 @@ export async function startVerdantOpenPeerServer(
             ok: true,
             schema: 'verdant/open-peer/1',
             prismId: identity.prismId,
-            protocols: ['trustless-gateway/raw', 'trustless-gateway/car', 'delegated-routing/v1', 'verdant/envelope/2'],
+            protocols: [
+              'trustless-gateway/raw',
+              'trustless-gateway/car',
+              'trustless-gateway/ipns-record',
+              'delegated-routing/v1/ipns',
+              'delegated-routing/v1/providers',
+              'verdant/envelope/2',
+            ],
             challengeCid,
           }),
         );
       return;
     }
 
-    // 2. Trustless IPFS Gateway: GET /ipfs/<cid>?format=raw|car
-    if (req.method === 'GET' && url.pathname.startsWith('/ipfs/')) {
+    // 2. Trustless IPFS Gateway: GET/PUT /ipfs/<cid>?format=raw|car
+    if ((req.method === 'GET' || req.method === 'PUT') && url.pathname.startsWith('/ipfs/')) {
       const cid = decodeURIComponent(url.pathname.slice('/ipfs/'.length)).split('/')[0] ?? '';
+      if (req.method === 'PUT') {
+        try {
+          decodeCidV1Raw(cid);
+          const body = await readRequestBody(req, MAX_BODY_BYTES);
+          const bytes = new Uint8Array(body);
+          if (!(await verifyCidV1RawBytes(cid, bytes))) {
+            res.writeHead(400, { 'Content-Type': 'text/plain' }).end('refused: bytes do not match CIDv1 SHA-256');
+            return;
+          }
+          await putBlock(bytes);
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, cid, bytes: bytes.byteLength }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'text/plain' }).end(err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
       const bytes = await getBlock(cid);
       if (!bytes) {
         res.writeHead(404, { 'Content-Type': 'text/plain' }).end('block not found');
@@ -228,6 +250,28 @@ export async function startVerdantOpenPeerServer(
           'X-Content-Type-Options': 'nosniff',
         })
         .end(Buffer.from(bytes));
+      return;
+    }
+
+    // 2b. Delegated Routing V1 (IPIP-337): GET /routing/v1/providers/<cid>
+    if (req.method === 'GET' && url.pathname.startsWith('/routing/v1/providers/')) {
+      const cid = decodeURIComponent(url.pathname.slice('/routing/v1/providers/'.length)).split('/')[0] ?? '';
+      const bytes = await getBlock(cid);
+      const providers = bytes
+        ? [
+            {
+              Schema: 'peer',
+              ID: identity.prismId,
+              Addrs: [
+                req.headers.host ? `/dns4/${String(req.headers.host).split(':')[0]}/tcp/${url.port || '443'}/https` : `/ip4/${bindHost}/tcp/${bindPort}/http`,
+              ],
+              Protocols: ['transport-ipfs-gateway-http', 'transport-bitswap'],
+            },
+          ]
+        : [];
+      res
+        .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' })
+        .end(JSON.stringify({ Providers: providers }));
       return;
     }
 
@@ -351,40 +395,6 @@ export async function startVerdantOpenPeerServer(
         .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         .end(JSON.stringify({ ok: true, destinationKeyId: dest, since, records: existing }));
       return;
-    }
-
-    // 6. prism/identity/4 Open Mailbox Bus Topics: POST/GET /verdant/v2/mailbox/topic/<topic>
-    if (url.pathname.startsWith('/verdant/v2/mailbox/topic/')) {
-      const topic = decodeURIComponent(url.pathname.slice('/verdant/v2/mailbox/topic/'.length));
-      if (!topic || topic.length > 256) {
-        res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, reason: 'invalid topic' }));
-        return;
-      }
-      if (req.method === 'POST') {
-        try {
-          const body = await readRequestBody(req, 512 * 1024);
-          const parsed = JSON.parse(body.toString('utf8')) as { bytesBase64?: unknown };
-          if (typeof parsed.bytesBase64 !== 'string' || parsed.bytesBase64.length === 0) {
-            res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, reason: 'missing bytesBase64' }));
-            return;
-          }
-          const list = topicFrames.get(topic) ?? [];
-          const id = `tf-${++globalSeq}`;
-          list.push({ id, bytesBase64: parsed.bytesBase64, at: Date.now() });
-          if (list.length > 256) list.splice(0, list.length - 256);
-          topicFrames.set(topic, list);
-          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, id }));
-        } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, reason: err instanceof Error ? err.message : String(err) }));
-        }
-        return;
-      }
-      if (req.method === 'GET') {
-        res
-          .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-          .end(JSON.stringify({ ok: true, topic, frames: topicFrames.get(topic) ?? [] }));
-        return;
-      }
     }
 
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
