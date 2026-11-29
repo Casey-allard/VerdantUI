@@ -2709,6 +2709,8 @@ const isMain =
 if (isMain) {
   const runtime = new VerdantMcpRuntime({
     cwd: process.env.VERDANT_CWD || process.cwd(),
+    ...(process.env.VERDANT_DATA_DIR ? { dataDir: process.env.VERDANT_DATA_DIR } : {}),
+    ...(process.env.VERDANT_CUSTODY_DIR ? { custodyDir: process.env.VERDANT_CUSTODY_DIR } : {}),
     subscriptionPollIntervalMs: Number(process.env.VERDANT_MCP_POLL_MS || '15000'),
   });
   runStdioServer(runtime);
