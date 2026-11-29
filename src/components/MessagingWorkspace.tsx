@@ -56,6 +56,7 @@ import { UNIFIED_VERDANT_SYSTEM_PROMPT } from '../engine/cognitiveObserver';
 import {
   extractApprovalDetails,
   getVerdantMessagingStore,
+  isMachineOrPartialProposalEvent,
   VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   type ActorMatrix,
   type ContactDegree,
@@ -365,13 +366,29 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   }, [draft]);
 
   const normalizedMessageQuery = threadSearchQuery.trim().toLowerCase();
+  const isM2MThread = activeThread?.actorMatrix === 'M2M';
+  const filteredTimeline = activeEvents.filter((ev) => {
+    if (isM2MThread) return true;
+    const propDigest =
+      typeof ev.data?.proposalDigest === 'string' && ev.data.proposalDigest.trim()
+        ? ev.data.proposalDigest
+        : null;
+    const decided =
+      propDigest !== null &&
+      activeEvents.some(
+        (other) =>
+          (other.kind === 'approval' || other.kind === 'frame-update') &&
+          other.data?.proposalDigest === propDigest,
+      );
+    return !isMachineOrPartialProposalEvent(ev, decided);
+  });
   const visibleEvents = normalizedMessageQuery
-    ? activeEvents.filter(
+    ? filteredTimeline.filter(
         (ev) =>
           ev.body.toLowerCase().includes(normalizedMessageQuery) ||
           ev.senderName.toLowerCase().includes(normalizedMessageQuery),
       )
-    : activeEvents;
+    : filteredTimeline;
 
   const hasLocalAssistant = Boolean(
     activeThread?.participants.some((p) => p.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID),
@@ -1064,16 +1081,13 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               const propDigest =
                 typeof ev.data?.proposalDigest === 'string' && ev.data.proposalDigest.trim()
                   ? ev.data.proposalDigest
-                  : ev.kind === 'proposal'
-                    ? ev.id
-                    : null;
+                  : null;
               const decidedEvent =
                 propDigest !== null
                   ? activeEvents.find(
                       (other) =>
                         (other.kind === 'approval' || other.kind === 'frame-update') &&
-                        (other.data?.proposalDigest === propDigest ||
-                          other.data?.proposalEventId === ev.id),
+                        other.data?.proposalDigest === propDigest,
                     )
                   : undefined;
               const replyTo = ev.data?.replyTo as MessagingReplyReference | undefined;
@@ -1222,48 +1236,50 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                             </div>
 
                             <dl className="grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 text-xs dark:border-slate-800 dark:bg-[#141B26]/70">
-                              <div>
-                                <dt className="font-semibold text-slate-700 dark:text-slate-200">
-                                  What changes &amp; where
-                                </dt>
-                                <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
-                                  {details.changes ?? (
-                                    <span className="italic opacity-70">Not specified</span>
-                                  )}
-                                </dd>
-                              </div>
-                              <div>
-                                <dt className="font-semibold text-slate-700 dark:text-slate-200">
-                                  Why
-                                </dt>
-                                <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
-                                  {details.why ?? (
-                                    <span className="italic opacity-70">Not specified</span>
-                                  )}
-                                </dd>
-                              </div>
-                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                              {details.changes && (
                                 <div>
                                   <dt className="font-semibold text-slate-700 dark:text-slate-200">
-                                    If you decline
+                                    What changes &amp; where
                                   </dt>
                                   <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
-                                    {details.ifDeclined ?? (
-                                      <span className="italic opacity-70">Not specified</span>
-                                    )}
+                                    {details.changes}
                                   </dd>
                                 </div>
+                              )}
+                              {details.why && (
                                 <div>
                                   <dt className="font-semibold text-slate-700 dark:text-slate-200">
-                                    Can it be undone?
+                                    Why
                                   </dt>
                                   <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
-                                    {details.reversible ?? (
-                                      <span className="italic opacity-70">Not specified</span>
-                                    )}
+                                    {details.why}
                                   </dd>
                                 </div>
-                              </div>
+                              )}
+                              {(details.ifDeclined || details.reversible) && (
+                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                  {details.ifDeclined && (
+                                    <div>
+                                      <dt className="font-semibold text-slate-700 dark:text-slate-200">
+                                        If you decline
+                                      </dt>
+                                      <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
+                                        {details.ifDeclined}
+                                      </dd>
+                                    </div>
+                                  )}
+                                  {details.reversible && (
+                                    <div>
+                                      <dt className="font-semibold text-slate-700 dark:text-slate-200">
+                                        Can it be undone?
+                                      </dt>
+                                      <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
+                                        {details.reversible}
+                                      </dd>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                               <div>
                                 <dt className="font-semibold text-slate-700 dark:text-slate-200">
                                   Requested by

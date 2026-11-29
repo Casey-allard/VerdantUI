@@ -444,8 +444,11 @@ export class VerdantMessagingStore {
     let pending = 0;
     for (const ev of events) {
       if (ev.kind === 'proposal') {
-        const d = typeof ev.data?.proposalDigest === 'string' ? ev.data.proposalDigest : ev.id;
-        if (!decided.has(d)) pending += 1;
+        const d = typeof ev.data?.proposalDigest === 'string' ? ev.data.proposalDigest : null;
+        if (!d) continue;
+        const isDecided = decided.has(d);
+        if (isMachineOrPartialProposalEvent(ev, isDecided)) continue;
+        if (!isDecided) pending += 1;
       }
     }
     return pending;
@@ -1341,6 +1344,37 @@ export function extractApprovalDetails(ev: MessagingEvent): StructuredApprovalDe
     operation,
     extraFields,
   };
+}
+
+/** True when all 6 DEC-027 approval-card fields are present and non-empty. */
+export function isCompleteApprovalDetails(details: StructuredApprovalDetails): boolean {
+  return Boolean(
+    details.summary &&
+      details.changes &&
+      details.why &&
+      details.ifDeclined &&
+      details.reversible &&
+      details.requestedBy,
+  );
+}
+
+/**
+ * Classifies whether a thread event is machine/forge transport or a partial/unsubmitted proposal
+ * that must NOT clutter the human messaging timeline as an incomplete approval card.
+ */
+export function isMachineOrPartialProposalEvent(
+  ev: MessagingEvent,
+  decided = false,
+): boolean {
+  const data = (ev.data ?? {}) as Record<string, unknown>;
+  if (data.forgeQuery || data.forgeReply) return true;
+  if (typeof data.forgeWriteId === 'string') return true;
+  if (ev.kind !== 'proposal') return false;
+  const hasDigest =
+    typeof data.proposalDigest === 'string' && data.proposalDigest.trim().length > 0;
+  if (!hasDigest) return true;
+  if (decided) return false;
+  return !isCompleteApprovalDetails(extractApprovalDetails(ev));
 }
 
 let messagingSingleton: VerdantMessagingStore | null = null;

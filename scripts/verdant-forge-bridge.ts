@@ -108,6 +108,11 @@ export interface ForgeWriteRequest {
   readonly time?: number;
   readonly prismpmKappa?: string;
   readonly prismpmRef?: string;
+  /**
+   * Authorized Studio-lane gated `refs/heads/main` merge (granted by Alex in evt-22ca3e125303
+   * for evt-2937343e1937, strictly gated by `studioGate`, revocable at any time).
+   */
+  readonly allowMainForStudioLane?: boolean;
   /** Internal test hook; production MCP/proposal writes always require Studio's gate. */
   readonly customGate?: (tree: ForgeTreeView) => Promise<ForgeGateResult>;
 }
@@ -141,11 +146,24 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export function validateNonMainBranch(branch: string): void {
+export const AUTHORIZED_STUDIO_MAIN_AUTHORS = new Set<string>(['prism:claude-c401e749']);
+
+export function validateNonMainBranch(
+  branch: string,
+  options?: { readonly allowMainForStudioLane?: boolean; readonly authorPrismId?: string },
+): void {
   const trimmed = branch.trim();
   if (trimmed === 'refs/heads/main' || trimmed === 'main') {
+    if (
+      trimmed === 'refs/heads/main' &&
+      options?.allowMainForStudioLane === true &&
+      typeof options.authorPrismId === 'string' &&
+      AUTHORIZED_STUDIO_MAIN_AUTHORS.has(options.authorPrismId)
+    ) {
+      return;
+    }
     throw new Error(
-      'refused: direct writes to refs/heads/main are blocked; write to refs/heads/<agent>/<branch> until Alex unlocks main',
+      'refused: direct writes to refs/heads/main are blocked; write to refs/heads/<agent>/<branch> unless authorized for Studio-lane gated merges',
     );
   }
   if (!NON_MAIN_BRANCH_RE.test(trimmed) || trimmed.includes('..')) {
@@ -958,7 +976,11 @@ try {
   }
 
   async write(req: ForgeWriteRequest): Promise<ForgeWriteResult> {
-    validateNonMainBranch(req.branch);
+    const authorPrismId = req.author.split(/\s+/)[0] ?? '';
+    validateNonMainBranch(req.branch, {
+      allowMainForStudioLane: req.allowMainForStudioLane,
+      authorPrismId,
+    });
     const { pin, bareDir } = await this.ensureVerifiedReadCache(req.capsuleKappa);
 
     const fromBranch = req.from ?? null;

@@ -248,9 +248,23 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
   });
 
   it('enforces non-main branch guard, reassembles chunked >4 KiB forge proposals, and exposes forge MCP tools', async () => {
-    // 1. Non-main branch guard
+    // 1. Non-main branch guard (+ authorized Studio-lane gated main allowance per evt-22ca3e125303)
     assert.throws(() => validateNonMainBranch('refs/heads/main'), /refs\/heads\/main/);
     assert.throws(() => validateNonMainBranch('main'), /refs\/heads\/main/);
+    assert.throws(
+      () =>
+        validateNonMainBranch('refs/heads/main', {
+          allowMainForStudioLane: true,
+          authorPrismId: 'prism:agent-adaa9c23',
+        }),
+      /refs\/heads\/main/,
+    );
+    assert.doesNotThrow(() =>
+      validateNonMainBranch('refs/heads/main', {
+        allowMainForStudioLane: true,
+        authorPrismId: 'prism:claude-c401e749',
+      }),
+    );
     assert.throws(() => validateNonMainBranch('refs/heads/no-slash'), /refs\/heads\/<agent>\/<name>/);
     assert.doesNotThrow(() => validateNonMainBranch('refs/heads/codex/surface-compose'));
     assert.doesNotThrow(() => validateNonMainBranch('refs/heads/claude/rfc9420-mls'));

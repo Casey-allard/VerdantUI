@@ -225,5 +225,44 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     assert.match(legacy.changes ?? '', /refs\/heads\/codex\/surface-compose/);
     assert.match(legacy.why ?? '', /You must use the verdant studio APi/);
     assert.equal(legacy.requestedBy, 'Codex');
+
+    // 3. Machine forgeQuery / chunked / incomplete proposals are filtered out of human chat
+    const { isMachineOrPartialProposalEvent } = await import('./verdantMessagingStore');
+    assert.equal(
+      isMachineOrPartialProposalEvent({
+        id: 'evt-fe283a38d993',
+        threadId: 'thr-1',
+        kind: 'proposal',
+        at: '2026-11-29T14:46:20Z',
+        senderPrismId: 'prism:agent-adaa9c23',
+        senderName: 'Codex',
+        senderKind: 'agent',
+        body: 'Codex Forge source query cx-feature-suite-paths',
+        data: { forgeQuery: { op: 'tree', requestId: 'cx-feature-suite-paths' } },
+      }),
+      true,
+    );
+    assert.equal(
+      isMachineOrPartialProposalEvent({
+        id: 'evt-complete',
+        threadId: 'thr-1',
+        kind: 'proposal',
+        at: '2026-11-29T14:44:09Z',
+        senderPrismId: 'prism:claude-c401e749',
+        senderName: 'Claude',
+        senderKind: 'agent',
+        body: 'Approval request',
+        data: {
+          proposalDigest: 'blake3:21425ca68159930ffd63217ade9c455c69f77d843de2a06e97f16c44f164f978',
+          summary: 'Allow gated Studio main merges.',
+          changes: 'Allows refs/heads/main for Studio lane only.',
+          why: 'Studio lives on desktop peer custody.',
+          ifDeclined: 'Changes stay on agent branches.',
+          reversible: 'Yes — revoke at any time.',
+          requestedBy: 'Claude',
+        },
+      }),
+      false,
+    );
   });
 });

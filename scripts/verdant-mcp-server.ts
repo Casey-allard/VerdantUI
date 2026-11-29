@@ -1118,10 +1118,16 @@ export class VerdantMcpRuntime {
           this.appendThreadEvent(msg.event.threadId, msg.event);
           ingested += 1;
 
-          // Signed Stitch `forgeQuery` (tree/read) & `proposal` (write) intake for cloud agents
+          // Signed Stitch `forgeQuery` (tree/read/preview-edit) & forge write intake for cloud agents
           if (msg.event.data && typeof msg.event.data.forgeQuery === 'object' && msg.event.data.forgeQuery) {
             await this.maybeProcessForgeQuery(msg.event);
-          } else if (msg.event.kind === 'proposal') {
+          } else if (
+            msg.event.kind === 'proposal' ||
+            (msg.event.data &&
+              (typeof msg.event.data.forgeWriteId === 'string' ||
+                (typeof msg.event.data.capsuleKappa === 'string' &&
+                  typeof msg.event.data.branch === 'string')))
+          ) {
             await this.maybeProcessForgeWriteProposal(msg.event);
           }
         }
@@ -1366,6 +1372,7 @@ export class VerdantMcpRuntime {
       const result = await this.getDiskForge().write({
         ...req,
         author: `${ev.senderPrismId} <${ev.senderPrismId}>`,
+        allowMainForStudioLane: ev.senderPrismId === 'prism:claude-c401e749',
       });
       if (!result.ok || !result.pin) {
         await this.sendThreadEvent({
