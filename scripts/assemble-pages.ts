@@ -517,23 +517,42 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
   const inferenceWorkerRel = assetList
     .filter((f) => /^inference\.worker-[^.]+\.js$/.test(f))
     .map((f) => `assets/${f}`)[0];
+  const entryJsSha256 =
+    entryJsRel && existsSync(join(distDir, entryJsRel))
+      ? sha256File(readFileSync(join(distDir, entryJsRel)))
+      : '';
+  const workerSha256 =
+    inferenceWorkerRel && existsSync(join(distDir, inferenceWorkerRel))
+      ? sha256File(readFileSync(join(distDir, inferenceWorkerRel)))
+      : '';
+  const holoSha256 = existsSync(join(distDir, 'holos/verdant-ui.holo'))
+    ? sha256File(readFileSync(join(distDir, 'holos/verdant-ui.holo')))
+    : '';
+  // Strict browser-code revision hash: changes ONLY when browser JS, CSS, worker, or holo bytes
+  // actually change — never on server/script/doc/timestamp commits (prevents false hot-swaps!).
+  const uiRev = sha256File(
+    new TextEncoder().encode(
+      [
+        entryJsSha256,
+        ...Object.entries(cssSha256)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}:${v}`),
+        workerSha256,
+        holoSha256,
+      ].join('\n'),
+    ),
+  ).slice(0, 12);
   const liveBundle = {
     schema: 'verdant-ui/live-bundle/1',
-    rev: revHash,
+    rev: uiRev,
     version: pkg.version ?? '0.15.1',
     commit: commitSha,
     kernelKappa: kernelPin.capsuleKappa,
     entryJs: entryJsRel ? `./${entryJsRel}` : '',
-    entryJsSha256:
-      entryJsRel && existsSync(join(distDir, entryJsRel))
-        ? sha256File(readFileSync(join(distDir, entryJsRel)))
-        : '',
+    entryJsSha256,
     entryCss: entryCssRels.map((rel) => `./${rel}`),
     cssSha256,
-    workerSha256:
-      inferenceWorkerRel && existsSync(join(distDir, inferenceWorkerRel))
-        ? sha256File(readFileSync(join(distDir, inferenceWorkerRel)))
-        : '',
+    workerSha256,
     precacheManifest: './precache-manifest.json',
     builtAt: new Date().toISOString(),
   };

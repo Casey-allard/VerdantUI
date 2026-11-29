@@ -1215,3 +1215,9 @@ export function getVerdantMessagingStore(): VerdantMessagingStore {
   }
   return messagingSingleton;
 }
+
+export function disposeVerdantMessagingStore(): void {
+  if (!messagingSingleton) return;
+  messagingSingleton.dispose();
+  messagingSingleton = null;
+}

@@ -257,7 +257,14 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     () => workerClient.getState(),
   );
 
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const cont = (window as unknown as { __VERDANT_HOT_CONTINUITY__?: { composerDraft?: string } })
+        .__VERDANT_HOT_CONTINUITY__;
+      if (typeof cont?.composerDraft === 'string') return cont.composerDraft;
+    }
+    return '';
+  });
   const [composerKind, setComposerKind] = useState<'message' | 'decision'>('message');
   const [replyingTo, setReplyingTo] = useState<MessagingReplyReference | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<MessagingAttachment[]>([]);
@@ -291,12 +298,56 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const activeThread: MessagingThread | null = snap.activeThread;
   const activeEvents = snap.activeEvents;
 
+  const prevThreadIdRef = useRef<string | undefined>(undefined);
+  const wasAtBottomRef = useRef<boolean>(true);
+
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) {
+    if (!el) return;
+    const onScroll = () => {
+      wasAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 64;
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // If we just survived a zero-reload hot-swap, restore exact scroll position without jumping
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as {
+        __VERDANT_HOT_CONTINUITY__?: {
+          timelineScroll?: { threadId?: string; scrollTop: number; atBottom: boolean };
+        };
+      };
+      const saved = win.__VERDANT_HOT_CONTINUITY__?.timelineScroll;
+      if (saved && (!saved.threadId || saved.threadId === activeThread?.id)) {
+        delete win.__VERDANT_HOT_CONTINUITY__!.timelineScroll;
+        el.scrollTop = saved.atBottom ? el.scrollHeight : saved.scrollTop;
+        wasAtBottomRef.current = saved.atBottom;
+        prevThreadIdRef.current = activeThread?.id;
+        return;
+      }
+    }
+    const switchedThread = prevThreadIdRef.current !== activeThread?.id;
+    prevThreadIdRef.current = activeThread?.id;
+    if (switchedThread || wasAtBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      wasAtBottomRef.current = true;
     }
   }, [activeThread?.id, activeEvents.length]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as {
+      __VERDANT_HOT_CONTINUITY__?: { composerDraft?: string };
+    };
+    win.__VERDANT_HOT_CONTINUITY__ = {
+      ...(win.__VERDANT_HOT_CONTINUITY__ ?? {}),
+      composerDraft: draft,
+    };
+  }, [draft]);
 
   useEffect(() => {
     setRenamingTitle(false);

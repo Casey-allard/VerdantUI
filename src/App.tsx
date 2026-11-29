@@ -300,7 +300,14 @@ export default function App() {
   const [galleryArtifacts, setGalleryArtifacts] = useState<readonly ContentArtifactRecord[]>(() =>
     galleryStore.listAll(),
   );
-  const [activeView, setActiveView] = useState<ActiveWorkspaceView>({ kind: 'thread' });
+  const [activeView, setActiveView] = useState<ActiveWorkspaceView>(() => {
+    if (typeof window !== 'undefined') {
+      const cont = (window as unknown as { __VERDANT_HOT_CONTINUITY__?: { activeView?: ActiveWorkspaceView } })
+        .__VERDANT_HOT_CONTINUITY__;
+      if (cont?.activeView) return cont.activeView;
+    }
+    return { kind: 'thread' };
+  });
   const [surfaceMode, setSurfaceMode] = useState<PrismSurfaceMode>('preview');
   const [userTypingInSurface, setUserTypingInSurface] = useState(false);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
@@ -317,7 +324,26 @@ export default function App() {
   const [newThreadModalOpen, setNewThreadModalOpen] = useState(false);
   const [contactsModalOpen, setContactsModalOpen] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
-  const [storesHydrated, setStoresHydrated] = useState(false);
+  const [storesHydrated, setStoresHydrated] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const cont = (window as unknown as { __VERDANT_HOT_CONTINUITY__?: { hydrated?: boolean } })
+        .__VERDANT_HOT_CONTINUITY__;
+      if (cont?.hydrated) return true;
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as {
+      __VERDANT_HOT_CONTINUITY__?: { hydrated?: boolean; activeView?: ActiveWorkspaceView };
+    };
+    win.__VERDANT_HOT_CONTINUITY__ = {
+      ...(win.__VERDANT_HOT_CONTINUITY__ ?? {}),
+      hydrated: storesHydrated || Boolean(win.__VERDANT_HOT_CONTINUITY__?.hydrated),
+      activeView,
+    };
+  }, [activeView, storesHydrated]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

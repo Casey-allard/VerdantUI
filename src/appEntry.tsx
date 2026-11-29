@@ -12,6 +12,7 @@ import App from './App.tsx';
 import './index.css';
 import { disposeVerdantHostingPeer } from './engine/verdantHostingPeer';
 import { disposeVerdantLiveChannel } from './engine/verdantLiveChannel';
+import { disposeVerdantMessagingStore } from './engine/verdantMessagingStore';
 import type {
   MountedVerdantAppHandle,
   UnmountAppOptions,
@@ -78,14 +79,24 @@ export function mountVerdantApp(
     </RootErrorBoundary>,
   );
 
-  // Push-trigger a zero-reload live update check immediately when a Stitch `frame-update` arrives
+  // Push-trigger a zero-reload live update check ONLY when a Stitch `frame-update` announces
+  // a new VerdantUI live bundle revision or VerdantUI catalog pin (never on normal chat events).
   const stitch = getVerdantStitchSyncClient();
   let lastSeenFrameId = stitch.getSnapshot().lastFrameUpdate?.id ?? null;
   const unsubStitch = stitch.subscribe(() => {
-    const nextFrameId = stitch.getSnapshot().lastFrameUpdate?.id ?? null;
+    const frameEv = stitch.getSnapshot().lastFrameUpdate;
+    const nextFrameId = frameEv?.id ?? null;
     if (nextFrameId && nextFrameId !== lastSeenFrameId) {
       lastSeenFrameId = nextFrameId;
-      host?.requestUpdateCheck();
+      const data = frameEv?.data as
+        | { liveBundleRev?: unknown; catalogPin?: { name?: unknown } }
+        | undefined;
+      const isUiUpdateSignal =
+        (typeof data?.liveBundleRev === 'string' && data.liveBundleRev.length > 0) ||
+        data?.catalogPin?.name === 'stitch://verdant/verdant-ui/catalog';
+      if (isUiUpdateSignal) {
+        host?.requestUpdateCheck();
+      }
     }
   });
 
@@ -112,6 +123,7 @@ export function mountVerdantApp(
     unmount(options?: UnmountAppOptions): void {
       unsubStitch();
       root.unmount();
+      disposeVerdantMessagingStore();
       disposeVerdantHostingPeer();
       disposeVerdantLiveChannel();
       suspendVerdantStitchSyncForHotSwap();

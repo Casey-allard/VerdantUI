@@ -107,8 +107,133 @@ interface PreparedUpdate {
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const DEFAULT_MANIFEST_URL = './live-bundle.json';
 const DEFAULT_POLL_INTERVAL_MS = 45_000;
-const DEFAULT_TYPING_IDLE_MS = 1_500;
+const DEFAULT_TYPING_IDLE_MS = 5_000;
 const DEFAULT_HEALTH_WINDOW_MS = 3_000;
+
+/**
+ * Belt-and-suspenders check: returns true when two manifests describe the EXACT same browser
+ * code & styles (`entryJsSha256`, `cssSha256`, `workerSha256`), even if `rev` changed due to
+ * non-UI metadata. Prevents pointless React unmounts/remounts on backend/script commits.
+ */
+export function isSameBrowserBundle(
+  a: LiveBundleManifest | null,
+  b: LiveBundleManifest | null,
+): boolean {
+  if (!a || !b) return false;
+  if (a.entryJs !== b.entryJs) return false;
+  if (a.entryJsSha256 !== b.entryJsSha256) return false;
+  if ((a.workerSha256 ?? '') !== (b.workerSha256 ?? '')) return false;
+  const aCss = Object.entries(a.cssSha256).sort(([x], [y]) => x.localeCompare(y));
+  const bCss = Object.entries(b.cssSha256).sort(([x], [y]) => x.localeCompare(y));
+  if (aCss.length !== bCss.length) return false;
+  for (let i = 0; i < aCss.length; i++) {
+    if (aCss[i][0] !== bCss[i][0] || aCss[i][1] !== bCss[i][1]) return false;
+  }
+  return true;
+}
+
+interface TimelineScrollState {
+  readonly scrollTop: number;
+  readonly atBottom: boolean;
+}
+
+function createVisualFreezeCurtain(container: HTMLElement): {
+  readonly timelineScroll: TimelineScrollState | null;
+  readonly release: () => void;
+  readonly releaseAfterPaint: () => void;
+} {
+  if (typeof document === 'undefined' || !document.body || !container.parentNode) {
+    return {
+      timelineScroll: null,
+      release: () => {},
+      releaseAfterPaint: () => {},
+    };
+  }
+
+  let timelineScroll: TimelineScrollState | null = null;
+  const liveTimeline = container.querySelector<HTMLElement>('[data-testid="messaging-timeline"]');
+  if (liveTimeline) {
+    const scrollTop = liveTimeline.scrollTop;
+    const atBottom = liveTimeline.scrollHeight - scrollTop - liveTimeline.clientHeight <= 64;
+    timelineScroll = { scrollTop, atBottom };
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as {
+        __VERDANT_HOT_CONTINUITY__?: {
+          timelineScroll?: { scrollTop: number; atBottom: boolean };
+        };
+      };
+      win.__VERDANT_HOT_CONTINUITY__ = {
+        ...(win.__VERDANT_HOT_CONTINUITY__ ?? {}),
+        timelineScroll,
+      };
+    }
+  }
+
+  let freezeNode: HTMLElement | null = null;
+  try {
+    const clone = container.cloneNode(true) as HTMLElement;
+    clone.removeAttribute('id');
+    clone.setAttribute('aria-hidden', 'true');
+    clone.dataset.verdantSwapCurtain = 'true';
+    clone.style.position = 'fixed';
+    clone.style.inset = '0';
+    clone.style.width = '100%';
+    clone.style.height = '100%';
+    clone.style.zIndex = '2147483646';
+    clone.style.pointerEvents = 'none';
+    clone.style.overflow = 'hidden';
+    document.body.appendChild(clone);
+    if (timelineScroll) {
+      const clonedTimeline = clone.querySelector<HTMLElement>('[data-testid="messaging-timeline"]');
+      if (clonedTimeline) {
+        clonedTimeline.scrollTop = timelineScroll.scrollTop;
+      }
+    }
+    freezeNode = clone;
+  } catch {
+    freezeNode = null;
+  }
+
+  let released = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    freezeNode?.remove();
+    freezeNode = null;
+  };
+
+  const releaseAfterPaint = () => {
+    if (released) return;
+    const finish = () => {
+      if (timelineScroll) {
+        const nextTimeline = container.querySelector<HTMLElement>('[data-testid="messaging-timeline"]');
+        if (nextTimeline) {
+          nextTimeline.scrollTop = timelineScroll.atBottom
+            ? nextTimeline.scrollHeight
+            : timelineScroll.scrollTop;
+        }
+      }
+      release();
+    };
+    fallbackTimer = setTimeout(finish, 350);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          finish();
+        });
+      });
+    } else {
+      finish();
+    }
+  };
+
+  return { timelineScroll, release, releaseAfterPaint };
+}
 
 async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
@@ -472,6 +597,8 @@ export class VerdantLiveUpdater {
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this.recordUserActivity, { passive: true });
       window.addEventListener('input', this.recordUserActivity, { passive: true });
+      window.addEventListener('pointerdown', this.recordUserActivity, { passive: true });
+      window.addEventListener('wheel', this.recordUserActivity, { passive: true });
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -561,7 +688,12 @@ export class VerdantLiveUpdater {
           return false;
         }
 
-        if (manifest.rev === this.currentManifest?.rev) {
+        if (
+          manifest.rev === this.currentManifest?.rev ||
+          isSameBrowserBundle(this.currentManifest, manifest)
+        ) {
+          // Record latest manifest metadata silently without disturbing the mounted UI
+          this.currentManifest = manifest;
           this.setSnapshot({
             status: this.prepared ? 'deferred' : 'idle',
             currentRev: manifest.rev,
@@ -714,6 +846,7 @@ export class VerdantLiveUpdater {
     this.previousGood = { module: prevModule, manifest: prevManifest };
     this.setSnapshot({ status: 'swapping', pendingRev: next.manifest.rev });
     const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const curtain = createVisualFreezeCurtain(this.container);
 
     try {
       this.activeHandle?.unmount({ reason: 'hot-update', preserveWorker });
@@ -722,6 +855,7 @@ export class VerdantLiveUpdater {
       this.mountModule(next.module, next.manifest.rev);
       next.commitStyles();
       this.currentManifest = next.manifest;
+      curtain.releaseAfterPaint();
       const elapsedMs = Math.max(
         0,
         Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs) * 10) / 10,
@@ -748,6 +882,7 @@ export class VerdantLiveUpdater {
 
       return true;
     } catch (err) {
+      curtain.release();
       next.discardStyles();
       const error = err instanceof Error ? err : new Error(String(err));
       this.rollback(next.manifest.rev, error);
@@ -775,6 +910,8 @@ export class VerdantLiveUpdater {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.recordUserActivity);
       window.removeEventListener('input', this.recordUserActivity);
+      window.removeEventListener('pointerdown', this.recordUserActivity);
+      window.removeEventListener('wheel', this.recordUserActivity);
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);

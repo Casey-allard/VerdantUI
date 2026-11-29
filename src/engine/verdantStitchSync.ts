@@ -295,6 +295,14 @@ export class VerdantStitchSyncClient {
   private listeners = new Set<() => void>();
   private kernelSignalListeners = new Set<(sig: StitchKernelSignal) => void>();
   private es: EventSource | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectAttempt = 0;
+  private lastNtfyId: string | null = null;
+  private lastSseActivityMs = 0;
+  private activeConfig: StitchStreamConfig | null = null;
+  private activeIdentity: PrismInstanceIdentity | null = null;
+  private lifecycleBound = false;
   private identity: PrismInstanceIdentity | null = null;
   private peersMap = new Map<string, { prismId: string; role: string; label: string }>();
   private pinnedKeys = new Map<string, string>();
@@ -478,7 +486,12 @@ export class VerdantStitchSyncClient {
       }
     }
 
+    this.activeConfig = normalized;
+    this.activeIdentity = id;
+    this.reconnectAttempt = 0;
+    this.clearTimers();
     this.es?.close();
+    this.es = null;
     this.emit({
       connecting: true,
       connected: false,
@@ -487,19 +500,109 @@ export class VerdantStitchSyncClient {
       error: null,
     });
 
+    this.bindLifecycleListeners();
+    this.openEventStream(normalized, id, true);
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = true;
+    const onResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (!this.activeConfig || !this.activeIdentity) return;
+      void this.pollCatchUp();
+      const stale = this.lastSseActivityMs > 0 && Date.now() - this.lastSseActivityMs > 50_000;
+      if (!this.es || this.es.readyState === EventSource.CLOSED || stale) {
+        this.openEventStream(this.activeConfig, this.activeIdentity, false);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onResume);
+    }
+    window.addEventListener('online', onResume);
+  }
+
+  private async pollCatchUp(): Promise<void> {
+    const cfg = this.activeConfig;
+    if (!cfg || typeof fetch === 'undefined') return;
+    const since = this.lastNtfyId || '15m';
+    try {
+      const url = `${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}/json?poll=1&since=${encodeURIComponent(since)}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const text = (await res.text()).trim();
+      if (!text) return;
+      for (const line of text.split('\n')) {
+        try {
+          const envelope = JSON.parse(line) as { id?: string; event?: string; message?: string };
+          if (envelope.id) this.lastNtfyId = envelope.id;
+          if (envelope.event !== 'message' || !envelope.message) continue;
+          const payload = JSON.parse(envelope.message) as StitchRelayPayload;
+          this.ingestQueue = this.ingestQueue
+            .then(async () => {
+              await this.ingestRelayMessage(payload);
+            })
+            .catch(() => {});
+        } catch {
+          // Ignore malformed line
+        }
+      }
+    } catch {
+      // Offline tolerance
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || !this.activeConfig || !this.activeIdentity) return;
+    const delayMs = Math.min(15_000, 1_500 * Math.pow(2, Math.min(this.reconnectAttempt, 4)));
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.activeConfig && this.activeIdentity) {
+        this.openEventStream(this.activeConfig, this.activeIdentity, false);
+      }
+    }, delayMs);
+  }
+
+  private openEventStream(
+    normalized: StitchStreamConfig,
+    id: PrismInstanceIdentity,
+    initialFullReplay: boolean,
+  ): void {
     if (typeof EventSource === 'undefined') return;
-    const sseUrl = `${normalized.relayUrl}/${encodeURIComponent(normalized.syncTopic)}/sse?since=all`;
+    this.clearTimers();
+    this.es?.close();
+    const since = initialFullReplay || !this.lastNtfyId ? 'all' : this.lastNtfyId;
+    const sseUrl = `${normalized.relayUrl}/${encodeURIComponent(normalized.syncTopic)}/sse?since=${encodeURIComponent(since)}`;
     const es = new EventSource(sseUrl);
     this.es = es;
+    this.lastSseActivityMs = Date.now();
 
     es.onopen = () => {
+      this.reconnectAttempt = 0;
+      this.lastSseActivityMs = Date.now();
       this.emit({ connected: true, connecting: false, error: null });
-      void this.announcePresence(normalized, id);
+      if (initialFullReplay) {
+        void this.announcePresence(normalized, id);
+      }
     };
 
-    es.onmessage = (evt: MessageEvent<string>) => {
+    const handleFrame = (raw: string) => {
+      this.lastSseActivityMs = Date.now();
       try {
-        const envelope = JSON.parse(evt.data) as { event?: string; message?: string };
+        const envelope = JSON.parse(raw) as { id?: string; event?: string; message?: string };
+        if (envelope.id) this.lastNtfyId = envelope.id;
         if (envelope.event !== 'message' || !envelope.message) return;
         const payload = JSON.parse(envelope.message) as StitchRelayPayload;
         this.ingestQueue = this.ingestQueue
@@ -512,12 +615,38 @@ export class VerdantStitchSyncClient {
       }
     };
 
+    es.onmessage = (evt: MessageEvent<string>) => handleFrame(evt.data);
+    // ntfy.sh sends named `open` and `keepalive` SSE events every ~30s
+    es.addEventListener('open', () => {
+      this.lastSseActivityMs = Date.now();
+    });
+    es.addEventListener('keepalive', () => {
+      this.lastSseActivityMs = Date.now();
+    });
+
     es.onerror = () => {
       this.emit({ connected: false, connecting: false });
+      if (es.readyState === EventSource.CLOSED) {
+        this.es = null;
+        this.scheduleReconnect();
+      }
     };
+
+    // Keepalive watchdog: ntfy sends keepalive every ~30s; if silent > 65s while visible, reconnect cleanly
+    this.watchdogTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (Date.now() - this.lastSseActivityMs > 65_000 && this.activeConfig && this.activeIdentity) {
+        void this.pollCatchUp();
+        this.openEventStream(this.activeConfig, this.activeIdentity, false);
+      }
+    }, 20_000);
   }
 
   disconnect(): void {
+    this.clearTimers();
+    this.activeConfig = null;
+    this.activeIdentity = null;
+    this.lastNtfyId = null;
     this.es?.close();
     this.es = null;
     if (typeof localStorage !== 'undefined') {
@@ -526,12 +655,9 @@ export class VerdantStitchSyncClient {
     this.emit({ connected: false, connecting: false, config: null });
   }
 
-  /** Cleanly closes active SSE stream for a zero-reload hot-swap without clearing saved config. */
+  /** Preserves the live SSE stream across zero-reload hot-swaps so ZERO messages are dropped. */
   suspendForHotSwap(): void {
-    this.es?.close();
-    this.es = null;
-    this.listeners.clear();
-    this.kernelSignalListeners.clear();
+    // Listeners are cleanly unsubscribed by each component/store's dispose(); keep SSE alive!
   }
 
   private async announcePresence(config: StitchStreamConfig, id: PrismInstanceIdentity): Promise<void> {
@@ -820,6 +946,18 @@ export class VerdantStitchSyncClient {
 let stitchSingleton: VerdantStitchSyncClient | null = null;
 
 export function getVerdantStitchSyncClient(): VerdantStitchSyncClient {
+  if (typeof window !== 'undefined') {
+    const win = window as unknown as { __VERDANT_STITCH_CLIENT__?: VerdantStitchSyncClient };
+    if (win.__VERDANT_STITCH_CLIENT__) {
+      stitchSingleton = win.__VERDANT_STITCH_CLIENT__;
+      return stitchSingleton;
+    }
+    if (!stitchSingleton) {
+      stitchSingleton = new VerdantStitchSyncClient();
+    }
+    win.__VERDANT_STITCH_CLIENT__ = stitchSingleton;
+    return stitchSingleton;
+  }
   if (!stitchSingleton) {
     stitchSingleton = new VerdantStitchSyncClient();
   }
@@ -827,7 +965,6 @@ export function getVerdantStitchSyncClient(): VerdantStitchSyncClient {
 }
 
 export function suspendVerdantStitchSyncForHotSwap(): void {
-  if (!stitchSingleton) return;
-  stitchSingleton.suspendForHotSwap();
-  stitchSingleton = null;
+  // Keep the live Stitch SSE connection and in-memory event cache intact across zero-reload
+  // UI hot-swaps so incoming messages are never dropped or stalled.
 }

@@ -66,6 +66,8 @@ export class VerdantHostingPeer {
   readonly custody: KernelCustody;
   private listeners = new Set<() => void>();
   private pc: RTCPeerConnection | null = null;
+  private stitchUnsub: (() => void) | null = null;
+  private kernelSignalUnsub: (() => void) | null = null;
   private restored = false;
   private peerConnected = false;
   private quotaBytes: number | null = null;
@@ -365,10 +367,10 @@ export class VerdantHostingPeer {
 
     // Reactively subscribe to live Stitch `frame-update` re-pins & JSEP WebRTC kernel signals
     const stitch = getVerdantStitchSyncClient();
-    stitch.subscribe(() => {
+    this.stitchUnsub = stitch.subscribe(() => {
       this.ingestStitchUpdates();
     });
-    stitch.onKernelSignal((signal) => {
+    this.kernelSignalUnsub = stitch.onKernelSignal((signal) => {
       void this.handleStitchKernelSignal(signal);
     });
     this.ingestStitchUpdates();
@@ -396,6 +398,10 @@ export class VerdantHostingPeer {
   }
 
   dispose(): void {
+    this.stitchUnsub?.();
+    this.stitchUnsub = null;
+    this.kernelSignalUnsub?.();
+    this.kernelSignalUnsub = null;
     this.pc?.close();
     this.pc = null;
     this.peerConnected = false;

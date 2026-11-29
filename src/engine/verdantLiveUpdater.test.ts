@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import {
   LIVE_BUNDLE_SCHEMA,
   VerdantLiveUpdater,
+  isSameBrowserBundle,
   parseLiveBundleManifest,
   type LiveBundleManifest,
   type UnmountAppOptions,
@@ -341,5 +342,58 @@ describe('VerdantLiveUpdater — verified zero-reload hot-swap engine', () => {
         }),
       /same-origin relative/,
     );
+  });
+
+  it('skips hot-swap when browser JS/CSS/worker digests are identical even if rev changed', async () => {
+    const jsSha = sha256('same-browser-entry');
+    const cssSha = sha256('same-browser-css');
+    const workerSha = sha256('same-worker');
+
+    const manifestV1: LiveBundleManifest = {
+      schema: LIVE_BUNDLE_SCHEMA,
+      rev: 'rev-a',
+      version: '0.16.0',
+      entryJs: './assets/appEntry-same.js',
+      entryJsSha256: jsSha,
+      entryCss: ['./assets/appEntry-same.css'],
+      cssSha256: { './assets/appEntry-same.css': cssSha },
+      workerSha256: workerSha,
+    };
+    const manifestV2SameCode: LiveBundleManifest = {
+      ...manifestV1,
+      rev: 'rev-b', // metadata/script-only commit bumped rev, browser code unchanged
+      commit: 'backend-only-commit',
+    };
+
+    assert.equal(isSameBrowserBundle(manifestV1, manifestV2SameCode), true);
+
+    let unmountCalls = 0;
+    let importCalls = 0;
+    const updater = new VerdantLiveUpdater({
+      container: fakeContainer,
+      initialModule: {
+        mountVerdantApp: () => ({
+          unmount: () => {
+            unmountCalls += 1;
+          },
+        }),
+      },
+      initialManifest: manifestV1,
+      autoStart: false,
+      fetchImpl: (async () => makeFakeResponse(JSON.stringify(manifestV2SameCode))) as typeof fetch,
+      importModuleImpl: async () => {
+        importCalls += 1;
+        return { mountVerdantApp: () => ({ unmount: () => {} }) };
+      },
+      swapStylesheetsImpl: async () => () => {},
+    });
+
+    const swapped = await updater.checkNow();
+    assert.equal(swapped, false);
+    assert.equal(importCalls, 0);
+    assert.equal(unmountCalls, 0);
+    assert.equal(updater.getSnapshot().swapCount, 0);
+    assert.equal(updater.getSnapshot().currentRev, 'rev-b');
+    updater.dispose();
   });
 });
