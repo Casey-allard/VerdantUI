@@ -849,8 +849,13 @@ export interface KernelCustody {
   }>;
   restore(): Promise<readonly KernelInventoryEntry[]>;
   pinOf(capsuleKappa: string): VerdantHistoryPinV2 | null;
+  pinText(capsuleKappa: string): string | null;
   shardBytes(capsuleKappa: string, index: number): Uint8Array | null;
   inventory(): readonly KernelInventoryEntry[];
+  subscribe(catalogPinInput: string | CatalogPin): CatalogPin;
+  subscribeCapsule(capsuleKappa: string): void;
+  wants(capsuleKappa: string): boolean;
+  subscribedKappas(): readonly string[];
   rebuildCapsule(capsuleKappa: string): Promise<Uint8Array>;
 }
 
@@ -863,6 +868,7 @@ export function createKernelCustody(options?: {
   const budget = createResourceAdmissionLedger(options?.budgetOverrides);
   const pins = new Map<string, VerdantHistoryPinV2>();
   const shards = new Map<string, Map<number, Uint8Array>>();
+  const subscribed = new Set<string>();
 
   const emit = (kind: string, detail: Record<string, unknown>) => {
     try {
@@ -990,6 +996,29 @@ export function createKernelCustody(options?: {
     return recovered.capsuleBytes;
   }
 
+  function subscribe(catalogPinInput: string | CatalogPin): CatalogPin {
+    const c = parseCatalogPin(catalogPinInput as string | Record<string, unknown>);
+    subscribed.add(c.kernel.capsuleKappa.toLowerCase());
+    for (const entry of c.entries) {
+      subscribed.add(entry.capsuleKappa.toLowerCase());
+    }
+    emit('catalog-subscribed', {
+      name: c.name,
+      kernelKappa: c.kernel.capsuleKappa,
+      entryCount: c.entries.length,
+    });
+    return c;
+  }
+
+  function subscribeCapsule(capsuleKappa: string): void {
+    const clean = capsuleKappa.trim().toLowerCase();
+    if (!HEX64_RE.test(clean)) {
+      throw new Error(`refused: invalid capsule kappa ${capsuleKappa}`);
+    }
+    subscribed.add(clean);
+    emit('capsule-subscribed', { capsuleKappa: clean });
+  }
+
   return {
     budget,
     addPin,
@@ -997,8 +1026,16 @@ export function createKernelCustody(options?: {
     importFiles,
     restore,
     pinOf: (kappa) => pins.get(kappa.toLowerCase()) ?? null,
+    pinText: (kappa) => {
+      const p = pins.get(kappa.toLowerCase());
+      return p ? JSON.stringify(p) : null;
+    },
     shardBytes: (kappa, index) => shards.get(kappa.toLowerCase())?.get(index) ?? null,
     inventory,
+    subscribe,
+    subscribeCapsule,
+    wants: (kappa) => subscribed.has(kappa.toLowerCase()),
+    subscribedKappas: () => Array.from(subscribed),
     rebuildCapsule,
   };
 }
@@ -1017,6 +1054,7 @@ export interface KernelDataChannelLike {
 export interface AttachedKernelChannel {
   announce(): void;
   want(capsuleKappa: string, index: number): Promise<Stch2Shard>;
+  wantPin(capsuleKappa: string): Promise<VerdantHistoryPinV2>;
   fillFromPeer(): Promise<readonly Stch2Shard[]>;
   receive(data: unknown): void;
   remoteInventory(): readonly KernelInventoryEntry[];
@@ -1046,7 +1084,7 @@ export function attachKernelChannel(
   const waiting = new Map<
     string,
     {
-      resolve: (v: Stch2Shard) => void;
+      resolve: (v: unknown) => void;
       reject: (e: Error) => void;
       timer: ReturnType<typeof setTimeout> | null;
     }
@@ -1063,14 +1101,14 @@ export function attachKernelChannel(
           channel.addEventListener('bufferedamountlow', () => resolve(), { once: true }),
         );
 
-  const settle = (key: string, err: Error | null, value?: Stch2Shard) => {
+  const settle = (key: string, err: Error | null, value?: unknown) => {
     const w = waiting.get(key);
     if (!w) return;
     waiting.delete(key);
     if (w.timer) clearTimeout(w.timer);
     if (incoming?.key === key) incoming = null;
     if (err) w.reject(err);
-    else if (value) w.resolve(value);
+    else w.resolve(value);
   };
 
   const touch = (key: string) => {
@@ -1124,25 +1162,47 @@ export function attachKernelChannel(
       } catch {
         return;
       }
-      const kappa = String(msg.capsuleKappa ?? '');
-      const index = Number(msg.index);
-      const key = `${kappa}/${index}`;
+      const kappa = String(msg.capsuleKappa ?? '').toLowerCase();
+      const rawIndex = msg.index;
+      const key = `${kappa}/${String(rawIndex)}`;
       if (msg.t === 'have' && Array.isArray(msg.inventory)) {
         remoteInv = msg.inventory as KernelInventoryEntry[];
         emit('peer-inventory', { peerPrismId, inventory: remoteInv });
-      } else if (msg.t === 'want' && HEX64_RE.test(kappa) && Number.isInteger(index)) {
-        sending = sending.then(() => serve(kappa, index));
+      } else if (msg.t === 'want' && rawIndex === 'pin' && HEX64_RE.test(kappa)) {
+        const pin = custody.pinText(kappa);
+        sendJson(
+          pin
+            ? { t: 'pin', capsuleKappa: kappa, index: 'pin', pin }
+            : { t: 'refuse', capsuleKappa: kappa, index: 'pin', reason: 'not held' },
+        );
+      } else if (msg.t === 'pin' && waiting.has(key) && typeof msg.pin === 'string') {
+        void (async () => {
+          try {
+            const parsed = parseKernelPin(msg.pin as string);
+            if (parsed.capsuleKappa !== kappa) {
+              throw new Error(`refused: peer sent pin for ${parsed.capsuleKappa} instead of ${kappa}`);
+            }
+            const added = await custody.addPin(parsed);
+            settle(key, null, added);
+          } catch (err) {
+            settle(key, err instanceof Error ? err : new Error(String(err)));
+          }
+        })();
+      } else if (msg.t === 'want' && HEX64_RE.test(kappa) && Number.isInteger(Number(rawIndex))) {
+        const idx = Number(rawIndex);
+        sending = sending.then(() => serve(kappa, idx));
       } else if (msg.t === 'shard' && waiting.has(key) && !incoming) {
+        const idx = Number(rawIndex);
         const pin = custody.pinOf(kappa);
         if (!pin) return settle(key, new Error(`refused: no pin held for ${kappa}`));
         const wantLen = kernelShardByteLen(pin);
         if (Number(msg.bytes) !== wantLen) {
           return settle(key, new Error(`refused: peer announced ${msg.bytes} bytes, expected ${wantLen}`));
         }
-        incoming = { key, capsuleKappa: kappa, index, buf: new Uint8Array(wantLen), at: 0 };
+        incoming = { key, capsuleKappa: kappa, index: idx, buf: new Uint8Array(wantLen), at: 0 };
         touch(key);
       } else if (msg.t === 'refuse') {
-        settle(key, new Error(`refused: peer refused shard ${index}: ${String(msg.reason ?? 'unknown')}`));
+        settle(key, new Error(`refused: peer refused ${String(rawIndex)}: ${String(msg.reason ?? 'unknown')}`));
       }
       return;
     }
@@ -1172,6 +1232,23 @@ export function attachKernelChannel(
 
   const announce = () => sendJson({ t: 'have', inventory: custody.inventory() });
 
+  function wantPin(capsuleKappa: string): Promise<VerdantHistoryPinV2> {
+    const kappa = capsuleKappa.toLowerCase();
+    const key = `${kappa}/pin`;
+    if (waiting.has(key)) {
+      return Promise.reject(new Error(`refused: already waiting for ${key}`));
+    }
+    return new Promise<VerdantHistoryPinV2>((resolve, reject) => {
+      waiting.set(key, {
+        resolve: (v) => resolve(v as VerdantHistoryPinV2),
+        reject,
+        timer: null,
+      });
+      touch(key);
+      sendJson({ t: 'want', capsuleKappa: kappa, index: 'pin' });
+    });
+  }
+
   function want(capsuleKappa: string, index: number): Promise<Stch2Shard> {
     const kappa = capsuleKappa.toLowerCase();
     if (!custody.pinOf(kappa)) {
@@ -1182,7 +1259,11 @@ export function attachKernelChannel(
       return Promise.reject(new Error(`refused: already waiting for ${key}`));
     }
     return new Promise<Stch2Shard>((resolve, reject) => {
-      waiting.set(key, { resolve, reject, timer: null });
+      waiting.set(key, {
+        resolve: (v) => resolve(v as Stch2Shard),
+        reject,
+        timer: null,
+      });
       touch(key);
       sendJson({ t: 'want', capsuleKappa: kappa, index });
     });
@@ -1191,9 +1272,15 @@ export function attachKernelChannel(
   async function fillFromPeer(): Promise<readonly Stch2Shard[]> {
     const got: Stch2Shard[] = [];
     for (const entry of remoteInv) {
-      const pin = custody.pinOf(entry.capsuleKappa);
+      const kappa = entry.capsuleKappa.toLowerCase();
+      if (!custody.pinOf(kappa) && custody.wants(kappa)) {
+        await wantPin(kappa);
+      }
+      const pin = custody.pinOf(kappa);
       if (!pin || !Array.isArray(entry.held)) continue;
-      const mine = new Set(custody.inventory().find((e) => e.capsuleKappa === pin.capsuleKappa)?.held ?? []);
+      const mine = new Set(
+        custody.inventory().find((e) => e.capsuleKappa === pin.capsuleKappa)?.held ?? [],
+      );
       for (let index = 0; index < pin.dataShardsK; index++) {
         if (!mine.has(index) && entry.held.includes(index)) {
           got.push(await want(pin.capsuleKappa, index));
@@ -1206,6 +1293,7 @@ export function attachKernelChannel(
   return {
     announce,
     want,
+    wantPin,
     fillFromPeer,
     receive,
     remoteInventory: () => remoteInv,

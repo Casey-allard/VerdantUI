@@ -51,6 +51,7 @@ import {
   type PrismSurfaceMode,
 } from './engine/observerUiSynthesizer';
 import type { VerdantPrismProject } from './engine/prismStudio';
+import { getVerdantHostingPeer } from './engine/verdantHostingPeer';
 import { getVerdantMessagingStore } from './engine/verdantMessagingStore';
 import { getVerdantRootPrismRuntime } from './engine/verdantRootPrism';
 import { getVerdantLiveChannel } from './engine/verdantLiveChannel';
@@ -801,6 +802,11 @@ export default function App() {
   const messagingAttentionCount =
     messagingSnap.totalUnread + messagingSnap.totalPendingApprovals;
   const liveSurfaceTitle = liveSnap.state?.composition?.surface?.title || 'VerdantUI';
+
+  // Boot the always-on VE-82..86 browser hosting peer (`window.verdantKernel` + OPFS custody)
+  useEffect(() => {
+    getVerdantHostingPeer();
+  }, []);
 
   // Keep verified client tools registered directly on workerClient without legacy chat runtime wrapper
   useEffect(() => {

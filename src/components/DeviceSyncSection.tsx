@@ -11,16 +11,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, Link2, ShieldCheck, Upload, WifiOff } from 'lucide-react';
 import {
-  KERNEL_CHANNEL_LABEL,
-  attachKernelChannel,
-  createKernelCustody,
   createPrismIdentity,
   signJournalBatch,
   verifyJournalBatch,
+  type KernelCustody,
   type KernelInventoryEntry,
   type PrismInstanceIdentity,
   type SignedJournalBatch,
 } from '../engine/stitchKernelCustody';
+import { getVerdantHostingPeer } from '../engine/verdantHostingPeer';
 
 const IDENTITY_STORAGE_KEY = 'verdant-ui:device-identity:v1';
 
@@ -56,8 +55,7 @@ export const DeviceSyncSection: React.FC = () => {
   const [peerPanelOpen, setPeerPanelOpen] = useState(false);
   const [localInvite, setLocalInvite] = useState('');
   const [remoteInvite, setRemoteInvite] = useState('');
-  const custodyRef = useRef<ReturnType<typeof createKernelCustody> | null>(null);
-  const peerConnRef = useRef<RTCPeerConnection | null>(null);
+  const custodyRef = useRef<KernelCustody | null>(null);
   const shardInputRef = useRef<HTMLInputElement | null>(null);
   const syncInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -81,56 +79,21 @@ export const DeviceSyncSection: React.FC = () => {
     };
     void checkOffline();
 
-    const custody = createKernelCustody();
-    custodyRef.current = custody;
-    void custody
-      .restore()
-      .then((items) => {
-        if (active) setInventory(items);
-      })
-      .catch(() => {});
+    const hostingPeer = getVerdantHostingPeer();
+    custodyRef.current = hostingPeer.custody;
+    setInventory(hostingPeer.getSnapshot().inventory);
+    const unsub = hostingPeer.subscribeListener(() => {
+      if (!active) return;
+      const snap = hostingPeer.getSnapshot();
+      setInventory(snap.inventory);
+      if (snap.lastEvent) setStatusMessage(snap.lastEvent);
+    });
 
     return () => {
       active = false;
-      peerConnRef.current?.close();
-      peerConnRef.current = null;
+      unsub();
     };
   }, []);
-
-  const gatherLocalDescription = (pc: RTCPeerConnection) =>
-    new Promise<string>((resolveDesc) => {
-      const done = () => resolveDesc(JSON.stringify(pc.localDescription));
-      const timer = setTimeout(done, 2000);
-      pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState === 'complete') {
-          clearTimeout(timer);
-          done();
-        }
-      };
-    });
-
-  const bindPeerChannel = (channel: RTCDataChannel) => {
-    if (!custodyRef.current) return;
-    const custody = custodyRef.current;
-    const peer = attachKernelChannel(channel, custody, {
-      onEvent: ({ kind, detail }) => {
-        if (kind === 'peer-inventory') {
-          void peer
-            .fillFromPeer()
-            .then((got) => {
-              setInventory(custody.inventory());
-              setStatusMessage(`Received ${got.length} verified piece(s) from connected device.`);
-            })
-            .catch(() => setStatusMessage('Connected device declined or sent unverified pieces.'));
-        } else if (kind === 'shard-served') {
-          setStatusMessage(`Shared verified piece #${String(detail.index ?? '')} with connected device.`);
-        }
-      },
-    });
-    const greet = () => peer.announce();
-    if (channel.readyState === 'open') greet();
-    else channel.onopen = greet;
-  };
 
   const handleCreatePeerInvite = async () => {
     if (typeof RTCPeerConnection === 'undefined') {
@@ -138,13 +101,8 @@ export const DeviceSyncSection: React.FC = () => {
       return;
     }
     try {
-      peerConnRef.current?.close();
-      const pc = new RTCPeerConnection();
-      peerConnRef.current = pc;
-      bindPeerChannel(pc.createDataChannel(KERNEL_CHANNEL_LABEL));
-      await pc.setLocalDescription(await pc.createOffer());
-      const desc = await gatherLocalDescription(pc);
-      setLocalInvite(desc);
+      const desc = await getVerdantHostingPeer().invite();
+      setLocalInvite(JSON.stringify(desc));
       setStatusMessage('Invite ready. Paste it on your other device, then paste its reply below.');
     } catch {
       setStatusMessage('Could not create a direct device invite.');
@@ -155,23 +113,12 @@ export const DeviceSyncSection: React.FC = () => {
     if (typeof RTCPeerConnection === 'undefined' || !remoteInvite.trim()) return;
     try {
       const desc = JSON.parse(remoteInvite.trim()) as RTCSessionDescriptionInit;
-      if (desc.type === 'offer') {
-        peerConnRef.current?.close();
-        const pc = new RTCPeerConnection();
-        peerConnRef.current = pc;
-        pc.ondatachannel = ({ channel }) => {
-          if (channel.label === KERNEL_CHANNEL_LABEL) bindPeerChannel(channel);
-        };
-        await pc.setRemoteDescription(desc);
-        await pc.setLocalDescription(await pc.createAnswer());
-        const answer = await gatherLocalDescription(pc);
-        setLocalInvite(answer);
+      const answer = await getVerdantHostingPeer().accept(desc);
+      if (answer) {
+        setLocalInvite(JSON.stringify(answer));
         setStatusMessage('Reply ready. Paste this reply back into the first device to connect.');
-      } else if (desc.type === 'answer' && peerConnRef.current) {
-        await peerConnRef.current.setRemoteDescription(desc);
-        setStatusMessage('Direct device connection established.');
       } else {
-        setStatusMessage('Paste a valid invite or reply code.');
+        setStatusMessage('Direct device connection established.');
       }
     } catch {
       setStatusMessage('Invalid invite or reply code.');

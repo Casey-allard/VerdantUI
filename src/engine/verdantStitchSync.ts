@@ -71,6 +71,12 @@ export interface StitchSpacePolicy {
   readonly updatedAt: string;
 }
 
+export interface StitchKernelSignal {
+  readonly from: string;
+  readonly to?: string;
+  readonly description: RTCSessionDescriptionInit;
+}
+
 export interface StitchRelayPayload {
   readonly type?: string;
   readonly handle?: string;
@@ -85,6 +91,7 @@ export interface StitchRelayPayload {
   readonly spacePolicy?: StitchSpacePolicy;
   readonly threadId?: string;
   readonly spaceId?: string | null;
+  readonly signal?: StitchKernelSignal;
 }
 
 export interface StitchSyncSnapshot {
@@ -286,6 +293,7 @@ async function signPayload(identity: PrismInstanceIdentity, payload: Uint8Array)
 
 export class VerdantStitchSyncClient {
   private listeners = new Set<() => void>();
+  private kernelSignalListeners = new Set<(sig: StitchKernelSignal) => void>();
   private es: EventSource | null = null;
   private identity: PrismInstanceIdentity | null = null;
   private peersMap = new Map<string, { prismId: string; role: string; label: string }>();
@@ -321,6 +329,36 @@ export class VerdantStitchSyncClient {
       this.listeners.delete(listener);
     };
   };
+
+  onKernelSignal = (listener: (sig: StitchKernelSignal) => void): (() => void) => {
+    this.kernelSignalListeners.add(listener);
+    return () => {
+      this.kernelSignalListeners.delete(listener);
+    };
+  };
+
+  async sendKernelSignal(params: {
+    readonly to?: string;
+    readonly description: RTCSessionDescriptionInit;
+  }): Promise<void> {
+    const cfg = this.snapshot.config;
+    if (!cfg) return;
+    const id = await this.ensureIdentity(cfg.handle);
+    const signal: StitchKernelSignal = {
+      from: id.prismId,
+      ...(params.to ? { to: params.to } : {}),
+      description: params.description,
+    };
+    try {
+      await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ type: 'verdant/kernel-signal/1', signal }),
+      });
+    } catch {
+      // Offline tolerance
+    }
+  }
 
   getSnapshot = (): StitchSyncSnapshot => this.snapshot;
 
@@ -548,6 +586,16 @@ export class VerdantStitchSyncClient {
         label: dev.label,
       });
       this.emit();
+      return { accepted: true };
+    }
+    if (payload.type === 'verdant/kernel-signal/1' && payload.signal?.description) {
+      for (const l of this.kernelSignalListeners) {
+        try {
+          l(payload.signal);
+        } catch {
+          // Ignore listener error
+        }
+      }
       return { accepted: true };
     }
     if (payload.type === 'verdant/space-policy/1' && payload.spacePolicy?.spaceId) {

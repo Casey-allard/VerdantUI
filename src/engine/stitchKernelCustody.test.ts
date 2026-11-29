@@ -439,4 +439,90 @@ describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
     });
     await assert.rejects(() => checkCatalogPin(dupEntry, gKappa, holoHost), /refused:/);
   });
+
+  it('subscribes to a VE-86 catalog, fetches missing pin.json and STCH2_RS shards from a peer, and rebuilds exact capsule bytes', async () => {
+    const studioPayload = new TextEncoder().encode('Verdant Studio 99ad9765 hosted capsule payload '.repeat(80));
+    const kernelPayload = new TextEncoder().encode('Verdant Engine kernel capsule payload '.repeat(60));
+    const extraPayload = new TextEncoder().encode('Unsubscribed private capsule payload '.repeat(40));
+
+    const studioShards = await shardStch2KofN(studioPayload, 4, 8);
+    const kernelShards = await shardStch2KofN(kernelPayload, 4, 8);
+    const extraShards = await shardStch2KofN(extraPayload, 4, 8);
+
+    const peerA = createKernelCustody({ store: createMemoryKernelStore() });
+    const studioPin = await peerA.addPin({
+      spec: 'verdant/git-history-pin/2',
+      name: 'stitch://verdant/studio',
+      capsuleKappa: studioShards[0].manifestRootHex,
+      capsuleByteLen: studioPayload.byteLength,
+      dataShardsK: 4,
+      totalShardsN: 8,
+    });
+    const kernelPin = await peerA.addPin({
+      spec: 'verdant/git-history-pin/2',
+      name: 'stitch://verdant/engine',
+      capsuleKappa: kernelShards[0].manifestRootHex,
+      capsuleByteLen: kernelPayload.byteLength,
+      dataShardsK: 4,
+      totalShardsN: 8,
+    });
+    const extraPin = await peerA.addPin({
+      spec: 'verdant/git-history-pin/2',
+      name: 'stitch://verdant/unsubscribed',
+      capsuleKappa: extraShards[0].manifestRootHex,
+      capsuleByteLen: extraPayload.byteLength,
+      dataShardsK: 4,
+      totalShardsN: 8,
+    });
+    for (const s of [...studioShards, ...kernelShards, ...extraShards]) {
+      await peerA.addShard(s.rawBytes);
+    }
+
+    // Peer B starts completely empty, subscribes ONLY to `stitch://verdant/studio-catalog`
+    const peerB = createKernelCustody({ store: createMemoryKernelStore() });
+    peerB.subscribe(
+      JSON.stringify({
+        spec: 'verdant/catalog-pin/1',
+        name: 'stitch://verdant/studio-catalog',
+        kernel: { name: 'stitch://verdant/engine', capsuleKappa: kernelPin.capsuleKappa, visibility: 'shared' },
+        entries: [
+          { name: 'stitch://verdant/studio', capsuleKappa: studioPin.capsuleKappa, visibility: 'shared' },
+        ],
+      }),
+    );
+
+    // Pair Peer A <-> Peer B over an in-memory `verdant-kernel-v1` channel
+    const listenersA: Array<(evt: { data: unknown }) => void> = [];
+    const listenersB: Array<(evt: { data: unknown }) => void> = [];
+    const chanA = {
+      send: (data: string | Uint8Array) => {
+        for (const l of listenersB) l({ data });
+      },
+      addEventListener: (type: string, listener: (evt: { data: unknown }) => void) => {
+        if (type === 'message') listenersA.push(listener);
+      },
+    };
+    const chanB = {
+      send: (data: string | Uint8Array) => {
+        for (const l of listenersA) l({ data });
+      },
+      addEventListener: (type: string, listener: (evt: { data: unknown }) => void) => {
+        if (type === 'message') listenersB.push(listener);
+      },
+    };
+
+    const attachedA = attachKernelChannel(chanA, peerA);
+    const attachedB = attachKernelChannel(chanB, peerB);
+    attachedA.announce();
+
+    const fetched = await attachedB.fillFromPeer();
+    assert.equal(fetched.length, 8); // 4 data shards for kernel + 4 data shards for studio
+
+    // Verify Peer B rebuilt exact Studio & Engine bytes AND ignored unsubscribed extra capsule!
+    const rebuiltStudio = await peerB.rebuildCapsule(studioPin.capsuleKappa);
+    assert.deepEqual(rebuiltStudio, studioPayload);
+    const rebuiltKernel = await peerB.rebuildCapsule(kernelPin.capsuleKappa);
+    assert.deepEqual(rebuiltKernel, kernelPayload);
+    assert.equal(peerB.pinOf(extraPin.capsuleKappa), null);
+  });
 });
