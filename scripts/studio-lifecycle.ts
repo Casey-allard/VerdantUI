@@ -633,6 +633,17 @@ export function applySemanticRelease(
   pkg.version = plan.nextVersion;
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
 
+  const mcpToolsPath = join(model.cwd, 'surface/mcp-tools.json');
+  if (existsSync(mcpToolsPath)) {
+    const mcpTools = JSON.parse(readFileSync(mcpToolsPath, 'utf8')) as {
+      server?: { version?: string };
+    };
+    if (mcpTools.server && typeof mcpTools.server === 'object') {
+      mcpTools.server.version = plan.nextVersion;
+      writeFileSync(mcpToolsPath, `${JSON.stringify(mcpTools, null, 2)}\n`, 'utf8');
+    }
+  }
+
   const activeFeatureIds = model.features.filter((f) => f.stage === 'active').map((f) => f.id);
   const summary =
     plan.newlyActiveFeatures.length > 0
