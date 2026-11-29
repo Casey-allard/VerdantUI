@@ -4,7 +4,7 @@
 
 - **Active Features:** 23
 - **Proposed / Planned Features:** 0
-- **Recorded Releases:** 18
+- **Recorded Releases:** 19
 
 ## Feature Register
 
@@ -56,3 +56,4 @@
 | `v0.13.3` | `v2.22.4` | `afee10ede5` | 19 | Maintenance & upstream pin release (v2.22.4) |
 | `v0.14.0` | `v2.22.4` | `77a3365696` | 21 | Lean-Proved VerdantUI Root Prism (verdant-ui.holo), Thin OTEL-Traced Host Substrate & Studio.Telemetry W3C Trace Parity; Unified Declarative Organ Registry, Mechanical MCP/WCAG/Facet Acceptance Gates & Zero-Dependency Chrome CDP Eval Harness |
 | `v0.15.0` | `v2.22.4` | `77a3365696` | 23 | Verdant Bootstrap Custody (VE-82..VE-84): Byte-Exact STCH2_RS 4-of-8 Codec, OPFS Custody, WebRTC verdant-kernel-v1 Peer Exchange, & Offline-First PWA; Mirror-Only Distributed Hosting & Studio Governance: Lean-Proved Instance/Contributor/Mirror/Relay Modules, Local Node 22 Host, Mirror Publisher, & OTLP/JSONL Sink |
+| `v0.15.1` | `v2.22.4` | `99ad9765e2` | 23 | Maintenance & upstream pin release (v2.22.4) |
