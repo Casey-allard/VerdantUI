@@ -18,7 +18,15 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -29,6 +37,7 @@ import {
   parseKernelPin,
   sha256Hex,
   shardStch2KofN,
+  verifyKernelShard,
   type KernelInventoryEntry,
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
@@ -108,6 +117,7 @@ function buildSeederHtml(config: {
   readonly relayUrl: string;
   readonly syncTopic: string;
   readonly dialTarget: string | null;
+  readonly initialWantedKappas?: readonly string[];
   readonly selfTestMode: boolean;
 }): string {
   const cfgJson = JSON.stringify(config);
@@ -121,6 +131,9 @@ const KERNEL_LABEL = ${JSON.stringify(KERNEL_CHANNEL_LABEL)};
 const CHUNK_BYTES = ${KERNEL_CHUNK_BYTES};
 const HIGH_WATER = 512 * 1024;
 const LOW_WATER = 128 * 1024;
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX64_GLOBAL = /\\b[0-9a-f]{64}\\b/gi;
+const wantedKappas = new Set((CFG.initialWantedKappas || []).map((k) => String(k).toLowerCase()));
 
 async function report(kind, detail) {
   try {
@@ -150,6 +163,26 @@ async function fetchShardBytes(kappa, index) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
+async function storePinOnDisk(kappa, pinText) {
+  const r = await fetch('/custody/pin/' + encodeURIComponent(kappa) + '?token=' + encodeURIComponent(CFG.token), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: pinText,
+  });
+  if (!r.ok) throw new Error('store pin refused: ' + (await r.text()));
+  return r.json();
+}
+
+async function storeShardOnDisk(kappa, index, bytes) {
+  const r = await fetch('/custody/shard/' + encodeURIComponent(kappa) + '/' + encodeURIComponent(String(index)) + '?token=' + encodeURIComponent(CFG.token), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: bytes,
+  });
+  if (!r.ok) throw new Error('store shard refused: ' + (await r.text()));
+  return r.json();
+}
+
 function gatherLocalDescription(pc) {
   return new Promise((resolve) => {
     const done = () => resolve(pc.localDescription.toJSON());
@@ -167,6 +200,9 @@ function bindKernelChannel(channel, remotePrismId) {
   channel.binaryType = 'arraybuffer';
   channel.bufferedAmountLowThreshold = LOW_WATER;
   let sendQueue = Promise.resolve();
+  let pullQueue = Promise.resolve();
+  const waiting = new Map();
+  let incoming = null;
 
   const sendJson = (obj) => channel.send(JSON.stringify(obj));
   const waitDrain = async () => {
@@ -194,6 +230,80 @@ function bindKernelChannel(channel, remotePrismId) {
       });
     }
   };
+
+  function settleWait(key, err, val) {
+    const w = waiting.get(key);
+    if (!w) return;
+    waiting.delete(key);
+    clearTimeout(w.timer);
+    if (incoming && incoming.key === key) incoming = null;
+    if (err) w.reject(err);
+    else w.resolve(val);
+  }
+
+  function touchWait(key) {
+    const w = waiting.get(key);
+    if (!w) return;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(() => settleWait(key, new Error('pull timeout for ' + key)), 60000);
+  }
+
+  function requestPin(kappa) {
+    const key = kappa + '/pin';
+    return new Promise((resolve, reject) => {
+      waiting.set(key, { resolve, reject, timer: null });
+      touchWait(key);
+      sendJson({ t: 'want', capsuleKappa: kappa, index: 'pin' });
+    });
+  }
+
+  function requestShard(kappa, index) {
+    const key = kappa + '/' + index;
+    return new Promise((resolve, reject) => {
+      waiting.set(key, { resolve, reject, timer: null });
+      touchWait(key);
+      sendJson({ t: 'want', capsuleKappa: kappa, index });
+    });
+  }
+
+  async function pullMissingFromInventory(remoteInv) {
+    const mineList = await fetchInventory();
+    const mineByKappa = new Map(mineList.map((e) => [e.capsuleKappa.toLowerCase(), e]));
+    let pulledShards = 0;
+    for (const entry of remoteInv) {
+      const kappa = String(entry.capsuleKappa || '').toLowerCase();
+      if (!HEX64.test(kappa) || !Array.isArray(entry.held)) continue;
+      const isWanted =
+        wantedKappas.has(kappa) ||
+        String(entry.name || '').startsWith('stitch://verdant/studio') ||
+        String(entry.name || '').startsWith('stitch://verdant/engine');
+      if (!isWanted) continue;
+
+      let mine = mineByKappa.get(kappa);
+      if (!mine) {
+        const pinText = await requestPin(kappa);
+        await storePinOnDisk(kappa, pinText);
+        const parsed = JSON.parse(pinText);
+        mine = { capsuleKappa: kappa, dataShardsK: parsed.dataShardsK, held: [] };
+        mineByKappa.set(kappa, mine);
+        await report('pin-pulled', { remotePrismId, capsuleKappa: kappa, name: parsed.name });
+      }
+      const heldSet = new Set(mine.held || []);
+      const needK = Number(mine.dataShardsK || entry.dataShardsK || 0);
+      for (let i = 0; i < needK; i++) {
+        if (!heldSet.has(i) && entry.held.includes(i)) {
+          const buf = await requestShard(kappa, i);
+          await storeShardOnDisk(kappa, i, buf);
+          heldSet.add(i);
+          pulledShards++;
+          await report('shard-pulled', { remotePrismId, capsuleKappa: kappa, index: i, bytes: buf.byteLength });
+        }
+      }
+    }
+    if (pulledShards > 0) {
+      await announce();
+    }
+  }
 
   async function announce() {
     const inv = await fetchInventory();
@@ -233,17 +343,44 @@ function bindKernelChannel(channel, remotePrismId) {
   }
 
   channel.onmessage = ({ data }) => {
-    if (typeof data !== 'string') return;
-    let msg;
-    try { msg = JSON.parse(data); } catch { return; }
-    const kappa = String(msg.capsuleKappa || '').toLowerCase();
-    if (msg.t === 'have' && Array.isArray(msg.inventory)) {
-      void report('peer-have', { remotePrismId, inventory: msg.inventory });
-    } else if (msg.t === 'want' && msg.index === 'pin' && /^[0-9a-f]{64}$/.test(kappa)) {
-      sendQueue = sendQueue.then(() => servePin(kappa));
-    } else if (msg.t === 'want' && /^[0-9a-f]{64}$/.test(kappa) && Number.isInteger(Number(msg.index))) {
-      const idx = Number(msg.index);
-      sendQueue = sendQueue.then(() => serveShard(kappa, idx));
+    if (typeof data === 'string') {
+      let msg;
+      try { msg = JSON.parse(data); } catch { return; }
+      const kappa = String(msg.capsuleKappa || '').toLowerCase();
+      const key = kappa + '/' + String(msg.index);
+      if (msg.t === 'have' && Array.isArray(msg.inventory)) {
+        void report('peer-have', { remotePrismId, inventory: msg.inventory });
+        pullQueue = pullQueue
+          .then(() => pullMissingFromInventory(msg.inventory))
+          .catch((err) => report('pull-error', { remotePrismId, error: String(err && err.message || err) }));
+      } else if (msg.t === 'pin' && waiting.has(key) && typeof msg.pin === 'string') {
+        settleWait(key, null, msg.pin);
+      } else if (msg.t === 'shard' && waiting.has(key) && !incoming) {
+        incoming = { key, buf: new Uint8Array(Number(msg.bytes || 0)), at: 0 };
+        touchWait(key);
+      } else if (msg.t === 'refuse' && waiting.has(key)) {
+        settleWait(key, new Error('peer refused ' + key + ': ' + String(msg.reason || 'unknown')));
+      } else if (msg.t === 'want' && msg.index === 'pin' && HEX64.test(kappa)) {
+        sendQueue = sendQueue.then(() => servePin(kappa));
+      } else if (msg.t === 'want' && HEX64.test(kappa) && Number.isInteger(Number(msg.index))) {
+        const idx = Number(msg.index);
+        sendQueue = sendQueue.then(() => serveShard(kappa, idx));
+      }
+      return;
+    }
+    if (!incoming) return;
+    const chunk = new Uint8Array(data);
+    if (incoming.at + chunk.byteLength > incoming.buf.byteLength) {
+      settleWait(incoming.key, new Error('overflow on ' + incoming.key));
+      return;
+    }
+    incoming.buf.set(chunk, incoming.at);
+    incoming.at += chunk.byteLength;
+    touchWait(incoming.key);
+    if (incoming.at === incoming.buf.byteLength) {
+      const done = incoming;
+      incoming = null;
+      settleWait(done.key, null, done.buf);
     }
   };
 
@@ -340,6 +477,24 @@ async function start() {
       const payload = typeof outer.message === 'string' ? JSON.parse(outer.message) : outer;
       if (payload && payload.type === 'verdant/kernel-signal/1' && payload.signal) {
         void handleSignal(payload.signal);
+      } else if (payload && payload.type === 'verdant/thread-event/1' && payload.event && payload.event.kind === 'frame-update') {
+        const fe = payload.event;
+        const cp = fe.data && fe.data.catalogPin;
+        if (cp && cp.kernel && HEX64.test(String(cp.kernel.capsuleKappa || ''))) {
+          wantedKappas.add(String(cp.kernel.capsuleKappa).toLowerCase());
+          for (const entry of cp.entries || []) {
+            if (entry && HEX64.test(String(entry.capsuleKappa || ''))) {
+              wantedKappas.add(String(entry.capsuleKappa).toLowerCase());
+            }
+          }
+        } else {
+          if (fe.data && typeof fe.data.kernelKappa === 'string' && HEX64.test(fe.data.kernelKappa)) {
+            wantedKappas.add(fe.data.kernelKappa.toLowerCase());
+          }
+          for (const k of String(fe.body || '').match(HEX64_GLOBAL) || []) {
+            wantedKappas.add(k.toLowerCase());
+          }
+        }
       }
     } catch {}
   };
@@ -475,13 +630,17 @@ void poll();
 </html>`;
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+function readBodyBuffer(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
-    req.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolveBody(Buffer.concat(chunks)));
     req.on('error', rejectBody);
   });
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return readBodyBuffer(req).then((buf) => buf.toString('utf8'));
 }
 
 function launchHeadlessPage(bin: string, url: string): ChildProcess {
@@ -771,6 +930,57 @@ async function main(): Promise<void> {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(readFileSync(p));
+      return;
+    }
+    if (url.pathname.startsWith('/custody/pin/') && req.method === 'POST') {
+      const kappa = url.pathname.slice('/custody/pin/'.length).toLowerCase();
+      if (!HEX64_RE.test(kappa)) {
+        res.writeHead(400).end('bad kappa');
+        return;
+      }
+      try {
+        const pinText = await readBody(req);
+        const parsed = parseKernelPin(pinText);
+        if (parsed.capsuleKappa !== kappa) {
+          res.writeHead(400).end('pin kappa mismatch');
+          return;
+        }
+        const dir = join(custodyDir, kappa);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'pin.json'), `${JSON.stringify(parsed, null, 2)}\n`);
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, kappa }));
+      } catch (err) {
+        res.writeHead(400).end(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (url.pathname.startsWith('/custody/shard/') && req.method === 'POST') {
+      const [, , , k, idxStr] = url.pathname.split('/');
+      const kappa = (k ?? '').toLowerCase();
+      const idx = Number.parseInt(idxStr ?? '', 10);
+      if (!HEX64_RE.test(kappa) || !Number.isInteger(idx) || idx < 0) {
+        res.writeHead(400).end('bad shard write');
+        return;
+      }
+      try {
+        const entry = scanDiskCustody(custodyDir).get(kappa);
+        if (!entry) {
+          res.writeHead(400).end('pin not held');
+          return;
+        }
+        const buf = new Uint8Array(await readBodyBuffer(req));
+        const verified = await verifyKernelShard(entry.pin, buf);
+        if (verified.index !== idx) {
+          res.writeHead(400).end('shard index mismatch');
+          return;
+        }
+        writeFileSync(join(entry.dir, `shard-${idx}.stch`), buf);
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ ok: true, kappa, index: idx, bytes: buf.byteLength }));
+      } catch (err) {
+        res.writeHead(400).end(err instanceof Error ? err.message : String(err));
+      }
       return;
     }
     if (url.pathname === '/telemetry' && req.method === 'POST') {
