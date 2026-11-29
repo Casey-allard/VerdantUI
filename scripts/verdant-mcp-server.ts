@@ -899,10 +899,53 @@ export class VerdantMcpRuntime {
         this.streamState.lastPollId = item.id;
         const msg = item.data as {
           type?: string;
+          handle?: string;
+          device?: IdentityStreamDeviceRecord;
           thread?: UniversalThreadRecord;
           event?: UniversalThreadEvent;
         };
-        if (msg?.type === 'verdant/thread-created/1' && msg.thread?.id) {
+        if (
+          msg?.type === 'verdant/identity-presence/1' &&
+          msg.device?.prismId?.startsWith('prism:') &&
+          msg.handle === this.streamState.doc.handle
+        ) {
+          const dev = msg.device;
+          const merged = [
+            ...this.streamState.doc.devices.filter(
+              (d) => d.prismId !== dev.prismId && d.deviceId !== dev.deviceId,
+            ),
+            dev,
+          ];
+          this.streamState.doc = {
+            ...this.streamState.doc,
+            devices: merged,
+            updatedAt: new Date().toISOString(),
+          };
+          // Bind verified human browser Prism ID onto any placeholder handle-only participant
+          if (dev.role === 'human') {
+            for (const thr of this.readThreads()) {
+              let changed = false;
+              const nextParts = thr.participants.map((p) => {
+                if (
+                  p.kind === 'human' &&
+                  p.githubHandle === msg.handle &&
+                  p.prismId === `prism:${msg.handle}`
+                ) {
+                  changed = true;
+                  return { ...p, prismId: dev.prismId };
+                }
+                return p;
+              });
+              if (changed) {
+                writeFileSync(
+                  join(this.threadsDir, `${thr.id}.json`),
+                  `${JSON.stringify({ ...thr, participants: nextParts }, null, 2)}\n`,
+                );
+              }
+            }
+          }
+          ingested += 1;
+        } else if (msg?.type === 'verdant/thread-created/1' && msg.thread?.id) {
           const p = join(this.threadsDir, `${msg.thread.id}.json`);
           if (!existsSync(p)) {
             writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
