@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "verdant": {
+      "command": "npx",
+      "args": [
+        "tsx",
+        "scripts/verdant-mcp-server.ts"
+      ]
+    }
+  }
+}

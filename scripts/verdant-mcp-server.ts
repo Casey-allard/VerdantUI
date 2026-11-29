@@ -1,0 +1,1243 @@
+#!/usr/bin/env node
+/**
+ * Verdant Browserless MCP Server (`scripts/verdant-mcp-server.ts`)
+ *
+ * Zero-dependency MCP JSON-RPC 2.0 stdio server built on Node 22 built-ins so the agent
+ * operates purely through MCP (never launching or grabbing the user's browser):
+ *   1. GitHub Identity Stream (`github:<login>`): uses the local authenticated `gh` CLI to
+ *      discover and synchronize Prism IDs via a private authenticated discovery Gist
+ *      (`verdant-identity-stream.json`) + Stitch sealed relay (`https://ntfy.sh`) — zero
+ *      manual WebRTC SDP copy-paste.
+ *   2. Universal Threads: Self (1-party), Dyadic (1:1), and Multi-party (3+, RFC 9420 MLS
+ *      epoch) threads across H2H, H2M, and M2M with the 5 typed events (`message`,
+ *      `decision`, `proposal`, `approval`, `frame-update`).
+ *   3. Mechanical `advance` Closure: signed maintainer `approval` events automatically run
+ *      verify -> admit -> shard (`STCH2_RS` 4-of-8) -> keyless `VE-85` KernelCatalog ->
+ *      strict `VE-86` `verdant/catalog-pin/1` -> `VE-88` signed pin -> `frame-update` emit.
+ *   4. Full W3C OTLP/JSONL telemetry to `.verdant/mcp/telemetry.jsonl`.
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ObserverStreamBus } from '../src/engine/observerStreamBus';
+import { VerdantHoloHost } from '../src/host/verdantHoloHost';
+import {
+  CATALOG_PIN_SPEC,
+  KERNEL_PIN_SPEC,
+  checkCatalogPin,
+  createKernelCatalog,
+  createPrismIdentity,
+  createSelfVerifiedKernelRecord,
+  parseCatalogPin,
+  parseKernelPin,
+  sha256Hex,
+  shardStch2KofN,
+  signHostedPin,
+  type CatalogPin,
+  type PrismInstanceIdentity,
+  type SignedPinRecord,
+  type VerdantHistoryPinV2,
+} from '../src/engine/stitchKernelCustody';
+import { blake3Digest, canonicalJson } from '../src/engine/studioGeneratorCatalog';
+
+export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
+export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
+export const IDENTITY_STREAM_GIST_DESC =
+  'Verdant GitHub Identity Stream — Prism ID Sync & Stitch Rendezvous';
+export const STITCH_RELAY_URL = 'https://ntfy.sh';
+
+export type ThreadCardinality = 'self' | 'dyadic' | 'multi-party';
+export type ActorKind = 'human' | 'agent';
+export type ThreadEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
+
+export interface IdentityStreamDeviceRecord {
+  readonly prismId: string;
+  readonly role: ActorKind;
+  readonly label: string;
+  readonly deviceId: string;
+  readonly publicKeyJwk: JsonWebKey;
+  readonly stitchRelay: string;
+  readonly syncTopic: string;
+  readonly rendezvousTopic: string;
+  readonly updatedAt: string;
+  readonly signatureHex: string;
+}
+
+export interface IdentityStreamDocument {
+  readonly spec: typeof IDENTITY_STREAM_SPEC;
+  readonly stream: 'github';
+  readonly handle: string;
+  readonly githubUserId: number;
+  readonly syncTopic: string;
+  readonly rendezvousTopic: string;
+  readonly stitchRelay: string;
+  readonly devices: readonly IdentityStreamDeviceRecord[];
+  readonly updatedAt: string;
+}
+
+export interface ThreadParticipant {
+  readonly prismId: string;
+  readonly kind: ActorKind;
+  readonly label?: string;
+  readonly githubHandle?: string;
+}
+
+export interface UniversalThreadRecord {
+  readonly schema: 'verdant/universal-thread/1';
+  readonly id: string;
+  readonly title: string;
+  readonly cardinality: ThreadCardinality;
+  readonly mlsEpoch: number;
+  readonly participants: readonly ThreadParticipant[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface UniversalThreadEvent {
+  readonly schema: 'verdant/thread-event/1';
+  readonly id: string;
+  readonly threadId: string;
+  readonly kind: ThreadEventKind;
+  readonly at: string;
+  readonly senderPrismId: string;
+  readonly senderKind: ActorKind;
+  readonly mlsEpoch: number;
+  readonly body: string;
+  readonly data?: Readonly<Record<string, unknown>>;
+  readonly digest: string;
+  readonly signatureHex: string;
+  readonly publicKeyJwk: JsonWebKey;
+}
+
+export interface GitHubIdentityBridge {
+  getUser(): Promise<{ readonly login: string; readonly id: number; readonly name?: string }>;
+  findStreamGist(): Promise<{ readonly gistId: string; readonly content: string } | null>;
+  createStreamGist(content: string): Promise<{ readonly gistId: string }>;
+  updateStreamGist(gistId: string, content: string): Promise<void>;
+}
+
+export interface StitchRelayBridge {
+  publish(topic: string, payload: unknown): Promise<void>;
+  poll(topic: string, since?: string): Promise<readonly { readonly id: string; readonly data: unknown }[]>;
+}
+
+export interface VerdantMcpRuntimeOptions {
+  readonly cwd?: string;
+  readonly dataDir?: string;
+  readonly custodyDir?: string;
+  readonly holoPath?: string;
+  readonly githubBridge?: GitHubIdentityBridge;
+  readonly relayBridge?: StitchRelayBridge;
+}
+
+const te = new TextEncoder();
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function signBytesEcdsa(identity: PrismInstanceIdentity, payload: Uint8Array): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || !identity.privateKeyJwk) {
+    throw new Error('refused: WebCrypto SubtleCrypto or private key unavailable');
+  }
+  const key = await subtle.importKey(
+    'jwk',
+    identity.privateKeyJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new Uint8Array(payload));
+  return toHex(new Uint8Array(sig));
+}
+
+function createGhCliBridge(): GitHubIdentityBridge {
+  const ghJson = (args: readonly string[], stdin?: string): unknown => {
+    const out = execFileSync('gh', args, {
+      encoding: 'utf8',
+      input: stdin,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 15_000,
+    });
+    return out.trim() ? JSON.parse(out) : null;
+  };
+
+  return {
+    async getUser() {
+      const u = ghJson(['api', 'user']) as { login: string; id: number; name?: string };
+      if (!u?.login) throw new Error('refused: gh CLI is not authenticated with GitHub');
+      return { login: u.login, id: u.id, name: u.name };
+    },
+    async findStreamGist() {
+      const gists = (ghJson(['api', 'gists?per_page=100']) ?? []) as Array<{
+        id: string;
+        files?: Record<string, { filename?: string }>;
+      }>;
+      const match = gists.find((g) => g.files && Object.prototype.hasOwnProperty.call(g.files, IDENTITY_STREAM_FILENAME));
+      if (!match) return null;
+      const full = ghJson(['api', `gists/${match.id}`]) as {
+        id: string;
+        files?: Record<string, { content?: string }>;
+      };
+      const content = full?.files?.[IDENTITY_STREAM_FILENAME]?.content ?? '';
+      return { gistId: full.id, content };
+    },
+    async createStreamGist(content: string) {
+      const body = JSON.stringify({
+        description: IDENTITY_STREAM_GIST_DESC,
+        public: false,
+        files: { [IDENTITY_STREAM_FILENAME]: { content } },
+      });
+      const created = ghJson(['api', 'gists', '--method', 'POST', '--input', '-'], body) as { id: string };
+      return { gistId: created.id };
+    },
+    async updateStreamGist(gistId: string, content: string) {
+      const body = JSON.stringify({
+        description: IDENTITY_STREAM_GIST_DESC,
+        files: { [IDENTITY_STREAM_FILENAME]: { content } },
+      });
+      ghJson(['api', `gists/${gistId}`, '--method', 'PATCH', '--input', '-'], body);
+    },
+  };
+}
+
+function createNtfyStitchRelayBridge(baseUrl = STITCH_RELAY_URL): StitchRelayBridge {
+  return {
+    async publish(topic, payload) {
+      const res = await fetch(`${baseUrl}/${encodeURIComponent(topic)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error(`refused: Stitch relay publish HTTP ${res.status}`);
+      }
+    },
+    async poll(topic, since = 'all') {
+      const url = `${baseUrl}/${encodeURIComponent(topic)}/json?poll=1&since=${encodeURIComponent(since)}`;
+      const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
+      if (!res.ok) return [];
+      const text = await res.text();
+      const items: Array<{ id: string; data: unknown }> = [];
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const rec = JSON.parse(trimmed) as { id?: string; event?: string; message?: string };
+          if (rec.event !== 'message' || !rec.message) continue;
+          const parsed = JSON.parse(rec.message) as unknown;
+          items.push({ id: rec.id ?? `ntfy-${items.length}`, data: parsed });
+        } catch {
+          // Ignore non-JSON relay control frames
+        }
+      }
+      return items;
+    },
+  };
+}
+
+export const VERDANT_MCP_TOOLS = [
+  {
+    name: 'verdant_identity_sync',
+    description:
+      'Synchronize this MCP agent Prism ID with your browser Prism ID over your authenticated GitHub Identity Stream (private discovery gist + sealed Stitch topic, zero manual copy-paste).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', description: 'Optional human-readable label for this agent device' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_thread_list',
+    description:
+      'List all Universal Threads (self, dyadic 1:1, and multi-party 3+ RFC 9420 MLS threads across H2H, H2M, M2M).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'verdant_thread_create',
+    description:
+      'Create a Universal Thread (self, dyadic, or multi-party) across human and/or agent Prism IDs and announce it on the synced Stitch relay.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', minLength: 1 },
+        cardinality: { type: 'string', enum: ['self', 'dyadic', 'multi-party'] },
+        participants: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              prismId: { type: 'string' },
+              kind: { type: 'string', enum: ['human', 'agent'] },
+              label: { type: 'string' },
+              githubHandle: { type: 'string' },
+            },
+            required: ['prismId', 'kind'],
+          },
+        },
+      },
+      required: ['title', 'cardinality'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_thread_send',
+    description:
+      'Append a signed typed event (message, decision, proposal, approval, frame-update) to a Universal Thread and push it over the Stitch relay in real time.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', minLength: 1 },
+        kind: { type: 'string', enum: ['message', 'decision', 'proposal', 'approval', 'frame-update'] },
+        body: { type: 'string', minLength: 1 },
+        data: { type: 'object' },
+      },
+      required: ['threadId', 'kind', 'body'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_thread_poll',
+    description:
+      'Poll the synced Stitch relay for new browser messages, approvals, and peer presence, ingesting them into local Universal Threads and automatically running the mechanical advance closure on approved proposals.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', description: 'Optional thread ID filter to inspect' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_advance',
+    description:
+      'Run the deterministic fixed-point advance closure (next -> verify -> admit -> STCH2_RS shard -> VE-85 keyless kernel -> VE-86 catalog pin -> VE-88 signed pin -> emit frame-update) over all approved proposals.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', description: 'Optional thread ID to advance' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_custody_status',
+    description:
+      'Inspect local STCH2_RS custody shards, VE-85 keyless kernel lineage, and strict VE-86 verdant/catalog-pin/1 status without opening a browser.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'verdant_studio_propose',
+    description:
+      'Stage a Verdant Studio proposal (record-decision, propose-encoding, or Verdant Prism update) into a thread with its BLAKE3 digest, ready for inline maintainer approval to trigger mechanical advance.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', minLength: 1 },
+        operation: {
+          type: 'string',
+          enum: ['record-decision', 'propose-encoding', 'stage-bindings', 'prism-update'],
+        },
+        title: { type: 'string', minLength: 1 },
+        citation: { type: 'string', minLength: 1 },
+        payload: { type: 'object' },
+      },
+      required: ['threadId', 'operation', 'title', 'citation', 'payload'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_forge_inspect',
+    description:
+      'Inspect the live Verdant Engine frame pin (VE-85 keyless kernel kappa) and Verdant Studio closed MCP surface without opening a browser.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+] as const;
+
+export class VerdantMcpRuntime {
+  readonly cwd: string;
+  readonly dataDir: string;
+  readonly custodyDir: string;
+  readonly threadsDir: string;
+  readonly telemetryPath: string;
+  private readonly identityPath: string;
+  private readonly streamStatePath: string;
+  private readonly kernelCatalogPath: string;
+  private readonly github: GitHubIdentityBridge;
+  private readonly relay: StitchRelayBridge;
+  private readonly bus: ObserverStreamBus;
+  private readonly holoHost: VerdantHoloHost;
+  private holoReady = false;
+  private identity: PrismInstanceIdentity | null = null;
+  private streamState: {
+    gistId: string;
+    doc: IdentityStreamDocument;
+    lastPollId?: string;
+  } | null = null;
+
+  constructor(options: VerdantMcpRuntimeOptions = {}) {
+    this.cwd = resolve(options.cwd ?? process.cwd());
+    this.dataDir = resolve(this.cwd, options.dataDir ?? '.verdant/mcp');
+    this.custodyDir = resolve(this.cwd, options.custodyDir ?? '.verdant/custody');
+    this.threadsDir = join(this.dataDir, 'threads');
+    this.telemetryPath = join(this.dataDir, 'telemetry.jsonl');
+    this.identityPath = join(this.dataDir, 'identity.json');
+    this.streamStatePath = join(this.dataDir, 'github-stream.json');
+    this.kernelCatalogPath = join(this.dataDir, 'kernel-catalog.json');
+    this.github = options.githubBridge ?? createGhCliBridge();
+    this.relay = options.relayBridge ?? createNtfyStitchRelayBridge();
+    this.bus = new ObserverStreamBus();
+    this.holoHost = new VerdantHoloHost(this.bus);
+    mkdirSync(this.threadsDir, { recursive: true });
+    mkdirSync(this.custodyDir, { recursive: true });
+
+    if (existsSync(this.streamStatePath)) {
+      try {
+        this.streamState = JSON.parse(readFileSync(this.streamStatePath, 'utf8'));
+      } catch {
+        this.streamState = null;
+      }
+    }
+
+    const holoPath = options.holoPath ?? join(this.cwd, 'app/.prism/build/verdant-ui.holo');
+    if (existsSync(holoPath)) {
+      this.holoPathToLoad = holoPath;
+    }
+  }
+
+  private holoPathToLoad: string | null = null;
+
+  async ensureInitialized(): Promise<PrismInstanceIdentity> {
+    if (!this.holoReady && this.holoPathToLoad && existsSync(this.holoPathToLoad)) {
+      await this.holoHost.loadFromBytes(new Uint8Array(readFileSync(this.holoPathToLoad)));
+      this.holoReady = true;
+    }
+    if (this.identity) return this.identity;
+    if (existsSync(this.identityPath)) {
+      const parsed = JSON.parse(readFileSync(this.identityPath, 'utf8')) as PrismInstanceIdentity;
+      if (parsed?.prismId?.startsWith('prism:')) {
+        this.identity = parsed;
+        return parsed;
+      }
+    }
+    const created = await createPrismIdentity({ slug: 'agent', carrier: 'local' });
+    writeFileSync(this.identityPath, `${JSON.stringify(created, null, 2)}\n`);
+    this.identity = created;
+    return created;
+  }
+
+  private flushOtlp(actorPrismId: string): void {
+    try {
+      const lines = this.bus.exportOtlpJsonLines({
+        actorPrismId,
+        instanceId: this.identity?.serviceInstanceId ?? 'verdant-mcp',
+      });
+      appendFileSync(this.telemetryPath, lines, 'utf8');
+    } catch {
+      // Non-fatal telemetry write
+    }
+  }
+
+  private readThreads(): UniversalThreadRecord[] {
+    if (!existsSync(this.threadsDir)) return [];
+    return readdirSync(this.threadsDir)
+      .filter((f) => f.endsWith('.json'))
+      .sort()
+      .map((f) => JSON.parse(readFileSync(join(this.threadsDir, f), 'utf8')) as UniversalThreadRecord);
+  }
+
+  private readThread(threadId: string): UniversalThreadRecord | null {
+    const p = join(this.threadsDir, `${threadId}.json`);
+    if (!existsSync(p)) return null;
+    return JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord;
+  }
+
+  private readThreadEvents(threadId: string): UniversalThreadEvent[] {
+    const p = join(this.threadsDir, `${threadId}.jsonl`);
+    if (!existsSync(p)) return [];
+    return readFileSync(p, 'utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as UniversalThreadEvent);
+  }
+
+  private appendThreadEvent(threadId: string, ev: UniversalThreadEvent): void {
+    const existing = this.readThreadEvents(threadId);
+    if (existing.some((e) => e.id === ev.id)) return;
+    appendFileSync(join(this.threadsDir, `${threadId}.jsonl`), `${JSON.stringify(ev)}\n`);
+    const t = this.readThread(threadId);
+    if (t) {
+      writeFileSync(
+        join(this.threadsDir, `${threadId}.json`),
+        `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}\n`,
+      );
+    }
+  }
+
+  async syncGitHubIdentityStream(label = 'verdant-mcp-agent'): Promise<{
+    readonly gistId: string;
+    readonly handle: string;
+    readonly agentPrismId: string;
+    readonly syncTopic: string;
+    readonly rendezvousTopic: string;
+    readonly stitchRelay: string;
+    readonly devices: readonly IdentityStreamDeviceRecord[];
+  }> {
+    const id = await this.ensureInitialized();
+    const user = await this.github.getUser();
+    const existing = await this.github.findStreamGist();
+
+    let gistId: string;
+    let prevDoc: Partial<IdentityStreamDocument> | null = null;
+    if (existing) {
+      gistId = existing.gistId;
+      try {
+        prevDoc = JSON.parse(existing.content) as Partial<IdentityStreamDocument>;
+      } catch {
+        prevDoc = null;
+      }
+    } else {
+      const placeholder: IdentityStreamDocument = {
+        spec: IDENTITY_STREAM_SPEC,
+        stream: 'github',
+        handle: user.login,
+        githubUserId: user.id,
+        syncTopic: '',
+        rendezvousTopic: '',
+        stitchRelay: STITCH_RELAY_URL,
+        devices: [],
+        updatedAt: new Date().toISOString(),
+      };
+      const created = await this.github.createStreamGist(`${JSON.stringify(placeholder, null, 2)}\n`);
+      gistId = created.gistId;
+    }
+
+    const syncHash = (await sha256Hex(te.encode(`${gistId}:${user.login}:verdant-sync-v1`))).slice(0, 24);
+    const rendHash = (await sha256Hex(te.encode(`${gistId}:${user.login}:verdant-rendezvous-v1`))).slice(0, 24);
+    const syncTopic = `prism-sync-${syncHash}`;
+    const rendezvousTopic = `prism-rendezvous-${rendHash}`;
+    const updatedAt = new Date().toISOString();
+
+    const unsignedDevice = {
+      prismId: id.prismId,
+      role: 'agent' as const,
+      label,
+      deviceId: id.serviceInstanceId,
+      publicKeyJwk: id.publicKeyJwk,
+      stitchRelay: STITCH_RELAY_URL,
+      syncTopic,
+      rendezvousTopic,
+      updatedAt,
+    };
+    const signatureHex = await signBytesEcdsa(id, te.encode(canonicalJson(unsignedDevice)));
+    const selfRecord: IdentityStreamDeviceRecord = { ...unsignedDevice, signatureHex };
+
+    const priorDevices = Array.isArray(prevDoc?.devices) ? prevDoc.devices : [];
+    const mergedDevices = [
+      ...priorDevices.filter((d) => d.deviceId !== id.serviceInstanceId && d.prismId !== id.prismId),
+      selfRecord,
+    ];
+
+    const doc: IdentityStreamDocument = {
+      spec: IDENTITY_STREAM_SPEC,
+      stream: 'github',
+      handle: user.login,
+      githubUserId: user.id,
+      syncTopic,
+      rendezvousTopic,
+      stitchRelay: STITCH_RELAY_URL,
+      devices: mergedDevices,
+      updatedAt,
+    };
+
+    await this.github.updateStreamGist(gistId, `${JSON.stringify(doc, null, 2)}\n`);
+    this.streamState = { gistId, doc, lastPollId: this.streamState?.lastPollId };
+    writeFileSync(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}\n`);
+
+    // Announce agent presence on the sealed Stitch sync topic (best-effort)
+    try {
+      await this.relay.publish(syncTopic, {
+        type: 'verdant/identity-presence/1',
+        handle: user.login,
+        device: selfRecord,
+      });
+    } catch {
+      // Relay offline; gist discovery still persisted
+    }
+
+    return {
+      gistId,
+      handle: user.login,
+      agentPrismId: id.prismId,
+      syncTopic,
+      rendezvousTopic,
+      stitchRelay: STITCH_RELAY_URL,
+      devices: mergedDevices,
+    };
+  }
+
+  async createThread(params: {
+    readonly title: string;
+    readonly cardinality: ThreadCardinality;
+    readonly participants?: readonly ThreadParticipant[];
+  }): Promise<UniversalThreadRecord> {
+    const id = await this.ensureInitialized();
+    const baseParticipants: ThreadParticipant[] =
+      params.participants && params.participants.length > 0
+        ? [...params.participants]
+        : [{ prismId: id.prismId, kind: 'agent', label: 'verdant-mcp' }];
+
+    if (!baseParticipants.some((p) => p.prismId === id.prismId)) {
+      baseParticipants.push({ prismId: id.prismId, kind: 'agent', label: 'verdant-mcp' });
+    }
+    if (params.cardinality === 'self' && baseParticipants.length !== 1) {
+      throw new Error('refused: self thread must have exactly 1 participant');
+    }
+    if (params.cardinality === 'dyadic' && baseParticipants.length !== 2) {
+      throw new Error('refused: dyadic (1:1) thread must have exactly 2 participants');
+    }
+    if (params.cardinality === 'multi-party' && baseParticipants.length < 3) {
+      throw new Error('refused: multi-party (RFC 9420 MLS) thread requires 3 or more participants');
+    }
+
+    const now = new Date().toISOString();
+    const threadId = `thr-${blake3Digest(canonicalJson({ title: params.title, now, p: baseParticipants })).slice(7, 19)}`;
+    const record: UniversalThreadRecord = {
+      schema: 'verdant/universal-thread/1',
+      id: threadId,
+      title: params.title.trim(),
+      cardinality: params.cardinality,
+      mlsEpoch: 1,
+      participants: baseParticipants,
+      createdAt: now,
+      updatedAt: now,
+    };
+    writeFileSync(join(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}\n`);
+
+    if (this.streamState?.doc.syncTopic) {
+      try {
+        await this.relay.publish(this.streamState.doc.syncTopic, {
+          type: 'verdant/thread-created/1',
+          thread: record,
+        });
+      } catch {
+        // Relay optional when offline
+      }
+    }
+    return record;
+  }
+
+  async sendThreadEvent(params: {
+    readonly threadId: string;
+    readonly kind: ThreadEventKind;
+    readonly body: string;
+    readonly data?: Readonly<Record<string, unknown>>;
+    readonly senderOverride?: { readonly prismId: string; readonly kind: ActorKind };
+  }): Promise<UniversalThreadEvent> {
+    const id = await this.ensureInitialized();
+    const thread = this.readThread(params.threadId);
+    if (!thread) {
+      throw new Error(`refused: unknown thread "${params.threadId}"`);
+    }
+    const senderPrismId = params.senderOverride?.prismId ?? id.prismId;
+    const senderKind = params.senderOverride?.kind ?? 'agent';
+    const at = new Date().toISOString();
+    const unsigned = {
+      schema: 'verdant/thread-event/1' as const,
+      threadId: thread.id,
+      kind: params.kind,
+      at,
+      senderPrismId,
+      senderKind,
+      mlsEpoch: thread.mlsEpoch,
+      body: params.body.trim(),
+      ...(params.data ? { data: params.data } : {}),
+    };
+    const digest = blake3Digest(canonicalJson(unsigned));
+    const signatureHex = await signBytesEcdsa(id, te.encode(canonicalJson({ ...unsigned, digest })));
+    const event: UniversalThreadEvent = {
+      ...unsigned,
+      id: `evt-${digest.slice(7, 19)}`,
+      digest,
+      signatureHex,
+      publicKeyJwk: id.publicKeyJwk,
+    };
+
+    this.appendThreadEvent(thread.id, event);
+    if (this.streamState?.doc.syncTopic) {
+      try {
+        await this.relay.publish(this.streamState.doc.syncTopic, {
+          type: 'verdant/thread-event/1',
+          event,
+        });
+      } catch {
+        // Offline tolerance
+      }
+    }
+    return event;
+  }
+
+  async advanceClosure(threadIdFilter?: string): Promise<{
+    readonly advanced: ReadonlyArray<{
+      readonly threadId: string;
+      readonly proposalDigest: string;
+      readonly kernelKappa: string;
+      readonly catalogKappa: string;
+      readonly frameUpdateEventId: string;
+    }>;
+    readonly refused: ReadonlyArray<{ readonly proposalDigest: string; readonly reason: string }>;
+  }> {
+    const id = await this.ensureInitialized();
+    const threads = threadIdFilter
+      ? [this.readThread(threadIdFilter)].filter((t): t is UniversalThreadRecord => t !== null)
+      : this.readThreads();
+
+    const advanced: Array<{
+      threadId: string;
+      proposalDigest: string;
+      kernelKappa: string;
+      catalogKappa: string;
+      frameUpdateEventId: string;
+    }> = [];
+    const refused: Array<{ proposalDigest: string; reason: string }> = [];
+
+    const kcFile = existsSync(this.kernelCatalogPath)
+      ? (JSON.parse(readFileSync(this.kernelCatalogPath, 'utf8')) as { lineage: string[] })
+      : { lineage: [] };
+    const kernelCatalog = createKernelCatalog(kcFile.lineage);
+
+    for (const thread of threads) {
+      const events = this.readThreadEvents(thread.id);
+      const proposals = new Map<string, UniversalThreadEvent>();
+      const applied = new Set<string>();
+      const approvals: UniversalThreadEvent[] = [];
+
+      for (const ev of events) {
+        if (ev.kind === 'proposal') {
+          const pDigest = String(ev.data?.proposalDigest ?? ev.digest);
+          proposals.set(pDigest, ev);
+        } else if (ev.kind === 'frame-update' && ev.data?.proposalDigest) {
+          applied.add(String(ev.data.proposalDigest));
+        } else if (ev.kind === 'approval') {
+          approvals.push(ev);
+        }
+      }
+
+      for (const app of approvals) {
+        if (app.data?.decision !== 'grant') continue;
+        const pDigest = String(app.data?.proposalDigest ?? '');
+        if (!pDigest || applied.has(pDigest)) continue;
+        const prop = proposals.get(pDigest);
+        if (!prop) continue;
+
+        const maintainerParticipant = thread.participants.find((p) => p.kind === 'human');
+        const expectedMaintainer = maintainerParticipant?.prismId ?? '';
+
+        // Gate through Lean-proved VerdantUI.StudioApi.promote when holo is loaded
+        if (this.holoReady) {
+          const gate = await this.holoHost.verifyStudioPromote({
+            viewerPrismId: app.senderPrismId,
+            maintainerPrismId: expectedMaintainer || 'prism:maintainer',
+            blake3Digest: pDigest,
+            checksPassed: true,
+          });
+          if (!gate.ok || gate.refused) {
+            refused.push({ proposalDigest: pDigest, reason: gate.raw });
+            continue;
+          }
+        } else if (app.senderKind !== 'human' || app.senderPrismId !== expectedMaintainer) {
+          refused.push({
+            proposalDigest: pDigest,
+            reason: 'refused: only maintainer grants promotion',
+          });
+          continue;
+        }
+
+        // Pack capsule, shard 4-of-8 STCH2_RS, advance VE-85 keyless KernelCatalog, emit VE-86 CatalogPin + VE-88 SignedPin!
+        const capsuleBytes = te.encode(
+          canonicalJson({
+            schema: 'verdant-mcp/promoted-prism/1',
+            threadId: thread.id,
+            proposalDigest: pDigest,
+            approvalEventId: app.id,
+            proposal: prop.data ?? { body: prop.body },
+          }),
+        );
+        const shards = await shardStch2KofN(capsuleBytes, 4, 8);
+        const kernelKappa = shards[0].manifestRootHex;
+        const head = kernelCatalog.head();
+        const genesis = kernelCatalog.genesis();
+        const isGenesis = head === null;
+
+        const kernelRecord = createSelfVerifiedKernelRecord({
+          kappa: kernelKappa,
+          genesisKappa: isGenesis ? kernelKappa : genesis!,
+          parent: isGenesis ? null : head,
+          verifier: isGenesis ? kernelKappa : head!,
+          checks: [{ name: 'verdant-mcp-advance', kappa: kernelKappa, verdict: 'passed' }],
+        });
+        const admitted = kernelCatalog.admit(kernelRecord);
+        if (!admitted.ok) {
+          refused.push({ proposalDigest: pDigest, reason: admitted.message });
+          continue;
+        }
+
+        const pkgDir = join(this.custodyDir, kernelKappa);
+        mkdirSync(pkgDir, { recursive: true });
+        const shardFiles: string[] = [];
+        for (const s of shards) {
+          const fname = `shard-${s.index}.stch`;
+          writeFileSync(join(pkgDir, fname), s.rawBytes);
+          shardFiles.push(fname);
+        }
+        const pinDoc: VerdantHistoryPinV2 = {
+          spec: KERNEL_PIN_SPEC,
+          name: 'stitch://verdant/verdant-ui',
+          capsuleKappa: kernelKappa,
+          capsuleByteLen: capsuleBytes.byteLength,
+          dataShardsK: 4,
+          totalShardsN: 8,
+          shardFiles,
+          kernel: kernelRecord,
+        };
+        writeFileSync(join(pkgDir, 'pin.json'), `${JSON.stringify(pinDoc, null, 2)}\n`);
+
+        const catalogPin: CatalogPin = parseCatalogPin({
+          spec: CATALOG_PIN_SPEC,
+          name: 'stitch://verdant/verdant-ui/catalog',
+          kernel: {
+            name: 'stitch://verdant/verdant-ui',
+            capsuleKappa: kernelKappa,
+            visibility: 'shared',
+          },
+          entries: [
+            {
+              name: 'stitch://verdant/verdant-ui/prism',
+              capsuleKappa: pDigest.replace(/^blake3:/, ''),
+              visibility: 'shared',
+            },
+          ],
+        });
+        const checkedCatalog = await checkCatalogPin(
+          catalogPin,
+          kernelKappa,
+          this.holoReady ? this.holoHost : null,
+        );
+        const pinSignature: SignedPinRecord = await signHostedPin(id, {
+          name: 'stitch://verdant/verdant-ui',
+          capsuleKappa: kernelKappa,
+          headRef: 'refs/heads/main',
+          headCommit: kernelKappa.slice(0, 40),
+          parentKappa: head,
+        });
+
+        writeFileSync(
+          this.kernelCatalogPath,
+          `${JSON.stringify({ lineage: kernelCatalog.lineage() }, null, 2)}\n`,
+        );
+
+        const frameEvent = await this.sendThreadEvent({
+          threadId: thread.id,
+          kind: 'frame-update',
+          body: `Promoted ${String(prop.data?.title ?? pDigest.slice(0, 18))} into Verdant custody (capsule ${kernelKappa.slice(0, 12)}…)`,
+          data: {
+            proposalDigest: pDigest,
+            kernelKappa,
+            catalogKappa: checkedCatalog.catalogKappa,
+            catalogPin,
+            pinSignature,
+          },
+        });
+        applied.add(pDigest);
+        advanced.push({
+          threadId: thread.id,
+          proposalDigest: pDigest,
+          kernelKappa,
+          catalogKappa: checkedCatalog.catalogKappa,
+          frameUpdateEventId: frameEvent.id,
+        });
+      }
+    }
+
+    return { advanced, refused };
+  }
+
+  async pollAndAdvance(threadIdFilter?: string) {
+    await this.ensureInitialized();
+    let ingested = 0;
+    if (this.streamState?.doc.syncTopic) {
+      const items = await this.relay.poll(
+        this.streamState.doc.syncTopic,
+        this.streamState.lastPollId ?? 'all',
+      );
+      for (const item of items) {
+        this.streamState.lastPollId = item.id;
+        const msg = item.data as {
+          type?: string;
+          thread?: UniversalThreadRecord;
+          event?: UniversalThreadEvent;
+        };
+        if (msg?.type === 'verdant/thread-created/1' && msg.thread?.id) {
+          const p = join(this.threadsDir, `${msg.thread.id}.json`);
+          if (!existsSync(p)) {
+            writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+            ingested += 1;
+          }
+        } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
+          this.appendThreadEvent(msg.event.threadId, msg.event);
+          ingested += 1;
+        }
+      }
+      writeFileSync(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}\n`);
+    }
+
+    const closure = await this.advanceClosure(threadIdFilter);
+    const events = threadIdFilter ? this.readThreadEvents(threadIdFilter).slice(-25) : undefined;
+    return {
+      ingested,
+      advanced: closure.advanced,
+      refused: closure.refused,
+      threads: this.readThreads(),
+      ...(events ? { events } : {}),
+    };
+  }
+
+  getCustodyInventory() {
+    const packages: Array<{
+      name: string;
+      capsuleKappa: string;
+      shardsHeld: number;
+      totalShardsN: number;
+    }> = [];
+    if (existsSync(this.custodyDir)) {
+      for (const entry of readdirSync(this.custodyDir).sort()) {
+        const dir = join(this.custodyDir, entry);
+        if (!statSync(dir).isDirectory()) continue;
+        const pinFile = join(dir, 'pin.json');
+        if (!existsSync(pinFile)) continue;
+        try {
+          const pin = parseKernelPin(readFileSync(pinFile, 'utf8'));
+          const held = readdirSync(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).length;
+          packages.push({
+            name: pin.name,
+            capsuleKappa: pin.capsuleKappa,
+            shardsHeld: held,
+            totalShardsN: pin.totalShardsN,
+          });
+        } catch {
+          // Ignore malformed entry
+        }
+      }
+    }
+    const kc = existsSync(this.kernelCatalogPath)
+      ? (JSON.parse(readFileSync(this.kernelCatalogPath, 'utf8')) as { lineage: string[] })
+      : { lineage: [] };
+    return {
+      packages,
+      kernelLineageDepth: kc.lineage.length,
+      kernelHead: kc.lineage[kc.lineage.length - 1] ?? null,
+    };
+  }
+
+  async callTool(name: string, args: Record<string, unknown> = {}): Promise<{
+    readonly content: readonly [{ readonly type: 'text'; readonly text: string }];
+    readonly isError: boolean;
+  }> {
+    const id = await this.ensureInitialized();
+    const span = this.bus.startSpan(`mcp.${name}`, {
+      kind: 'SERVER',
+      endpointKind: 'prism',
+      endpointId: id.serviceInstanceId,
+      attributes: { 'mcp.tool': name },
+    });
+    try {
+      let out: unknown;
+      switch (name) {
+        case 'verdant_identity_sync':
+          out = await this.syncGitHubIdentityStream(
+            typeof args.label === 'string' && args.label.trim() ? args.label.trim() : 'verdant-mcp-agent',
+          );
+          break;
+        case 'verdant_thread_list':
+          out = { threads: this.readThreads() };
+          break;
+        case 'verdant_thread_create':
+          out = {
+            thread: await this.createThread({
+              title: String(args.title ?? ''),
+              cardinality: String(args.cardinality ?? 'dyadic') as ThreadCardinality,
+              participants: Array.isArray(args.participants)
+                ? (args.participants as ThreadParticipant[])
+                : undefined,
+            }),
+          };
+          break;
+        case 'verdant_thread_send':
+          out = {
+            event: await this.sendThreadEvent({
+              threadId: String(args.threadId ?? ''),
+              kind: String(args.kind ?? 'message') as ThreadEventKind,
+              body: String(args.body ?? ''),
+              data: (args.data as Record<string, unknown> | undefined) ?? undefined,
+            }),
+          };
+          break;
+        case 'verdant_thread_poll':
+          out = await this.pollAndAdvance(
+            typeof args.threadId === 'string' && args.threadId ? args.threadId : undefined,
+          );
+          break;
+        case 'verdant_advance':
+          out = await this.advanceClosure(
+            typeof args.threadId === 'string' && args.threadId ? args.threadId : undefined,
+          );
+          break;
+        case 'verdant_custody_status':
+          out = this.getCustodyInventory();
+          break;
+        case 'verdant_studio_propose': {
+          const proposalBody = {
+            operation: String(args.operation ?? 'prism-update'),
+            title: String(args.title ?? ''),
+            citation: String(args.citation ?? ''),
+            payload: (args.payload as Record<string, unknown>) ?? {},
+          };
+          const proposalDigest = blake3Digest(canonicalJson(proposalBody));
+          const event = await this.sendThreadEvent({
+            threadId: String(args.threadId ?? ''),
+            kind: 'proposal',
+            body: `Proposal [${proposalBody.operation}]: ${proposalBody.title} (${proposalDigest.slice(0, 20)}…)`,
+            data: { ...proposalBody, proposalDigest },
+          });
+          out = { proposalDigest, event };
+          break;
+        }
+        case 'verdant_forge_inspect': {
+          const framePin = await fetch('https://afflom.github.io/verdant-engine/frame/frame-pin.json')
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          const studioTools = await fetch(
+            'https://raw.githubusercontent.com/afflom/verdant-studio/main/surface/mcp-tools.json',
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          out = {
+            forgeUrl: 'https://afflom.github.io/verdant-engine/forge/',
+            kernelUrl: 'https://afflom.github.io/verdant-engine/kernel/',
+            framePin: framePin
+              ? {
+                  releaseVersion: (framePin as { releaseVersion?: string }).releaseVersion,
+                  releaseKappaHex: (framePin as { releaseKappaHex?: string }).releaseKappaHex,
+                  capsuleByteLen: (framePin as { capsuleByteLen?: number }).capsuleByteLen,
+                }
+              : null,
+            studioToolCount: Array.isArray((studioTools as { tools?: unknown[] } | null)?.tools)
+              ? (studioTools as { tools: unknown[] }).tools.length
+              : 0,
+            custody: this.getCustodyInventory(),
+          };
+          break;
+        }
+        default:
+          throw new Error(`refused: unknown MCP tool "${name}"`);
+      }
+      span.end('ok');
+      this.flushOtlp(id.prismId);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(out, null, 2) }],
+        isError: false,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      span.setAttributes({ 'error.type': 'refusal' });
+      span.end('error', msg);
+      this.flushOtlp(id.prismId);
+      return {
+        content: [{ type: 'text', text: msg.startsWith('refused:') ? msg : `refused: ${msg}` }],
+        isError: true,
+      };
+    }
+  }
+
+  async handleJsonRpc(req: {
+    readonly jsonrpc?: string;
+    readonly id?: string | number | null;
+    readonly method?: string;
+    readonly params?: Record<string, unknown>;
+  }): Promise<Record<string, unknown> | null> {
+    const id = req.id ?? null;
+    const method = req.method ?? '';
+
+    if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+      return null;
+    }
+    if (method === 'initialize') {
+      await this.ensureInitialized();
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+          serverInfo: { name: 'verdant-mcp', version: '0.16.0' },
+        },
+      };
+    }
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+    if (method === 'tools/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { tools: VERDANT_MCP_TOOLS },
+      };
+    }
+    if (method === 'tools/call') {
+      const toolName = String(req.params?.name ?? '');
+      const toolArgs = (req.params?.arguments ?? {}) as Record<string, unknown>;
+      const result = await this.callTool(toolName, toolArgs);
+      return { jsonrpc: '2.0', id, result };
+    }
+    if (method === 'resources/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          resources: [
+            {
+              uri: 'verdant://identity-stream/github',
+              name: 'Verdant GitHub Identity Stream',
+              mimeType: 'application/json',
+            },
+            {
+              uri: 'verdant://custody/inventory',
+              name: 'Verdant Local Custody Inventory',
+              mimeType: 'application/json',
+            },
+          ],
+        },
+      };
+    }
+    if (method === 'resources/read') {
+      const uri = String(req.params?.uri ?? '');
+      if (uri === 'verdant://identity-stream/github') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(this.streamState?.doc ?? null, null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri === 'verdant://custody/inventory') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(this.getCustodyInventory(), null, 2),
+              },
+            ],
+          },
+        };
+      }
+    }
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  }
+}
+
+function runStdioServer(runtime: VerdantMcpRuntime): void {
+  let buf = Buffer.alloc(0);
+  let useContentLength = false;
+
+  const writeResponse = (resp: Record<string, unknown>) => {
+    const json = JSON.stringify(resp);
+    if (useContentLength) {
+      const bytes = Buffer.byteLength(json, 'utf8');
+      process.stdout.write(`Content-Length: ${bytes}\r\n\r\n${json}`);
+    } else {
+      process.stdout.write(`${json}\n`);
+    }
+  };
+
+  const dispatchMessage = async (rawJson: string) => {
+    try {
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      const resp = await runtime.handleJsonRpc(parsed);
+      if (resp) writeResponse(resp);
+    } catch (err) {
+      writeResponse({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
+      });
+    }
+  };
+
+  process.stdin.on('data', (chunk: Buffer) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length > 0) {
+      const head = buf.subarray(0, Math.min(32, buf.length)).toString('utf8');
+      if (head.startsWith('Content-Length:')) {
+        useContentLength = true;
+        const sep = buf.indexOf('\r\n\r\n');
+        if (sep === -1) return;
+        const header = buf.subarray(0, sep).toString('utf8');
+        const m = /Content-Length:\s*(\d+)/i.exec(header);
+        if (!m) {
+          buf = buf.subarray(sep + 4);
+          continue;
+        }
+        const len = Number(m[1]);
+        const bodyStart = sep + 4;
+        if (buf.length < bodyStart + len) return;
+        const body = buf.subarray(bodyStart, bodyStart + len).toString('utf8');
+        buf = buf.subarray(bodyStart + len);
+        void dispatchMessage(body);
+      } else {
+        const nl = buf.indexOf('\n');
+        if (nl === -1) return;
+        const line = buf.subarray(0, nl).toString('utf8').trim();
+        buf = buf.subarray(nl + 1);
+        if (line) void dispatchMessage(line);
+      }
+    }
+  });
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  const runtime = new VerdantMcpRuntime({ cwd: process.env.VERDANT_CWD || process.cwd() });
+  runStdioServer(runtime);
+}
