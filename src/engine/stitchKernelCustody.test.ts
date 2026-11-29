@@ -178,7 +178,7 @@ describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
     assert.ok(left.maxMessage <= KERNEL_CHUNK_BYTES, `exceeded 16 KiB chunk ceiling: ${left.maxMessage}`);
 
     const heldData = new Map<number, Uint8Array>();
-    for (let i = 0; i < 4; i++) heldData.set(i, peer.shardBytes(kappa, i)!);
+    for (let i = 0; i < 4; i++) heldData.set(i, (await peer.readShardBytes(kappa, i))!);
     const checked = await verifyCapsuleFromDataShards(pin, heldData);
     assert.equal(checked.checked, true);
     assert.equal(checked.capsuleKappa, kappa);

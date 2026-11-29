@@ -77,6 +77,11 @@ export async function sha256Bytes(bytes: Uint8Array): Promise<Uint8Array> {
   if (!subtle) {
     throw new Error('refused: WebCrypto SubtleCrypto unavailable for STCH2 verification');
   }
+  // Zero-copy view when backed by a standard ArrayBuffer (avoids 45+ MiB copies per shard);
+  // only copy when backed by a SharedArrayBuffer which SubtleCrypto rejects.
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return new Uint8Array(await subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
+  }
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return new Uint8Array(await subtle.digest('SHA-256', copy));
@@ -828,9 +833,13 @@ export function createOpfsKernelStore(storage = globalThis.navigator?.storage): 
       const dir = await dirFor(kappa, true);
       const fh = await dir.getFileHandle(name, { create: true });
       const w = await fh.createWritable();
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      await w.write(copy);
+      if (bytes.buffer instanceof ArrayBuffer) {
+        await w.write(bytes as Uint8Array<ArrayBuffer>);
+      } else {
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        await w.write(copy);
+      }
       await w.close();
     },
     async read(kappa, name) {
@@ -885,7 +894,7 @@ export interface KernelCustody {
   restore(): Promise<readonly KernelInventoryEntry[]>;
   pinOf(capsuleKappa: string): VerdantHistoryPinV2 | null;
   pinText(capsuleKappa: string): string | null;
-  shardBytes(capsuleKappa: string, index: number): Uint8Array | null;
+  readShardBytes(capsuleKappa: string, index: number): Promise<Uint8Array | null>;
   inventory(): readonly KernelInventoryEntry[];
   subscribe(catalogPinInput: string | CatalogPin): CatalogPin;
   subscribeCapsule(capsuleKappa: string): void;
@@ -904,7 +913,9 @@ export function createKernelCustody(options?: {
   const store = options?.store ?? createOpfsKernelStore();
   const budget = createResourceAdmissionLedger(options?.budgetOverrides);
   const pins = new Map<string, VerdantHistoryPinV2>();
-  const shards = new Map<string, Map<number, Uint8Array>>();
+  // Track held shard indices only; full shard bytes live strictly in OPFS/store
+  // and are loaded lazily on demand so multi-hundred-MB capsules never OOM the browser tab.
+  const heldIndices = new Map<string, Set<number>>();
   const catalogs = new Map<string, CatalogPin>();
   const explicitSubscribed = new Set<string>();
   const subscribed = new Set<string>();
@@ -931,7 +942,7 @@ export function createKernelCustody(options?: {
   async function addPin(pinInput: string | VerdantHistoryPinV2): Promise<VerdantHistoryPinV2> {
     const pin = parseKernelPin(pinInput as string | Record<string, unknown>);
     pins.set(pin.capsuleKappa, pin);
-    if (!shards.has(pin.capsuleKappa)) shards.set(pin.capsuleKappa, new Map());
+    if (!heldIndices.has(pin.capsuleKappa)) heldIndices.set(pin.capsuleKappa, new Set());
     const serialized = te.encode(`${JSON.stringify(pin, null, 2)}\n`);
     await store.write(pin.capsuleKappa, 'pin.json', serialized);
     emit('pin-added', { name: pin.name, capsuleKappa: pin.capsuleKappa });
@@ -948,11 +959,11 @@ export function createKernelCustody(options?: {
       throw new Error(`refused: no pin held for capsule ${kappa}`);
     }
     const verified = await verifyKernelShard(pin, rawBytes);
-    const heldMap = shards.get(kappa)!;
-    if (!heldMap.has(verified.index)) {
+    const heldSet = heldIndices.get(kappa)!;
+    if (!heldSet.has(verified.index)) {
       budget.reserve({ storageBytes: verified.rawBytes.byteLength, computeSteps: 1 });
-      heldMap.set(verified.index, new Uint8Array(verified.rawBytes));
       await store.write(kappa, `shard-${verified.index}.stch`, verified.rawBytes);
+      heldSet.add(verified.index);
       emit('shard-stored', { capsuleKappa: kappa, index: verified.index, bytes: verified.rawBytes.byteLength });
     }
     return verified;
@@ -960,7 +971,7 @@ export function createKernelCustody(options?: {
 
   function inventory(): readonly KernelInventoryEntry[] {
     return Array.from(pins.values()).map((pin) => {
-      const held = Array.from(shards.get(pin.capsuleKappa)?.keys() ?? []).sort((a, b) => a - b);
+      const held = Array.from(heldIndices.get(pin.capsuleKappa) ?? []).sort((a, b) => a - b);
       return {
         name: pin.name,
         capsuleKappa: pin.capsuleKappa,
@@ -996,7 +1007,7 @@ export function createKernelCustody(options?: {
         refusedFiles.push(f.name);
       }
     }
-    const held = Array.from(shards.get(pin.capsuleKappa)?.keys() ?? []).sort((a, b) => a - b);
+    const held = Array.from(heldIndices.get(pin.capsuleKappa) ?? []).sort((a, b) => a - b);
     return { pin, held, refusedFiles };
   }
 
@@ -1013,8 +1024,8 @@ export function createKernelCustody(options?: {
         continue;
       }
       pins.set(pin.capsuleKappa, pin);
-      const heldMap = new Map<number, Uint8Array>();
-      shards.set(pin.capsuleKappa, heldMap);
+      const heldSet = new Set<number>();
+      heldIndices.set(pin.capsuleKappa, heldSet);
       for (const name of names) {
         if (!SHARD_FILE_RE.test(name)) continue;
         const raw = await store.read(kappa, name);
@@ -1022,7 +1033,7 @@ export function createKernelCustody(options?: {
         try {
           const verified = await verifyKernelShard(pin, raw);
           budget.reserve({ storageBytes: verified.rawBytes.byteLength, computeSteps: 1 });
-          heldMap.set(verified.index, verified.rawBytes);
+          heldSet.add(verified.index);
         } catch {
           emit('shard-corrupt-dropped', { capsuleKappa: pin.capsuleKappa, name });
         }
@@ -1031,15 +1042,28 @@ export function createKernelCustody(options?: {
     return inventory();
   }
 
+  async function readShardBytes(capsuleKappa: string, index: number): Promise<Uint8Array | null> {
+    const kappa = capsuleKappa.toLowerCase();
+    if (!heldIndices.get(kappa)?.has(index)) return null;
+    return store.read(kappa, `shard-${index}.stch`);
+  }
+
   async function rebuildCapsule(capsuleKappa: string): Promise<Uint8Array> {
     const kappa = capsuleKappa.toLowerCase();
     const pin = pins.get(kappa);
     if (!pin) throw new Error(`refused: no pin held for capsule ${kappa}`);
-    const heldMap = shards.get(kappa);
-    if (!heldMap || heldMap.size < pin.dataShardsK) {
-      throw new Error(`refused: insufficient shards (${heldMap?.size ?? 0}/${pin.dataShardsK})`);
+    const heldSet = heldIndices.get(kappa);
+    if (!heldSet || heldSet.size < pin.dataShardsK) {
+      throw new Error(`refused: insufficient shards (${heldSet?.size ?? 0}/${pin.dataShardsK})`);
     }
-    const recovered = await recoverStch2KofN(Array.from(heldMap.values()));
+    const sortedIndices = Array.from(heldSet).sort((a, b) => a - b).slice(0, pin.dataShardsK);
+    const loaded: Uint8Array[] = [];
+    for (const idx of sortedIndices) {
+      const bytes = await store.read(kappa, `shard-${idx}.stch`);
+      if (!bytes) throw new Error(`refused: missing stored shard ${idx} for capsule ${kappa}`);
+      loaded.push(bytes);
+    }
+    const recovered = await recoverStch2KofN(loaded);
     if (recovered.manifestRootHex !== pin.capsuleKappa) {
       throw new Error('refused: rebuilt capsule kappa mismatch');
     }
@@ -1093,7 +1117,7 @@ export function createKernelCustody(options?: {
       const p = pins.get(kappa.toLowerCase());
       return p ? JSON.stringify(p) : null;
     },
-    shardBytes: (kappa, index) => shards.get(kappa.toLowerCase())?.get(index) ?? null,
+    readShardBytes,
     inventory,
     subscribe,
     subscribeCapsule,
@@ -1196,7 +1220,7 @@ export function attachKernelChannel(
 
   async function serve(kappa: string, index: number): Promise<void> {
     try {
-      const raw = custody.shardBytes(kappa, index);
+      const raw = await custody.readShardBytes(kappa, index);
       if (!raw) throw new Error('not held');
       custody.budget.reserve({ requests: 1, transferBytes: raw.byteLength, computeSteps: 1 });
       sendJson({ t: 'shard', capsuleKappa: kappa, index, bytes: raw.byteLength });

@@ -184,17 +184,42 @@ export const DeviceSyncSection: React.FC = () => {
     const fileList = e.target.files;
     e.target.value = '';
     if (!fileList || fileList.length === 0 || !custodyRef.current) return;
+    const custody = custodyRef.current;
+    const picked = Array.from(fileList);
+    const pinFile = picked.find((f) => f.name.endsWith('.json'));
+    if (!pinFile) {
+      setStatusMessage('Select a valid package manifest and its verified piece files together.');
+      return;
+    }
+    setHostingBusy(true);
     try {
-      const files: Array<{ name: string; bytes: Uint8Array }> = [];
-      for (const file of Array.from(fileList)) {
-        files.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+      const pin = await custody.addPin(await pinFile.text());
+      const pieceFiles = picked.filter((f) => f !== pinFile);
+      let skipped = 0;
+      let done = 0;
+      for (const file of pieceFiles) {
+        done++;
+        if (!file.name.endsWith('.stch')) {
+          skipped++;
+          continue;
+        }
+        setStatusMessage(`Verifying and saving piece ${done} of ${pieceFiles.length}…`);
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          await custody.addShard(bytes);
+        } catch {
+          skipped++;
+        }
       }
-      const res = await custodyRef.current.importFiles(files);
-      setInventory(custodyRef.current.inventory());
-      const refusedNote = res.refusedFiles.length > 0 ? ` (${res.refusedFiles.length} skipped)` : '';
-      setStatusMessage(`Saved ${res.held.length} verified piece(s) locally${refusedNote}.`);
+      const nextInventory = custody.inventory();
+      setInventory(nextInventory);
+      const heldCount = nextInventory.find((i) => i.capsuleKappa === pin.capsuleKappa)?.held.length ?? 0;
+      const refusedNote = skipped > 0 ? ` (${skipped} skipped)` : '';
+      setStatusMessage(`Saved ${heldCount} verified piece(s) locally${refusedNote}.`);
     } catch {
       setStatusMessage('Select a valid package manifest and its verified piece files together.');
+    } finally {
+      setHostingBusy(false);
     }
   };
 
