@@ -38,6 +38,28 @@ describe('verdantSurfaceCompose — Browser <-> MCP review parity & profile revi
     assert.throws(() => draft(browser, []), /Select/);
   });
 
+  it('passes all 10 Codex evt-399ca953ddea regression assertions across both host input forms (rejecting null/empty/whitespace/sparse candidate entries)', () => {
+    const profile: ReviewProfileRevision = { revision: 'p1', presentation: 'brief' };
+    const ctx = { base: 'B', reviewer: 'R', destination: 'Studio' };
+    const inputs: readonly HostReviewComposeInput[] = [
+      { host: 'browser', command: 'ask_for_review' },
+      { host: 'mcp', act: 'request_review' },
+    ];
+    for (const input of inputs) {
+      const draft = (candidates: unknown) =>
+        composeReviewFromHostInput(
+          profile,
+          { ...ctx, candidates: candidates as readonly string[] },
+          input,
+        );
+      assert.equal(draft(['C', 'C']).candidate, 'C');
+      assert.throws(() => draft(['C', 'D']), /Select/);
+      for (const bad of [['C', ''], ['C', null], ['   ']]) {
+        assert.throws(() => draft(bad), /Select/);
+      }
+    }
+  });
+
   it('reproduces pinned historical profile revisions and fails explicitly when profile is missing (Codex evt-984e91bf6f88)', () => {
     const intent: ReviewIntent = {
       act: 'request_review',
