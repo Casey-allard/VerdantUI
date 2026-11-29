@@ -3,8 +3,8 @@
   "requirement": "REQ-STUDIO-TRACKING",
   "repository": "afflom/verdant-studio",
   "branch": "main",
-  "commit": "77a336569643eb51316d31cdfa6d34bc176b53bd",
-  "pinnedAt": "2026-11-28T19:43:03.746Z",
+  "commit": "99ad9765e2a0bcc8ebf271a4fcf708e20d8b1620",
+  "pinnedAt": "2026-11-29T06:27:10.573Z",
   "registers": [
     {
       "idPrefix": "VERDANT-STUDIO-AUTHORITIES-",
@@ -16,7 +16,7 @@
       "idPrefix": "VERDANT-STUDIO-IDS-",
       "path": "model/ids.toml",
       "mediaType": "application/toml",
-      "sha256": "2ee75638328699570bcdbcb3fc52670f471419072c05032f4266293332927d19"
+      "sha256": "40177dc360a4b94014692f0625dc0d9d1f95188eb66064fd34036936f6ad6304"
     },
     {
       "idPrefix": "VERDANT-STUDIO-ADMISSIONS-",
