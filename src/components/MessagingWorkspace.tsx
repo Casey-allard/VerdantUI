@@ -1062,13 +1062,18 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               const isYou =
                 ev.senderPrismId === snap.localUser.prismId || ev.senderName === 'You';
               const propDigest =
-                typeof ev.data?.proposalDigest === 'string' ? ev.data.proposalDigest : null;
+                typeof ev.data?.proposalDigest === 'string' && ev.data.proposalDigest.trim()
+                  ? ev.data.proposalDigest
+                  : ev.kind === 'proposal'
+                    ? ev.id
+                    : null;
               const decidedEvent =
                 propDigest !== null
                   ? activeEvents.find(
                       (other) =>
                         (other.kind === 'approval' || other.kind === 'frame-update') &&
-                        other.data?.proposalDigest === propDigest,
+                        (other.data?.proposalDigest === propDigest ||
+                          other.data?.proposalEventId === ev.id),
                     )
                   : undefined;
               const replyTo = ev.data?.replyTo as MessagingReplyReference | undefined;
