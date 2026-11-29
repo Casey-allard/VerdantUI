@@ -3,12 +3,16 @@ import { describe, it } from 'node:test';
 import {
   PeerLinkStateMachine,
   computeCidV1Raw,
+  createEd25519IpnsKeypair,
+  createSignedIpnsV2Record,
   discoverDnsLinks,
+  encodeIdentityCidV1,
   fetchVerifiedCarFromGateway,
   fetchVerifiedCidBlock,
   packCarV1,
   publishIpnsRecordDelegated,
   unpackAndVerifyCarV1,
+  verifyAndDecodeIpnsV2Record,
   verifyCidV1RawBytes,
 } from './verdantOpenTransport';
 
@@ -110,5 +114,29 @@ describe('Verdant Open-Internet Transport — CIDv1, CARv1, Trustless Gateway, D
     // Lost direct path returns cleanly to mailbox fallback
     assert.equal(link.transition('direct-lost'), 'mailbox');
     assert.equal(link.transition('disconnect'), 'none');
+  });
+
+  it('signs and verifies Ed25519 IPNS V2 records with embedded identity-CIDv1 payloads and refuses tampering', async () => {
+    const kp = await createEd25519IpnsKeypair();
+    assert.ok(kp.ipnsName.startsWith('k51'));
+    const payload = new TextEncoder().encode(JSON.stringify({ schema: 'verdant/envelope/2', body: 'hello-ipns' }));
+    const idCid = encodeIdentityCidV1(payload);
+    assert.ok(idCid.startsWith('bafkq'));
+
+    const record = await createSignedIpnsV2Record({
+      privateKeyJwk: kp.privateKeyJwk,
+      value: `/ipfs/${idCid}`,
+      sequence: 7,
+    });
+    const decoded = await verifyAndDecodeIpnsV2Record(kp.ipnsName, record);
+    assert.equal(decoded.ok, true);
+    assert.equal(decoded.sequence, 7);
+    assert.deepEqual(decoded.embeddedBytes, payload);
+
+    // Tampering any byte in the signed record MUST be refused
+    const tampered = record.slice();
+    tampered[tampered.length - 3] ^= 0xff;
+    const bad = await verifyAndDecodeIpnsV2Record(kp.ipnsName, tampered);
+    assert.equal(bad.ok, false);
   });
 });
