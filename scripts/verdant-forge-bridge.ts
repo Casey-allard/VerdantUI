@@ -217,6 +217,104 @@ export function applyByteSplices(
   return out;
 }
 
+export interface ForgeContextualEdit {
+  readonly anchor: string;
+  readonly replacement: string;
+}
+
+export interface ForgePreviewEditResult {
+  readonly baseSha256: string;
+  readonly baseByteLength: number;
+  readonly resultSha256: string;
+  readonly resultByteLength: number;
+  readonly splices: readonly ForgeByteSplice[];
+  readonly previews: ReadonlyArray<{
+    readonly offset: number;
+    readonly line: number;
+    readonly deleteLength: number;
+    readonly insertLength: number;
+    readonly beforeExcerpt: string;
+    readonly afterExcerpt: string;
+  }>;
+}
+
+export function computeContextualSplices(
+  baseBytes: Uint8Array,
+  edits: readonly ForgeContextualEdit[],
+): ForgePreviewEditResult {
+  if (!Array.isArray(edits) || edits.length === 0) {
+    throw new Error('refused: preview-edit requires at least one { anchor, replacement } edit');
+  }
+  const baseBuf = Buffer.from(baseBytes.buffer, baseBytes.byteOffset, baseBytes.byteLength);
+  const splices: ForgeByteSplice[] = [];
+  const previews: Array<{
+    readonly offset: number;
+    readonly line: number;
+    readonly deleteLength: number;
+    readonly insertLength: number;
+    readonly beforeExcerpt: string;
+    readonly afterExcerpt: string;
+  }> = [];
+
+  for (let i = 0; i < edits.length; i++) {
+    const edit = edits[i];
+    if (typeof edit?.anchor !== 'string' || edit.anchor.length === 0) {
+      throw new Error(`refused: edit[${i}] anchor must be a non-empty string`);
+    }
+    if (typeof edit?.replacement !== 'string') {
+      throw new Error(`refused: edit[${i}] replacement must be a string`);
+    }
+    const anchorBuf = Buffer.from(edit.anchor, 'utf8');
+    const repBuf = Buffer.from(edit.replacement, 'utf8');
+    const first = baseBuf.indexOf(anchorBuf);
+    if (first === -1) {
+      throw new Error(`refused: edit[${i}] anchor not found in base blob`);
+    }
+    const second = baseBuf.indexOf(anchorBuf, first + 1);
+    if (second !== -1) {
+      throw new Error(
+        `refused: edit[${i}] anchor is not unique (matches at byte offsets ${first} and ${second}); include more surrounding context`,
+      );
+    }
+    let line = 1;
+    for (let p = 0; p < first; p++) {
+      if (baseBuf[p] === 0x0a) line += 1;
+    }
+    const ctxStart = Math.max(0, first - 40);
+    const ctxEnd = Math.min(baseBuf.byteLength, first + anchorBuf.byteLength + 40);
+    const beforeSlice = baseBuf.subarray(ctxStart, ctxEnd).toString('utf8');
+    const afterSlice =
+      baseBuf.subarray(ctxStart, first).toString('utf8') +
+      edit.replacement +
+      baseBuf.subarray(first + anchorBuf.byteLength, ctxEnd).toString('utf8');
+    splices.push({
+      offset: first,
+      deleteLength: anchorBuf.byteLength,
+      insertBase64: repBuf.toString('base64'),
+    });
+    previews.push({
+      offset: first,
+      line,
+      deleteLength: anchorBuf.byteLength,
+      insertLength: repBuf.byteLength,
+      beforeExcerpt: beforeSlice.slice(0, 240),
+      afterExcerpt: afterSlice.slice(0, 240),
+    });
+  }
+
+  splices.sort((a, b) => a.offset - b.offset);
+  previews.sort((a, b) => a.offset - b.offset);
+  const resultBytes = applyByteSplices(baseBytes, splices);
+  return {
+    baseSha256: sha256Hex(baseBytes),
+    baseByteLength: baseBytes.byteLength,
+    resultSha256: sha256Hex(resultBytes),
+    resultByteLength: resultBytes.byteLength,
+    splices,
+    previews,
+  };
+}
+
 export class VerdantDiskForge {
   readonly custodyDir: string;
   readonly wasmPath: string;
@@ -535,6 +633,35 @@ export class VerdantDiskForge {
     } catch {
       return null;
     }
+  }
+
+  async previewEdit(
+    capsuleKappa: string,
+    branch: string,
+    path: string,
+    edits: readonly ForgeContextualEdit[],
+  ): Promise<
+    ForgePreviewEditResult & {
+      readonly capsuleKappa: string;
+      readonly name: string;
+      readonly branch: string;
+      readonly commit: string;
+      readonly path: string;
+    }
+  > {
+    const found = await this.read(capsuleKappa, branch, path);
+    if (!found) {
+      throw new Error(`refused: path "${path}" not found in ${capsuleKappa} @ ${branch}`);
+    }
+    const preview = computeContextualSplices(found.bytes, edits);
+    return {
+      capsuleKappa: found.capsuleKappa,
+      name: found.name,
+      branch: found.branch,
+      commit: found.commit,
+      path: found.path,
+      ...preview,
+    };
   }
 
   async resolvePutBytes(put: ForgePutSpec): Promise<{ readonly path: string; readonly bytes: Uint8Array }> {

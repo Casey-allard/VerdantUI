@@ -1286,7 +1286,48 @@ export class VerdantMcpRuntime {
         return;
       }
 
-      throw new Error(`refused: unsupported forgeQuery op "${op}" (expected "tree" or "read")`);
+      if (op === 'preview-edit') {
+        const filePath = String(q.path ?? '').trim();
+        if (!filePath) throw new Error('refused: forgeQuery preview-edit requires path');
+        const rawEdits = Array.isArray(q.edits)
+          ? q.edits
+          : typeof q.anchor === 'string' && typeof q.replacement === 'string'
+            ? [{ anchor: q.anchor, replacement: q.replacement }]
+            : [];
+        const edits = rawEdits.map((e: unknown) => {
+          const obj = (e && typeof e === 'object' ? e : {}) as Record<string, unknown>;
+          return {
+            anchor: String(obj.anchor ?? ''),
+            replacement: String(obj.replacement ?? ''),
+          };
+        });
+        const res = await this.getDiskForge().previewEdit(capsuleKappa, branch, filePath, edits);
+        const reply = {
+          op: 'preview-edit',
+          requestId: reqId,
+          capsuleKappa: res.capsuleKappa,
+          branch: res.branch,
+          commit: res.commit,
+          path: res.path,
+          baseSha256: res.baseSha256,
+          baseByteLength: res.baseByteLength,
+          resultSha256: res.resultSha256,
+          resultByteLength: res.resultByteLength,
+          splices: res.splices,
+          previews: res.previews,
+        };
+        await this.sendThreadEvent({
+          threadId: ev.threadId,
+          kind: 'message',
+          body: `Forge preview-edit (${reqId}): ${res.path} (${res.splices.length} splice${res.splices.length === 1 ? '' : 's'}, result sha256=${res.resultSha256.slice(0, 12)}…, no write).`,
+          data: { forgeReply: reply },
+        });
+        return;
+      }
+
+      throw new Error(
+        `refused: unsupported forgeQuery op "${op}" (expected "tree", "read", or "preview-edit")`,
+      );
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       await this.sendThreadEvent({

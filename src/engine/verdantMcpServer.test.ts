@@ -8,6 +8,7 @@ import {
   ForgeProposalAssembler,
   VerdantDiskForge,
   applyByteSplices,
+  computeContextualSplices,
   validateNonMainBranch,
 } from '../../scripts/verdant-forge-bridge';
 import {
@@ -327,6 +328,29 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       /overlapping/,
     );
     assert.throws(() => applyByteSplices(baseBytes, [{ offset: 20, deleteLength: 5 }]), /exceeds base length/);
+
+    // 1b. Read-only contextual edit preview (unique anchor -> exact offset + resultSha256, refuses ambiguous/missing)
+    const opsSample = new TextEncoder().encode('line1\nroute "old-op" => handleOld\nline3\nroute "dup"\nroute "dup"\n');
+    const preview = computeContextualSplices(opsSample, [
+      { anchor: 'route "old-op" => handleOld', replacement: 'route "new-op" => handleNew' },
+    ]);
+    assert.equal(preview.splices.length, 1);
+    assert.equal(preview.splices[0].offset, 6);
+    assert.equal(preview.previews[0].line, 2);
+    const reapplied = applyByteSplices(opsSample, preview.splices);
+    assert.equal(sha256(reapplied), preview.resultSha256);
+    assert.equal(
+      new TextDecoder().decode(reapplied),
+      'line1\nroute "new-op" => handleNew\nline3\nroute "dup"\nroute "dup"\n',
+    );
+    assert.throws(
+      () => computeContextualSplices(opsSample, [{ anchor: 'route "dup"', replacement: 'x' }]),
+      /not unique/,
+    );
+    assert.throws(
+      () => computeContextualSplices(opsSample, [{ anchor: 'missing-anchor', replacement: 'x' }]),
+      /not found/,
+    );
 
     // 2. Content-addressed HTTPS url put: passes on exact sha256, refuses on mismatch or http://
     const rfcText = 'RFC 9420 Messaging Layer Security (MLS) Protocol\n';
