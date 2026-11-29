@@ -28,7 +28,7 @@ The three honesty levels (R2):
 | `VUI-MOE-01` | `open` | Single-barrier Expert-Parallel Sparse MoE (OP_MOE_EXPERTS & hybrid OP_MOE_EXPERTS_BATCH4) with Theorem T3-MoE wave sizing |  |
 | `VUI-SIMD-01` | `open` | Zero-spill XMM-domain scale shuffle and narrow-lane integer contractions across Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, and Q4_0 |  |
 | `VUI-PREFETCH-01` | `open` | Double-buffered async OPFS layer and LM-head stripe prefetch pipelining with in-flight slab deduplication |  |
-| `VUI-PAGES-01` | `open` | Subpath-safe GitHub Pages static bundle with commit-pinned fast CD workflow and enforced performance budgets |  |
+| `VUI-PAGES-01` | `open` | Subpath-safe GitHub Pages static bundle deployed directly from main /docs by Verdant release deployer (zero GitHub Actions workflows) with enforced performance budgets |  |
 | `VUI-DEDUP-01` | `open` | OPFS-to-runtime deduplication: cross-ID/ETag model reuse, .part slab salvage, content-fingerprinted KV/embedding/header/RoPE boot caches, and conflict-free MoE waves |  |
 | `VUI-OBSERVER-01` | `open` | Unified VerdantUI Cognitive Observer: 8D Q10 harmonic belief state, Predictive Coding surprise, Active Inference Expected Free Energy + Prism CostSurface routing, FK-07 capability lattice, and lossless episodic continuity |  |
 | `VUI-STUDIO-01` | `open` | Verdant Studio & Prism (.holo) Runtime: canonical SHA-256 packaging, JSON Schema 2020-12 Prism tool contracts, IndexedDB store, and FK-07 sandboxed Prism app execution |  |
