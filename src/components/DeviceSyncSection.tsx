@@ -9,7 +9,20 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, Link2, ShieldCheck, Upload, WifiOff } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Globe,
+  Link2,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  WifiOff,
+} from 'lucide-react';
 import {
   createPrismIdentity,
   signJournalBatch,
@@ -19,6 +32,17 @@ import {
   type PrismInstanceIdentity,
   type SignedJournalBatch,
 } from '../engine/stitchKernelCustody';
+import {
+  loadActiveGatewayUrl,
+  loadGatewayEntries,
+  normalizeGatewayUrl,
+  probeGatewayHealth,
+  saveActiveGatewayUrl,
+  saveCustomGatewayEntries,
+  type GatewayKind,
+  type GatewayProbeResult,
+  type VerdantGatewayEntry,
+} from '../engine/verdantGatewayRegistry';
 import { getVerdantHostingPeer } from '../engine/verdantHostingPeer';
 import { getVerdantMessagingStore } from '../engine/verdantMessagingStore';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
@@ -82,6 +106,12 @@ export const DeviceSyncSection: React.FC = () => {
   const [incomingLinkReply, setIncomingLinkReply] = useState('');
   const [localInvite, setLocalInvite] = useState('');
   const [remoteInvite, setRemoteInvite] = useState('');
+  const [gateways, setGateways] = useState<readonly VerdantGatewayEntry[]>(() => loadGatewayEntries());
+  const [activeGatewayUrl, setActiveGatewayUrl] = useState<string>(() => loadActiveGatewayUrl());
+  const [gatewayProbes, setGatewayProbes] = useState<Record<string, GatewayProbeResult>>({});
+  const [probingGateways, setProbingGateways] = useState(false);
+  const [customGatewayUrl, setCustomGatewayUrl] = useState('');
+  const [customGatewayKind, setCustomGatewayKind] = useState<GatewayKind>('trustless-gateway');
   const custodyRef = useRef<KernelCustody | null>(null);
   const shardInputRef = useRef<HTMLInputElement | null>(null);
   const syncInputRef = useRef<HTMLInputElement | null>(null);
@@ -252,6 +282,71 @@ export const DeviceSyncSection: React.FC = () => {
     } catch {
       setStatusMessage('Could not complete linking — check the approval reply.');
     }
+  };
+
+  const handleCheckAllGateways = async (list: readonly VerdantGatewayEntry[] = gateways) => {
+    if (probingGateways) return;
+    setProbingGateways(true);
+    try {
+      const results = await Promise.all(list.map((gw) => probeGatewayHealth(gw)));
+      const next: Record<string, GatewayProbeResult> = {};
+      for (const r of results) {
+        next[r.gatewayId] = r;
+      }
+      setGatewayProbes(next);
+      const reachable = results.filter((r) => r.ok).length;
+      setStatusMessage(`Checked ${results.length} gateways concurrently (${reachable} reachable).`);
+      getVerdantStitchSyncClient().refreshGatewayDiscovery();
+    } finally {
+      setProbingGateways(false);
+    }
+  };
+
+  const handleSelectGateway = (entry: VerdantGatewayEntry) => {
+    setActiveGatewayUrl(entry.url);
+    saveActiveGatewayUrl(entry.url);
+    getVerdantStitchSyncClient().refreshGatewayDiscovery();
+    setStatusMessage(`Active gateway set to ${entry.label}. Updates are checked concurrently across all listed gateways.`);
+  };
+
+  const handleAddCustomGateway = () => {
+    try {
+      const normalized = normalizeGatewayUrl(customGatewayUrl);
+      if (gateways.some((g) => g.url.replace(/\/+$/, '') === normalized.replace(/\/+$/, ''))) {
+        setStatusMessage('That gateway is already in your list.');
+        return;
+      }
+      const host = new URL(normalized).host;
+      const added: VerdantGatewayEntry = {
+        id: `custom-${Date.now()}`,
+        label: `Custom (${host})`,
+        url: normalized,
+        kind: customGatewayKind,
+        builtIn: false,
+      };
+      const updated = [...gateways, added];
+      setGateways(updated);
+      saveCustomGatewayEntries(updated);
+      setCustomGatewayUrl('');
+      getVerdantStitchSyncClient().refreshGatewayDiscovery();
+      setStatusMessage(`Added ${host} to available gateways.`);
+      void handleCheckAllGateways(updated);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Enter a valid https:// gateway address.');
+    }
+  };
+
+  const handleRemoveGateway = (entry: VerdantGatewayEntry) => {
+    if (entry.builtIn) return;
+    const updated = gateways.filter((g) => g.id !== entry.id);
+    setGateways(updated);
+    saveCustomGatewayEntries(updated);
+    if (activeGatewayUrl.replace(/\/+$/, '') === entry.url.replace(/\/+$/, '') && updated[0]) {
+      setActiveGatewayUrl(updated[0].url);
+      saveActiveGatewayUrl(updated[0].url);
+    }
+    getVerdantStitchSyncClient().refreshGatewayDiscovery();
+    setStatusMessage(`Removed ${entry.label}.`);
   };
 
   const handleCopyMailboxAddress = async () => {
@@ -493,6 +588,144 @@ export const DeviceSyncSection: React.FC = () => {
             {mailboxCopied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
             <span>{mailboxCopied ? 'Copied' : 'Copy'}</span>
           </button>
+        </div>
+
+        <div className="space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800/80">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+              <Globe className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Available Gateways</span>
+            </div>
+            <button
+              type="button"
+              disabled={probingGateways}
+              onClick={() => void handleCheckAllGateways()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3 w-3 ${probingGateways ? 'animate-spin' : ''}`} />
+              <span>{probingGateways ? 'Checking…' : 'Check all'}</span>
+            </button>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            Select your active gateway below. Verdant polls all listed gateways concurrently and verifies every signed update locally.
+          </p>
+          <ul className="space-y-1.5">
+            {gateways.map((gw) => {
+              const isSelected =
+                activeGatewayUrl.replace(/\/+$/, '') === gw.url.replace(/\/+$/, '');
+              const probe = gatewayProbes[gw.id];
+              const isCurrentOrigin =
+                typeof window !== 'undefined' &&
+                window.location?.href?.startsWith('http') &&
+                new URL('./', window.location.href).href.replace(/\/+$/, '') ===
+                  gw.url.replace(/\/+$/, '');
+              return (
+                <li
+                  key={gw.id}
+                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                    isSelected
+                      ? 'border-emerald-300 bg-emerald-50/50 dark:border-emerald-800/80 dark:bg-emerald-950/25'
+                      : 'border-slate-200/80 bg-slate-50/60 dark:border-slate-800 dark:bg-[#141B26]/70'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                          probe
+                            ? probe.ok
+                              ? 'bg-emerald-500'
+                              : 'bg-rose-400'
+                            : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                      />
+                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                        {gw.label}
+                      </span>
+                      {isSelected && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                          Active
+                        </span>
+                      )}
+                      {probe?.ok && (
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {probe.latencyMs} ms{probe.version ? ` · v${probe.version}` : ''}
+                        </span>
+                      )}
+                      {probe && !probe.ok && (
+                        <span className="text-[10px] text-rose-600 dark:text-rose-400">
+                          {probe.error ?? 'Unavailable'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                      {gw.url}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!isSelected && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectGateway(gw)}
+                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        Select
+                      </button>
+                    )}
+                    {gw.kind === 'app-site' && !isCurrentOrigin && (
+                      <a
+                        href={gw.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <span>Open</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                    {!gw.builtIn && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${gw.label}`}
+                        onClick={() => handleRemoveGateway(gw)}
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-rose-600 dark:hover:bg-slate-800 dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <input
+              type="url"
+              value={customGatewayUrl}
+              onChange={(e) => setCustomGatewayUrl(e.target.value)}
+              placeholder="Add gateway URL (https://…)"
+              aria-label="Custom gateway URL"
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+            />
+            <select
+              value={customGatewayKind}
+              onChange={(e) => setCustomGatewayKind(e.target.value as GatewayKind)}
+              aria-label="Gateway type"
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+            >
+              <option value="trustless-gateway">Public gateway</option>
+              <option value="app-site">App site</option>
+              <option value="delegated-routing">Public directory</option>
+            </select>
+            <button
+              type="button"
+              onClick={handleAddCustomGateway}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-emerald-600"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Add</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-xs dark:border-slate-800/80">

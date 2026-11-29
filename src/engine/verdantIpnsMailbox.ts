@@ -30,7 +30,9 @@ import {
   publishIpnsRecordDelegated,
   verifyAndDecodeIpnsV2Record,
   type Ed25519IpnsKeypair,
+  type VerifiedIpnsV2Record,
 } from './verdantOpenTransport';
+import { raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
 
 export const DEFAULT_IPNS_ROUTING_URL = 'https://delegated-ipfs.dev';
 
@@ -171,23 +173,38 @@ async function fetchAndVerifyParts(
   return total;
 }
 
+export interface IpnsReadGateway {
+  readonly url: string;
+  readonly kind?: 'delegated-routing' | 'trustless-gateway';
+}
+
 export class VerdantIpnsMailboxClient {
   readonly routingUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readGateways: readonly IpnsReadGateway[] | null = null;
   private state: PersistedIpnsMailboxState | null = null;
   private readonly seenDigestsByPeer = new Map<string, Set<string>>();
   private readonly lastSeqByPeer = new Map<string, number>();
+  private readonly cachedHeadBytesByPeer = new Map<string, Uint8Array>();
 
   constructor(opts?: {
     readonly routingUrl?: string;
+    readonly readGateways?: readonly IpnsReadGateway[];
     readonly fetchImpl?: typeof fetch;
     readonly initialState?: PersistedIpnsMailboxState;
   }) {
     this.routingUrl = (opts?.routingUrl || DEFAULT_IPNS_ROUTING_URL).replace(/\/+$/, '');
     this.fetchImpl = opts?.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    if (opts?.readGateways && opts.readGateways.length > 0) {
+      this.readGateways = [...opts.readGateways];
+    }
     if (opts?.initialState) {
       this.state = opts.initialState;
     }
+  }
+
+  setReadGateways(gateways: readonly IpnsReadGateway[]): void {
+    this.readGateways = gateways.length > 0 ? [...gateways] : null;
   }
 
   async ensureMailboxState(): Promise<PersistedIpnsMailboxState> {
@@ -313,51 +330,88 @@ export class VerdantIpnsMailboxClient {
     this.seenDigestsByPeer.set(peerIpnsName, seenDigests);
     const refused: string[] = [];
 
-    const headUrl = `${this.routingUrl}/routing/v1/ipns/${encodeURIComponent(peerIpnsName)}`;
-    // IMPORTANT: Do NOT send a `Cache-Control` request header! `delegated-ipfs.dev` rejects
-    // `cache-control` in CORS preflight (204 without Access-Control-Allow-Origin), blocking
-    // browser GETs. `Accept` alone is CORS-safelisted (zero preflight) and `cache: 'no-store'`
-    // bypasses local browser HTTP cache without triggering CORS preflight.
-    let res = await this.fetchImpl(headUrl, {
-      headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const ageSec = Number(res.headers?.get?.('age') ?? '0');
-      const cc = res.headers?.get?.('cache-control') ?? '';
-      const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
-      const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 60;
-      if (Number.isFinite(ageSec) && ageSec >= maxAgeSec) {
-        await new Promise((resolve) => setTimeout(resolve, 900));
-        const refreshed = await this.fetchImpl(headUrl, {
-          headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-          cache: 'no-store',
-        });
-        if (refreshed.ok) res = refreshed;
-      }
-    }
-    if (!res.ok) {
-      return {
-        ipnsName: peerIpnsName,
-        headSeq: this.lastSeqByPeer.get(peerIpnsName) ?? 0,
-        envelopes: [],
-        recoveredFromPrev: 0,
-        refused: [`HTTP ${res.status}`],
-      };
-    }
+    let headDec: VerifiedIpnsV2Record | null = null;
+    let headEmbeddedBytes: Uint8Array | null = null;
 
-    const headDec = await verifyAndDecodeIpnsV2Record(
-      peerIpnsName,
-      new Uint8Array(await res.arrayBuffer()),
-    );
-    if (!headDec.ok || !headDec.embeddedBytes) {
-      return {
-        ipnsName: peerIpnsName,
-        headSeq: this.lastSeqByPeer.get(peerIpnsName) ?? 0,
-        envelopes: [],
-        recoveredFromPrev: 0,
-        refused: [`IPNS V2 refused: ${headDec.reason}`],
-      };
+    if (this.readGateways && this.readGateways.length > 0) {
+      const cachedBytes = this.cachedHeadBytesByPeer.get(peerIpnsName);
+      const race = await raceGatewaysForNewestIpnsRecord(peerIpnsName, this.readGateways, {
+        fetchImpl: this.fetchImpl,
+        ...(cachedBytes ? { cached: { recordBytes: cachedBytes } } : {}),
+      });
+      for (const r of race.refusedGateways) {
+        refused.push(`${r.url}: ${r.reason}`);
+      }
+      if (race.conflictAtHighestSequence) {
+        refused.push(`conflict at highest sequence (${race.conflictingValues.length} distinct values)`);
+        return {
+          ipnsName: peerIpnsName,
+          headSeq: this.lastSeqByPeer.get(peerIpnsName) ?? 0,
+          envelopes: [],
+          recoveredFromPrev: 0,
+          refused,
+        };
+      }
+      if (!race.winner || !race.winner.record.embeddedBytes) {
+        return {
+          ipnsName: peerIpnsName,
+          headSeq: this.lastSeqByPeer.get(peerIpnsName) ?? 0,
+          envelopes: [],
+          recoveredFromPrev: 0,
+          refused: refused.length > 0 ? refused : ['no valid IPNS V2 record across gateways'],
+        };
+      }
+      this.cachedHeadBytesByPeer.set(peerIpnsName, race.winner.rawBytes);
+      headDec = race.winner.record;
+      headEmbeddedBytes = race.winner.record.embeddedBytes;
+    } else {
+      const headUrl = `${this.routingUrl}/routing/v1/ipns/${encodeURIComponent(peerIpnsName)}`;
+      // IMPORTANT: Do NOT send a `Cache-Control` request header! `delegated-ipfs.dev` rejects
+      // `cache-control` in CORS preflight (204 without Access-Control-Allow-Origin), blocking
+      // browser GETs. `Accept` alone is CORS-safelisted (zero preflight) and `cache: 'no-store'`
+      // bypasses local browser HTTP cache without triggering CORS preflight.
+      let res = await this.fetchImpl(headUrl, {
+        headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const ageSec = Number(res.headers?.get?.('age') ?? '0');
+        const cc = res.headers?.get?.('cache-control') ?? '';
+        const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
+        const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 60;
+        if (Number.isFinite(ageSec) && ageSec >= maxAgeSec) {
+          await new Promise((resolve) => setTimeout(resolve, 900));
+          const refreshed = await this.fetchImpl(headUrl, {
+            headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+            cache: 'no-store',
+          });
+          if (refreshed.ok) res = refreshed;
+        }
+      }
+      if (!res.ok) {
+        return {
+          ipnsName: peerIpnsName,
+          headSeq: this.lastSeqByPeer.get(peerIpnsName) ?? 0,
+          envelopes: [],
+          recoveredFromPrev: 0,
+          refused: [`HTTP ${res.status}`],
+        };
+      }
+
+      const rawBytes = new Uint8Array(await res.arrayBuffer());
+      const decoded = await verifyAndDecodeIpnsV2Record(peerIpnsName, rawBytes);
+      if (!decoded.ok || !decoded.embeddedBytes) {
+        return {
+          ipnsName: peerIpnsName,
+          headSeq: this.lastSeqByPeer.get(peerIpnsName) ?? 0,
+          envelopes: [],
+          recoveredFromPrev: 0,
+          refused: [`IPNS V2 refused: ${decoded.reason}`],
+        };
+      }
+      this.cachedHeadBytesByPeer.set(peerIpnsName, rawBytes);
+      headDec = decoded;
+      headEmbeddedBytes = decoded.embeddedBytes;
     }
 
     const headSeq = headDec.sequence ?? 0;
@@ -393,7 +447,7 @@ export class VerdantIpnsMailboxClient {
       return v.envelope;
     };
 
-    const headEnv = await ingestRaw(headDec.embeddedBytes);
+    const headEnv = await ingestRaw(headEmbeddedBytes);
     if (headEnv) {
       collected.push(headEnv);
 

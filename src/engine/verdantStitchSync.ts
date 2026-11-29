@@ -21,6 +21,7 @@ import {
   DEFAULT_IPNS_ROUTING_URL,
   VerdantIpnsMailboxClient,
 } from './verdantIpnsMailbox';
+import { getDiscoveryIpnsGateways } from './verdantGatewayRegistry';
 import type { LiveBundleManifest } from './verdantLiveUpdater';
 import { verifyReleasePin } from './verdantReleaseDeployer';
 
@@ -456,7 +457,10 @@ export class VerdantStitchSyncClient {
 
   async ensureLocalIpnsName(routingUrl = DEFAULT_IPNS_ROUTING_URL): Promise<string> {
     if (!this.ipnsMailbox) {
-      this.ipnsMailbox = new VerdantIpnsMailboxClient({ routingUrl });
+      this.ipnsMailbox = new VerdantIpnsMailboxClient({
+        routingUrl,
+        readGateways: getDiscoveryIpnsGateways(),
+      });
     }
     const st = await this.ipnsMailbox.ensureMailboxState();
     if (this.snapshot.localIpnsName !== st.keypair.ipnsName) {
@@ -465,10 +469,21 @@ export class VerdantStitchSyncClient {
     return st.keypair.ipnsName;
   }
 
+  refreshGatewayDiscovery(): void {
+    const readGateways = getDiscoveryIpnsGateways();
+    if (this.ipnsMailbox) {
+      this.ipnsMailbox.setReadGateways(readGateways);
+    }
+    void this.pollIpnsMailboxesNow();
+  }
+
   async pollIpnsMailboxesNow(): Promise<number> {
     const routingUrl = this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL;
+    const readGateways = getDiscoveryIpnsGateways();
     if (!this.ipnsMailbox) {
-      this.ipnsMailbox = new VerdantIpnsMailboxClient({ routingUrl });
+      this.ipnsMailbox = new VerdantIpnsMailboxClient({ routingUrl, readGateways });
+    } else {
+      this.ipnsMailbox.setReadGateways(readGateways);
     }
     const peers =
       this.activeConfig?.ipnsPeerMailboxes && this.activeConfig.ipnsPeerMailboxes.length > 0
