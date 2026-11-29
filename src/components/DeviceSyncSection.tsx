@@ -20,6 +20,8 @@ import {
   type SignedJournalBatch,
 } from '../engine/stitchKernelCustody';
 import { getVerdantHostingPeer } from '../engine/verdantHostingPeer';
+import { getVerdantMessagingStore } from '../engine/verdantMessagingStore';
+import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 
 const IDENTITY_STORAGE_KEY = 'verdant-ui:device-identity:v1';
 
@@ -123,6 +125,31 @@ export const DeviceSyncSection: React.FC = () => {
     } catch {
       setStatusMessage('Invalid invite or reply code.');
     }
+  };
+
+  const handleCopyPersonalDeviceLink = async () => {
+    const url = getVerdantStitchSyncClient().getInviteUrl();
+    if (!url) {
+      setStatusMessage('Connect your sync channel above before linking another personal device.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setStatusMessage(
+        'Personal device sync link copied. Use this ONLY on your own devices — use Contacts → Copy Contact Invite for other people.',
+      );
+    } catch {
+      setStatusMessage('Could not copy automatically.');
+    }
+  };
+
+  const handleRotateSyncChannel = async () => {
+    const nextTopic = await getVerdantMessagingStore().rotatePersonalSyncChannel();
+    if (!nextTopic) {
+      setStatusMessage('Connect your sync channel first before rotating.');
+      return;
+    }
+    setStatusMessage('Personal sync code rotated. Any older shared sync link no longer works.');
   };
 
   const handleCopyId = async () => {
@@ -377,6 +404,24 @@ export const DeviceSyncSection: React.FC = () => {
           >
             <Upload className="h-3.5 w-3.5" />
             <span>Import local files</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyPersonalDeviceLink()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            <span>Sync my own devices</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleRotateSyncChannel()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100/70 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>Rotate personal sync code</span>
           </button>
 
           <button

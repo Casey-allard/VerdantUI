@@ -296,6 +296,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [contactKind, setContactKind] = useState<ContactKind>('human');
   const [contactDegree, setContactDegree] = useState<ContactDegree>(1);
   const [contactHandle, setContactHandle] = useState('');
+  const [expandedHelperPrismId, setExpandedHelperPrismId] = useState<string | null>(null);
 
   const activeThread: MessagingThread | null = snap.activeThread;
   const activeEvents = snap.activeEvents;
@@ -399,13 +400,13 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     : [];
 
   const handleCopyInvite = async () => {
-    if (!snap.inviteUrl) return;
     try {
-      await navigator.clipboard.writeText(snap.inviteUrl);
+      const inviteUrl = await store.createAddressBookInviteUrl();
+      await navigator.clipboard.writeText(inviteUrl);
       setCopiedInvite(true);
       setTimeout(() => setCopiedInvite(false), 2000);
     } catch {
-      setErrorBanner('Could not copy invite link.');
+      setErrorBanner('Could not copy contact invite link.');
     }
   };
 
@@ -958,27 +959,25 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               >
                 <Search className="h-3.5 w-3.5" />
               </button>
-              {snap.inviteUrl && (
-                <button
-                  type="button"
-                  data-testid="copy-invite-link-btn"
-                  onClick={() => void handleCopyInvite()}
-                  title="Copy invite link to sync on another browser or device"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  {copiedInvite ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Link2 className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">Invite Link</span>
-                    </>
-                  )}
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="copy-invite-link-btn"
+                onClick={() => void handleCopyInvite()}
+                title="Copy Address Book invite link (adds to Contacts only — shares nothing until you add them to a thread or Space)"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {copiedInvite ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Invite Contact</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 data-testid="header-contacts-btn"
@@ -1032,6 +1031,39 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
           )}
         </header>
       ) : null}
+
+      {/* Incoming Address Book Invite Banner (adds ONLY to Contacts — zero automatic sharing) */}
+      {snap.pendingContactInvite && (
+        <div
+          data-testid="incoming-contact-invite-banner"
+          className="border-b border-emerald-200 bg-emerald-50/90 px-4 py-2.5 text-xs text-emerald-950 sm:px-6 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-100"
+        >
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold">{snap.pendingContactInvite.name.full}</span> invited
+              you to connect. Accepting adds them to your Address Book only — nothing is shared
+              until you add them to a thread or Space.
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="accept-contact-invite-btn"
+                onClick={() => store.acceptPendingContactInvite()}
+                className="rounded-lg bg-[#0F5132] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+              >
+                Add to Address Book
+              </button>
+              <button
+                type="button"
+                onClick={() => store.dismissPendingContactInvite()}
+                className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-[#0F141C] dark:text-emerald-200"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Message Timeline */}
       <div
@@ -1754,81 +1786,210 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               </button>
             </div>
 
-            {snap.inviteUrl && (
-              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-100">
-                <span>Share your sync link to connect another browser or device.</span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyInvite()}
-                  className="shrink-0 rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
-                >
-                  {copiedInvite ? 'Copied!' : 'Copy Link'}
-                </button>
-              </div>
-            )}
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-100">
+              <span>
+                Invite someone to your Address Book only — nothing is shared until you add them to a
+                thread or Space.
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyInvite()}
+                className="shrink-0 rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+              >
+                {copiedInvite ? 'Copied!' : 'Copy Contact Invite'}
+              </button>
+            </div>
 
-            <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
-              {snap.contacts.map((c) => (
+            <div className="mt-3 max-h-72 space-y-2 overflow-y-auto">
+              {snap.contacts.map((c) => {
+                const isHelper = c.kind === 'agent';
+                const permsOpen = expandedHelperPrismId === c.prismId;
+                const activeGrantCount = snap.helperGrants.filter(
+                  (g) => !g.revokedAt && g.delegatePrismId === c.prismId && g.capabilities.length > 0,
+                ).length;
+                const toggleCap = (
+                  resourceKind: 'thread' | 'space',
+                  resourceId: string,
+                  cap: 'read' | 'write' | 'share' | 'approve',
+                ) => {
+                  const cur = store.getHelperCapabilities(c.prismId, resourceKind, resourceId);
+                  const next = cur.includes(cap) ? cur.filter((x) => x !== cap) : [...cur, cap];
+                  void store.setHelperResourceCapabilities(c.prismId, resourceKind, resourceId, next);
+                };
+                return (
                 <div
                   key={c.id}
                   data-testid={`contact-row-${c.prismId}`}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 dark:border-slate-800 dark:bg-[#141B26]"
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 dark:border-slate-800 dark:bg-[#141B26]"
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <div
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
-                        c.kind === 'agent'
-                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
-                      }`}
-                    >
-                      {c.kind === 'agent' ? (
-                        <Sparkles className="h-4 w-4" />
-                      ) : (
-                        <User className="h-4 w-4" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          {c.name}
-                        </span>
-                        <span className="rounded-full bg-white px-1.5 py-0.2 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
-                          {c.kind === 'agent' ? 'Helper' : 'Human'}
-                        </span>
-                        <span className="rounded-full bg-emerald-50 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                          {c.degree === 2 ? '2nd-degree' : '1st-degree'}
-                        </span>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                          isHelper
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {isHelper ? (
+                          <Sparkles className="h-4 w-4" />
+                        ) : (
+                          <User className="h-4 w-4" />
+                        )}
                       </div>
-                      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                        {c.tagline}
-                      </p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {c.name}
+                          </span>
+                          <span className="rounded-full bg-white px-1.5 py-0.2 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                            {isHelper ? 'Helper' : 'Human'}
+                          </span>
+                          <span className="rounded-full bg-emerald-50 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                            {c.degree === 2 ? '2nd-degree' : '1st-degree'}
+                          </span>
+                        </div>
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {c.tagline}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {activeThread &&
-                      !activeThread.participants.some((p) => p.prismId === c.prismId) && (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isHelper && (
                         <button
                           type="button"
-                          onClick={() => {
-                            store.addParticipantToThread(activeThread.id, c);
-                            onCloseContactsModal();
-                          }}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                          onClick={() =>
+                            setExpandedHelperPrismId((prev) => (prev === c.prismId ? null : c.prismId))
+                          }
+                          className={`rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                            permsOpen
+                              ? 'border-emerald-500 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200'
+                          }`}
                         >
-                          Add to thread
+                          Access{activeGrantCount > 0 ? ` (${activeGrantCount})` : ''}
                         </button>
                       )}
-                    <button
-                      type="button"
-                      onClick={() => handleStartDirectMessage(c)}
-                      className="rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
-                    >
-                      Message
-                    </button>
+                      {activeThread &&
+                        !activeThread.participants.some((p) => p.prismId === c.prismId) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              store.addParticipantToThread(activeThread.id, c);
+                              onCloseContactsModal();
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                          >
+                            Add to thread
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        onClick={() => handleStartDirectMessage(c)}
+                        className="rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+                      >
+                        Message
+                      </button>
+                    </div>
                   </div>
+
+                  {isHelper && permsOpen && (
+                    <div className="mt-2.5 space-y-2 border-t border-slate-200 pt-2.5 text-[11px] dark:border-slate-700/80">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          {activeGrantCount === 0
+                            ? 'No access granted (helpers start with zero access by default).'
+                            : `${activeGrantCount} active resource permission(s) granted.`}
+                        </span>
+                        {activeGrantCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => store.revokeAllHelperGrants(c.prismId)}
+                            className="font-medium text-rose-600 hover:underline dark:text-rose-400"
+                          >
+                            Revoke all
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-1.5">
+                        {snap.threads.slice(0, 6).map((t) => {
+                          const caps = store.getHelperCapabilities(c.prismId, 'thread', t.id);
+                          return (
+                            <div
+                              key={t.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-[#0F141C]"
+                            >
+                              <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                                Thread: {t.title}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {(['read', 'write', 'share', 'approve'] as const).map((cap) => (
+                                  <label
+                                    key={cap}
+                                    className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-slate-600 dark:text-slate-300"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={caps.includes(cap)}
+                                      onChange={() => toggleCap('thread', t.id, cap)}
+                                      className="rounded border-slate-300 text-emerald-600"
+                                    />
+                                    <span>
+                                      {cap === 'read'
+                                        ? 'View'
+                                        : cap === 'write'
+                                          ? 'Post'
+                                          : cap === 'share'
+                                            ? 'Share'
+                                            : 'Approve'}
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {spaces.map((sp) => {
+                          const caps = store.getHelperCapabilities(c.prismId, 'space', sp.id);
+                          return (
+                            <div
+                              key={sp.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-[#0F141C]"
+                            >
+                              <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                                Space: {sp.name}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {(['read', 'write', 'share'] as const).map((cap) => (
+                                  <label
+                                    key={cap}
+                                    className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-slate-600 dark:text-slate-300"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={caps.includes(cap)}
+                                      onChange={() => toggleCap('space', sp.id, cap)}
+                                      className="rounded border-slate-300 text-emerald-600"
+                                    />
+                                    <span>
+                                      {cap === 'read'
+                                        ? 'View'
+                                        : cap === 'write'
+                                          ? 'Post'
+                                          : 'Share'}
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <form

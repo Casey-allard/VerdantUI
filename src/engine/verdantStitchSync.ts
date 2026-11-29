@@ -403,7 +403,7 @@ export class VerdantStitchSyncClient {
     }
   }
 
-  private async ensureIdentity(handle = 'human'): Promise<PrismInstanceIdentity> {
+  async ensureIdentity(handle = 'human'): Promise<PrismInstanceIdentity> {
     if (this.identity) return this.identity;
     if (typeof localStorage !== 'undefined') {
       try {

@@ -15,6 +15,19 @@
  */
 
 import {
+  createContactInviteCard,
+  createSignedPermissionGrant,
+  encodeContactInviteUrl,
+  evaluateHelperAccess,
+  generateFreshDeviceSyncTopic,
+  parseContactInviteFromHash,
+  type HelperAccessDecision,
+  type HelperCapability,
+  type ProtectedResourceKind,
+  type SignedContactInviteCard,
+  type SignedPermissionGrant,
+} from './verdantAccessControl';
+import {
   getVerdantStitchSyncClient,
   type StitchEventKind,
   type StitchParticipant,
@@ -122,6 +135,8 @@ export interface MessagingSnapshot {
   readonly stitchConnected: boolean;
   readonly stitchHandle: string | null;
   readonly inviteUrl: string | null;
+  readonly pendingContactInvite: SignedContactInviteCard | null;
+  readonly helperGrants: readonly SignedPermissionGrant[];
   readonly totalUnread: number;
   readonly totalPendingApprovals: number;
 }
@@ -158,6 +173,7 @@ interface PersistedState {
   readonly lastReadAtByThread?: Readonly<Record<string, string>>;
   readonly threadSpaceMap?: Readonly<Record<string, string>>;
   readonly spacePolicies?: Readonly<Record<string, SpaceContextPolicy>>;
+  readonly helperGrants?: readonly SignedPermissionGrant[];
 }
 
 export function isContactEligibleForScope(
@@ -285,7 +301,9 @@ export class VerdantMessagingStore {
   private listeners = new Set<() => void>();
   private state: PersistedState;
   private stitchUnsub: (() => void) | null = null;
+  private hashChangeHandler: (() => void) | null = null;
   private stitchSnap: StitchSyncSnapshot | null = null;
+  private pendingContactInvite: SignedContactInviteCard | null = null;
   private transientAssistantDrafts = new Map<string, MessagingEvent>();
   private snapshot: MessagingSnapshot;
   private usePersistence: boolean;
@@ -322,6 +340,15 @@ export class VerdantMessagingStore {
         }
         this.recompute();
       });
+      this.hashChangeHandler = () => {
+        if (window.location.hash.includes('contact-invite=')) {
+          void this.inspectIncomingContactInviteHash(window.location.hash);
+        }
+      };
+      window.addEventListener('hashchange', this.hashChangeHandler);
+      if (window.location.hash.includes('contact-invite=')) {
+        void this.inspectIncomingContactInviteHash(window.location.hash);
+      }
     }
     this.snapshot = this.buildSnapshot();
   }
@@ -576,6 +603,8 @@ export class VerdantMessagingStore {
       stitchConnected: this.stitchSnap?.connected ?? false,
       stitchHandle: this.stitchSnap?.config?.handle ?? null,
       inviteUrl,
+      pendingContactInvite: this.pendingContactInvite,
+      helperGrants: this.state.helperGrants ?? [],
       totalUnread,
       totalPendingApprovals,
     };
@@ -1204,9 +1233,158 @@ export class VerdantMessagingStore {
     return { ok: true, event: ev };
   }
 
+  /**
+   * Generates a one-time signed JSContact Address Book invite URL (ZERO sync-channel leakage).
+   * Accepting this invite adds the sender ONLY to the recipient's Address Book.
+   */
+  async createAddressBookInviteUrl(note?: string): Promise<string> {
+    const localUser = this.resolveLocalUser();
+    const client = getVerdantStitchSyncClient();
+    const identity = await client.ensureIdentity(localUser.handle || localUser.name.replace(/ \(You\)$/, ''));
+    const card = await createContactInviteCard(identity, {
+      displayName: localUser.name.replace(/ \(You\)$/, ''),
+      kind: 'human',
+      handle: localUser.handle,
+      note,
+    });
+    const baseUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : 'https://afflom.github.io/VerdantUI/';
+    return encodeContactInviteUrl(baseUrl, card);
+  }
+
+  async inspectIncomingContactInviteHash(hash: string): Promise<boolean> {
+    const parsed = await parseContactInviteFromHash(hash);
+    if (!parsed || !parsed.ok) return false;
+    const localUser = this.resolveLocalUser();
+    if (parsed.card.uid === localUser.prismId) return false;
+    this.pendingContactInvite = parsed.card;
+    this.recompute();
+    return true;
+  }
+
+  acceptPendingContactInvite(): MessagingContact | null {
+    const card = this.pendingContactInvite;
+    if (!card) return null;
+    const contact = this.addContact({
+      name: card.name.full,
+      kind: card.kind,
+      degree: 1,
+      handle: card.handle,
+      prismId: card.uid,
+      tagline: card.note || 'Added via signed Address Book invite — nothing shared yet.',
+    });
+    this.pendingContactInvite = null;
+    if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
+    this.recompute();
+    return contact;
+  }
+
+  dismissPendingContactInvite(): void {
+    this.pendingContactInvite = null;
+    if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
+    this.recompute();
+  }
+
+  async setHelperResourceCapabilities(
+    delegatePrismId: string,
+    resourceKind: ProtectedResourceKind,
+    resourceId: string,
+    capabilities: readonly HelperCapability[],
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const prior = this.state.helperGrants ?? [];
+    const remaining = prior.map((g) =>
+      !g.revokedAt &&
+      g.delegatePrismId === delegatePrismId &&
+      g.resourceKind === resourceKind &&
+      g.resourceId === resourceId
+        ? { ...g, revokedAt: now }
+        : g,
+    );
+    if (capabilities.length > 0) {
+      const localUser = this.resolveLocalUser();
+      const identity = await getVerdantStitchSyncClient().ensureIdentity(
+        localUser.handle || localUser.name.replace(/ \(You\)$/, ''),
+      );
+      const grant = await createSignedPermissionGrant(identity, {
+        delegatePrismId,
+        resourceKind,
+        resourceId,
+        capabilities,
+      });
+      this.state = { ...this.state, helperGrants: [...remaining, grant] };
+    } else {
+      this.state = { ...this.state, helperGrants: remaining };
+    }
+    this.savePersisted();
+    this.recompute();
+  }
+
+  revokeAllHelperGrants(delegatePrismId: string): void {
+    const now = new Date().toISOString();
+    const updated = (this.state.helperGrants ?? []).map((g) =>
+      !g.revokedAt && g.delegatePrismId === delegatePrismId ? { ...g, revokedAt: now } : g,
+    );
+    this.state = { ...this.state, helperGrants: updated };
+    this.savePersisted();
+    this.recompute();
+  }
+
+  getHelperCapabilities(
+    delegatePrismId: string,
+    resourceKind: ProtectedResourceKind,
+    resourceId: string,
+  ): readonly HelperCapability[] {
+    const active = (this.state.helperGrants ?? []).filter(
+      (g) =>
+        !g.revokedAt &&
+        g.delegatePrismId === delegatePrismId &&
+        g.resourceKind === resourceKind &&
+        g.resourceId === resourceId,
+    );
+    const caps = new Set<HelperCapability>();
+    for (const g of active) {
+      for (const c of g.capabilities) caps.add(c);
+    }
+    return Array.from(caps).sort();
+  }
+
+  canHelperAccess(
+    delegatePrismId: string,
+    resourceKind: ProtectedResourceKind,
+    resourceId: string,
+    capability: HelperCapability,
+  ): HelperAccessDecision {
+    return evaluateHelperAccess(this.state.helperGrants ?? [], {
+      delegatePrismId,
+      resourceKind,
+      resourceId,
+      capability,
+    });
+  }
+
+  async rotatePersonalSyncChannel(): Promise<string | null> {
+    const client = getVerdantStitchSyncClient();
+    const cur = client.getSnapshot().config;
+    if (!cur) return null;
+    const nextTopic = generateFreshDeviceSyncTopic();
+    await client.connect({ ...cur, syncTopic: nextTopic });
+    return nextTopic;
+  }
+
   dispose(): void {
     this.stitchUnsub?.();
     this.stitchUnsub = null;
+    if (this.hashChangeHandler && typeof window !== 'undefined') {
+      window.removeEventListener('hashchange', this.hashChangeHandler);
+      this.hashChangeHandler = null;
+    }
   }
 }
 
