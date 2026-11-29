@@ -485,6 +485,15 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.equal(init.result.capabilities.resources.listChanged, true);
       assert.ok(init.result.capabilities.logging);
 
+      // Default initialize (without explicit protocolVersion) negotiates MCP-SCHEMA-2026-07-28
+      const initDefault = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 101,
+        method: 'initialize',
+        params: {},
+      })) as { result: { protocolVersion: string } };
+      assert.equal(initDefault.result.protocolVersion, '2026-07-28');
+
       // 2. Templates list includes mailbox, thread, capsule URIs
       const tmpl = (await rt.handleJsonRpc({
         jsonrpc: '2.0',
