@@ -21,6 +21,8 @@ import {
   DEFAULT_IPNS_ROUTING_URL,
   VerdantIpnsMailboxClient,
 } from './verdantIpnsMailbox';
+import type { LiveBundleManifest } from './verdantLiveUpdater';
+import { verifyReleasePin } from './verdantReleaseDeployer';
 
 export type StitchThreadCardinality = 'self' | 'dyadic' | 'multi-party';
 export type StitchEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
@@ -479,10 +481,31 @@ export class VerdantStitchSyncClient {
         const res = await this.ipnsMailbox.pollPeerMailbox(peerName);
         if (res.headSeq > 0) anyOk = true;
         for (const env of res.envelopes) {
-          const relayPayload = (env.payload as { relayPayload?: StitchRelayPayload })?.relayPayload;
-          if (relayPayload && typeof relayPayload === 'object') {
-            await this.ingestRelayMessage(relayPayload);
+          const payloadObj = env.payload as {
+            relayPayload?: StitchRelayPayload;
+            releasePin?: unknown;
+          };
+          if (payloadObj?.relayPayload && typeof payloadObj.relayPayload === 'object') {
+            await this.ingestRelayMessage(payloadObj.relayPayload);
             ingested += 1;
+          }
+          if (payloadObj?.releasePin && typeof payloadObj.releasePin === 'object') {
+            try {
+              const verifiedPin = await verifyReleasePin(payloadObj.releasePin);
+              const updater = (
+                globalThis as {
+                  __VERDANT_UPDATER__?: {
+                    applyVerifiedManifest?: (manifest: LiveBundleManifest) => Promise<boolean>;
+                  };
+                }
+              ).__VERDANT_UPDATER__;
+              if (updater?.applyVerifiedManifest) {
+                await updater.applyVerifiedManifest(verifiedPin.bundle);
+                ingested += 1;
+              }
+            } catch {
+              // Refused tampered or QA-incomplete Release Pin
+            }
           }
         }
       } catch {

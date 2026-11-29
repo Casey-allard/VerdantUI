@@ -7,7 +7,9 @@
 
 import {
   VerdantLiveUpdater,
+  type LiveBundleManifest,
   type LiveUpdaterSnapshot,
+  type PeerRolloutReceipt,
   type VerdantAppModule,
 } from './engine/verdantLiveUpdater';
 
@@ -16,8 +18,10 @@ declare global {
     __PAGE_LOAD_TOKEN__?: string;
     __VERDANT_UPDATER__?: {
       readonly getSnapshot: () => LiveUpdaterSnapshot;
+      readonly getRolloutReceipts: () => readonly PeerRolloutReceipt[];
       readonly checkNow: () => Promise<boolean>;
       readonly applyPendingNow: () => boolean;
+      readonly applyVerifiedManifest: (manifest: LiveBundleManifest) => Promise<boolean>;
     };
   }
 }
@@ -136,12 +140,21 @@ async function bootVerdantShell(): Promise<void> {
         updater.applyPendingNow();
       });
     },
+    onRolloutReceipt: (receipt) => {
+      try {
+        window.dispatchEvent(new CustomEvent('verdant:rollout-receipt', { detail: receipt }));
+      } catch {
+        // Never allow observer dispatch to disrupt live updates
+      }
+    },
   });
 
   window.__VERDANT_UPDATER__ = Object.freeze({
     getSnapshot: () => updater.getSnapshot(),
+    getRolloutReceipts: () => updater.getRolloutReceipts(),
     checkNow: () => updater.checkNow(),
     applyPendingNow: () => updater.applyPendingNow(),
+    applyVerifiedManifest: (manifest: LiveBundleManifest) => updater.applyVerifiedManifest(manifest),
   });
 }
 
