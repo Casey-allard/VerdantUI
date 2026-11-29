@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   ForgeProposalAssembler,
+  VerdantDiskForge,
+  applyByteSplices,
   validateNonMainBranch,
 } from '../../scripts/verdant-forge-bridge';
 import {
@@ -298,6 +301,88 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.ok(names.includes('verdant_forge_tree'));
       assert.ok(names.includes('verdant_forge_read'));
       assert.ok(names.includes('verdant_forge_write'));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves content-addressed url puts and byte-range splice puts while refusing digest/bounds violations', async () => {
+    const sha256 = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex');
+
+    // 1. Pure byte-range splices (insert, delete, replace, out-of-order input sorted cleanly)
+    const baseBytes = new TextEncoder().encode('alpha beta gamma delta');
+    const spliced = applyByteSplices(baseBytes, [
+      { offset: 17, deleteLength: 5, insertBase64: Buffer.from('DELTA!').toString('base64') },
+      { offset: 6, deleteLength: 4, insertBase64: Buffer.from('BETA').toString('base64') },
+    ]);
+    assert.equal(new TextDecoder().decode(spliced), 'alpha BETA gamma DELTA!');
+
+    // Overlapping or out-of-bounds splices are explicitly refused
+    assert.throws(
+      () =>
+        applyByteSplices(baseBytes, [
+          { offset: 2, deleteLength: 6 },
+          { offset: 5, deleteLength: 2 },
+        ]),
+      /overlapping/,
+    );
+    assert.throws(() => applyByteSplices(baseBytes, [{ offset: 20, deleteLength: 5 }]), /exceeds base length/);
+
+    // 2. Content-addressed HTTPS url put: passes on exact sha256, refuses on mismatch or http://
+    const rfcText = 'RFC 9420 Messaging Layer Security (MLS) Protocol\n';
+    const rfcSha = sha256(rfcText);
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-forge-puts-test-'));
+    try {
+      const forge = new VerdantDiskForge({
+        custodyDir: join(tmp, 'custody'),
+        wasmPath: join(tmp, 'verdant-vcs.wasm'),
+        fetchImpl: (async (url: RequestInfo | URL) => {
+          if (String(url) === 'https://www.rfc-editor.org/rfc/rfc9420.txt') {
+            return new Response(rfcText, { status: 200 });
+          }
+          return new Response('not found', { status: 404 });
+        }) as typeof fetch,
+      });
+
+      const resolved = await forge.resolvePutBytes({
+        path: 'authorities/ietf-rfc-9420/rfc9420.txt',
+        sha256: rfcSha,
+        url: 'https://www.rfc-editor.org/rfc/rfc9420.txt',
+      });
+      assert.equal(resolved.path, 'authorities/ietf-rfc-9420/rfc9420.txt');
+      assert.equal(new TextDecoder().decode(resolved.bytes), rfcText);
+
+      // Refuses SHA-256 mismatch
+      await assert.rejects(
+        () =>
+          forge.resolvePutBytes({
+            path: 'authorities/ietf-rfc-9420/rfc9420.txt',
+            sha256: '0'.repeat(64),
+            url: 'https://www.rfc-editor.org/rfc/rfc9420.txt',
+          }),
+        /sha256 mismatch/,
+      );
+
+      // Refuses non-HTTPS url
+      await assert.rejects(
+        () =>
+          forge.resolvePutBytes({
+            path: 'authorities/ietf-rfc-9420/rfc9420.txt',
+            sha256: rfcSha,
+            url: 'http://www.rfc-editor.org/rfc/rfc9420.txt',
+          }),
+        /must use https/,
+      );
+
+      // Refuses url without sha256
+      await assert.rejects(
+        () =>
+          forge.resolvePutBytes({
+            path: 'authorities/ietf-rfc-9420/rfc9420.txt',
+            url: 'https://www.rfc-editor.org/rfc/rfc9420.txt',
+          }),
+        /requires a valid 64-hex sha256/,
+      );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

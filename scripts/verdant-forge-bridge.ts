@@ -70,11 +70,26 @@ interface VcsWasmExports {
   vcs_shard(k: number, n: number, i: number): number;
 }
 
+export interface ForgeByteSplice {
+  readonly offset: number;
+  readonly deleteLength: number;
+  readonly insertBase64?: string;
+}
+
 export interface ForgePutSpec {
   readonly path: string;
   readonly sha256?: string;
   readonly bytes?: Uint8Array | string;
   readonly bytesBase64?: string;
+  /** Content-addressed remote fetch (requires matching `sha256`; refuses on mismatch). */
+  readonly url?: string;
+  /** Byte-range splices against a peer-held base blob (requires matching `sha256`). */
+  readonly base?: {
+    readonly capsuleKappa: string;
+    readonly branch?: string;
+    readonly path?: string;
+  };
+  readonly splices?: readonly ForgeByteSplice[];
   readonly fromCapsule?: {
     readonly capsuleKappa: string;
     readonly branch?: string;
@@ -140,9 +155,72 @@ export function validateNonMainBranch(branch: string): void {
   }
 }
 
+export function applyByteSplices(
+  base: Uint8Array,
+  splices: readonly ForgeByteSplice[],
+): Uint8Array {
+  if (!Array.isArray(splices)) {
+    throw new Error('refused: splices must be an array');
+  }
+  const normalized = splices
+    .map((s) => {
+      const offset = Number(s.offset);
+      const deleteLength = Number(s.deleteLength);
+      if (!Number.isInteger(offset) || offset < 0) {
+        throw new Error(`refused: invalid splice offset (${s.offset})`);
+      }
+      if (!Number.isInteger(deleteLength) || deleteLength < 0) {
+        throw new Error(`refused: invalid splice deleteLength (${s.deleteLength})`);
+      }
+      if (offset + deleteLength > base.byteLength) {
+        throw new Error(
+          `refused: splice range [${offset}, ${offset + deleteLength}) exceeds base length ${base.byteLength}`,
+        );
+      }
+      const insertBytes =
+        typeof s.insertBase64 === 'string' && s.insertBase64.length > 0
+          ? new Uint8Array(Buffer.from(s.insertBase64, 'base64'))
+          : new Uint8Array(0);
+      return { offset, deleteLength, insertBytes };
+    })
+    .sort((a, b) => a.offset - b.offset);
+
+  let cursor = 0;
+  const parts: Uint8Array[] = [];
+  let totalLen = 0;
+  for (const s of normalized) {
+    if (s.offset < cursor) {
+      throw new Error(`refused: overlapping byte splices at offset ${s.offset} < ${cursor}`);
+    }
+    if (s.offset > cursor) {
+      const slice = base.subarray(cursor, s.offset);
+      parts.push(slice);
+      totalLen += slice.byteLength;
+    }
+    if (s.insertBytes.byteLength > 0) {
+      parts.push(s.insertBytes);
+      totalLen += s.insertBytes.byteLength;
+    }
+    cursor = s.offset + s.deleteLength;
+  }
+  if (cursor < base.byteLength) {
+    const tail = base.subarray(cursor);
+    parts.push(tail);
+    totalLen += tail.byteLength;
+  }
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const p of parts) {
+    out.set(p, pos);
+    pos += p.byteLength;
+  }
+  return out;
+}
+
 export class VerdantDiskForge {
   readonly custodyDir: string;
   readonly wasmPath: string;
+  private readonly fetchImpl: typeof fetch;
   private wasm: VcsWasmExports | null = null;
   private openState: {
     readonly pin: VerdantHistoryPinV2 & {
@@ -153,9 +231,14 @@ export class VerdantDiskForge {
     readonly closure: unknown;
   } | null = null;
 
-  constructor(options: { readonly custodyDir: string; readonly wasmPath: string }) {
+  constructor(options: {
+    readonly custodyDir: string;
+    readonly wasmPath: string;
+    readonly fetchImpl?: typeof fetch;
+  }) {
     this.custodyDir = resolve(options.custodyDir);
     this.wasmPath = resolve(options.wasmPath);
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
   private async ensureWasm(): Promise<VcsWasmExports> {
@@ -466,8 +549,52 @@ export class VerdantDiskForge {
       bytes = te.encode(put.bytes);
     } else if (typeof put.bytesBase64 === 'string') {
       bytes = new Uint8Array(Buffer.from(put.bytesBase64, 'base64'));
+    } else if (typeof put.url === 'string') {
+      const expected = typeof put.sha256 === 'string' ? put.sha256.trim().toLowerCase() : '';
+      if (!HEX64_RE.test(expected)) {
+        throw new Error(`refused: url put for "${cleanPath}" requires a valid 64-hex sha256`);
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(put.url);
+      } catch {
+        throw new Error(`refused: invalid url "${put.url}" for "${cleanPath}"`);
+      }
+      if (parsedUrl.protocol !== 'https:') {
+        throw new Error(`refused: url put for "${cleanPath}" must use https:// (${parsedUrl.protocol})`);
+      }
+      const res = await this.fetchImpl(parsedUrl.toString(), { redirect: 'follow' });
+      if (!res.ok) {
+        throw new Error(`refused: url fetch for "${cleanPath}" failed with HTTP ${res.status}`);
+      }
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > 64 * 1024 * 1024) {
+        throw new Error(`refused: url put for "${cleanPath}" exceeds 64 MiB limit (${buf.byteLength} B)`);
+      }
+      bytes = buf;
+    } else if (put.base && Array.isArray(put.splices)) {
+      const expected = typeof put.sha256 === 'string' ? put.sha256.trim().toLowerCase() : '';
+      if (!HEX64_RE.test(expected)) {
+        throw new Error(`refused: splice put for "${cleanPath}" requires a valid 64-hex sha256`);
+      }
+      const basePath = (put.base.path ?? cleanPath).replace(/^\/+/, '');
+      const baseFound = await this.read(
+        put.base.capsuleKappa,
+        put.base.branch ?? 'refs/heads/main',
+        basePath,
+      );
+      if (!baseFound) {
+        throw new Error(
+          `refused: base blob "${basePath}" not found in held capsule ${put.base.capsuleKappa}`,
+        );
+      }
+      bytes = applyByteSplices(baseFound.bytes, put.splices);
     } else if (put.fromCapsule) {
-      const other = new VerdantDiskForge({ custodyDir: this.custodyDir, wasmPath: this.wasmPath });
+      const other = new VerdantDiskForge({
+        custodyDir: this.custodyDir,
+        wasmPath: this.wasmPath,
+        fetchImpl: this.fetchImpl,
+      });
       const found = await other.read(
         put.fromCapsule.capsuleKappa,
         put.fromCapsule.branch ?? 'refs/heads/main',
@@ -480,7 +607,9 @@ export class VerdantDiskForge {
       }
       bytes = found.bytes;
     } else {
-      throw new Error(`refused: put for "${cleanPath}" missing bytes, bytesBase64, or fromCapsule`);
+      throw new Error(
+        `refused: put for "${cleanPath}" missing bytes, bytesBase64, url, base+splices, or fromCapsule`,
+      );
     }
     if (put.sha256) {
       const expected = put.sha256.trim().toLowerCase();
