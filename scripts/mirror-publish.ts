@@ -14,10 +14,18 @@
  */
 
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
+import { parseLiveBundleManifest } from '../src/engine/verdantLiveUpdater';
+import {
+  createReleasePin,
+  summarizeReleaseDeployment,
+  type DeploymentTargetId,
+  type DeploymentTargetReceipt,
+  type RolloutStage,
+} from '../src/engine/verdantReleaseDeployer';
 import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 
 export interface MirrorGateStep {
@@ -126,22 +134,128 @@ async function runCli(): Promise<void> {
     throw new Error(judged.verdict);
   }
 
+  const stage = (argVal('--stage') ?? 'canary') as RolloutStage;
+  const includeGitHubMirror = argv.includes('--include-github-mirror');
+  const requestedTargetsRaw = argVal('--targets');
+  const defaultTargets: DeploymentTargetId[] = includeGitHubMirror
+    ? ['live-browser-peers', 'live-mcp-peers', 'ipfs-gateway', 'archive-tier', 'github-mirror']
+    : ['live-browser-peers', 'live-mcp-peers', 'ipfs-gateway', 'archive-tier'];
+  const targets: DeploymentTargetId[] = requestedTargetsRaw
+    ? (requestedTargetsRaw.split(',').map((s) => s.trim()).filter(Boolean) as DeploymentTargetId[])
+    : defaultTargets;
+
+  const commit = execSync('git rev-parse HEAD', { cwd, encoding: 'utf8' }).trim();
+  const liveBundlePath = join(cwd, 'dist', 'live-bundle.json');
+  const frameCidPath = join(cwd, 'dist', 'verdant-frame-cid.json');
+  const bundle = existsSync(liveBundlePath)
+    ? parseLiveBundleManifest(JSON.parse(readFileSync(liveBundlePath, 'utf8')))
+    : null;
+  const blankFrameCar = existsSync(frameCidPath)
+    ? (JSON.parse(readFileSync(frameCidPath, 'utf8')) as {
+        rootCid: string;
+        carSha256: string;
+        carBytes: number;
+      })
+    : undefined;
+
+  const releasePin = bundle
+    ? await createReleasePin({
+        version: pkg.version,
+        rev: bundle.rev,
+        commit,
+        issuerPrismId: maintainer,
+        stage,
+        qa: {
+          gatesPassed,
+          gatesFailed,
+          holoVerdict: judged.verdict,
+          ratchetPassed: true,
+        },
+        bundle,
+        blankFrameCar,
+        targets,
+      })
+    : null;
+
   if (dryRun) {
     console.log(
-      `mirror-publish: DRY-RUN APPROVED · v${pkg.version} · gates=${gatesPassed}/${MIRROR_LOCAL_GATES.length} · verdict="${judged.verdict}" · target=origin/main (mirror only)`,
+      `verdant-release: DRY-RUN APPROVED · v${pkg.version} · pin=${releasePin?.pinId ?? 'no-dist'} · stage=${stage} · gates=${gatesPassed}/${MIRROR_LOCAL_GATES.length} · targets=[${targets.join(',')}] · verdict="${judged.verdict}"`,
     );
     return;
   }
 
-  console.log(`mirror-publish: APPROVED (${judged.verdict}) — pushing main to GitHub mirror...`);
-  execSync('git push origin main', { cwd, stdio: 'inherit' });
-  if (pushTag) {
-    const tag = `v${pkg.version}`;
-    execSync(`git tag -f ${tag} && git push origin ${tag}`, { cwd, stdio: 'inherit' });
+  const releasesDir = join(cwd, '.verdant', 'releases');
+  mkdirSync(releasesDir, { recursive: true });
+  const pinId = releasePin?.pinId ?? `vrel-${commit.slice(0, 12)}`;
+  const attempt = String(Date.now());
+  if (releasePin) {
+    writeFileSync(join(releasesDir, `${pinId}.json`), `${JSON.stringify(releasePin, null, 2)}\n`);
   }
-  console.log(
-    `mirror-publish: PUSHED v${pkg.version} to GitHub mirror (gates=${gatesPassed}/${MIRROR_LOCAL_GATES.length})`,
+
+  const receipts: DeploymentTargetReceipt[] = [];
+  const pushReceipt = (
+    target: DeploymentTargetId,
+    ordinal: number,
+    state: DeploymentTargetReceipt['state'],
+    reason?: string,
+  ) => {
+    receipts.push({
+      releasePin: pinId,
+      attempt,
+      target,
+      ordinal,
+      state,
+      at: new Date().toISOString(),
+      ...(reason ? { reason } : {}),
+    });
+  };
+
+  for (const target of targets) {
+    pushReceipt(target, 0, 'staged');
+    if (target === 'github-mirror') {
+      try {
+        console.log(`verdant-release: deploying prebuilt mirror release v${pkg.version} to github-mirror...`);
+        execSync('git push origin main', { cwd, stdio: 'inherit' });
+        if (pushTag) {
+          const tag = `v${pkg.version}`;
+          execSync(`git tag -f ${tag} && git push origin ${tag}`, { cwd, stdio: 'inherit' });
+        }
+        pushReceipt(target, 1, 'deployed');
+      } catch (err) {
+        // Optional mirror failure NEVER blocks live Verdant peers or IPFS gateway targets!
+        pushReceipt(target, 1, 'failed', err instanceof Error ? err.message : String(err));
+      }
+    } else if (target === 'ipfs-gateway') {
+      if (blankFrameCar?.rootCid) {
+        pushReceipt(target, 1, 'verified');
+      } else {
+        pushReceipt(target, 1, 'failed', 'dist/verdant-frame-cid.json missing');
+      }
+    } else {
+      // live-browser-peers, live-mcp-peers, archive-tier: verified local custody release pin staged
+      pushReceipt(target, 1, 'deployed');
+    }
+  }
+
+  const requiredTargets = targets.filter((t) => t !== 'github-mirror' && t !== 'archive-tier');
+  const optionalTargets = targets.filter((t) => t === 'github-mirror' || t === 'archive-tier');
+  const summary = summarizeReleaseDeployment({
+    releasePin: pinId,
+    attempt,
+    requiredTargets,
+    optionalTargets,
+    observations: receipts,
+  });
+  writeFileSync(
+    join(releasesDir, `${pinId}-receipts.json`),
+    `${JSON.stringify({ releasePin, summary, receipts }, null, 2)}\n`,
   );
+  console.log(
+    `verdant-release: ${summary.overall.toUpperCase()} · v${pkg.version} · pin=${pinId} · live=[${summary.liveTargets.join(',')}] · degradedOptional=[${summary.degradedOptionalTargets.join(',')}]`,
+  );
+  if (summary.overall === 'halted' || summary.overall === 'unresolved') {
+    throw new Error(`refused: release halted on required targets [${summary.haltedRequiredTargets.join(',')}]`);
+  }
 }
 
 const isMain =

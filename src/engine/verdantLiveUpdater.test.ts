@@ -537,4 +537,57 @@ describe('VerdantLiveUpdater — verified zero-reload hot-swap engine', () => {
     );
     updater.dispose();
   });
+
+  it('applies verified Release Pin manifests pushed over IPNS/WebRTC without polling live-bundle.json', async () => {
+    const jsBody = 'export function mountVerdantApp() { /* pushed via IPNS */ }';
+    const jsSha = sha256(jsBody);
+    const manifestV1: LiveBundleManifest = {
+      schema: LIVE_BUNDLE_SCHEMA,
+      rev: 'rev-1',
+      version: '0.17.0',
+      entryJs: './assets/v1.js',
+      entryJsSha256: sha256('v1'),
+      entryCss: [],
+      cssSha256: {},
+    };
+    const pushedManifest: LiveBundleManifest = {
+      schema: LIVE_BUNDLE_SCHEMA,
+      rev: 'rev-ipns-2',
+      version: '0.17.2',
+      entryJs: './assets/v2-ipns.js',
+      entryJsSha256: jsSha,
+      entryCss: [],
+      cssSha256: {},
+    };
+
+    const receipts: PeerRolloutReceipt[] = [];
+    const updater = new VerdantLiveUpdater({
+      container: fakeContainer,
+      peerPrismId: 'prism:browser-ipns',
+      onRolloutReceipt: (r) => receipts.push(r),
+      initialModule: { mountVerdantApp: () => ({ unmount: () => {} }) },
+      initialManifest: manifestV1,
+      autoStart: false,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        if (String(input).includes('live-bundle.json')) {
+          throw new Error('must not poll live-bundle.json on pushed manifest');
+        }
+        return makeFakeResponse(jsBody);
+      }) as typeof fetch,
+      importModuleImpl: async () => ({ mountVerdantApp: () => ({ unmount: () => {} }) }),
+      swapStylesheetsImpl: async () => () => {},
+    });
+
+    const swapped = await updater.applyVerifiedManifest(pushedManifest);
+    assert.equal(swapped, true);
+    assert.equal(updater.getSnapshot().currentRev, 'rev-ipns-2');
+    assert.deepEqual(
+      receipts.map((r) => [r.ordinal, r.state]),
+      [
+        [0, 'staged'],
+        [1, 'healthy'],
+      ],
+    );
+    updater.dispose();
+  });
 });

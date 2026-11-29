@@ -773,122 +773,7 @@ export class VerdantLiveUpdater {
         const etag = res.headers?.get?.('etag');
         if (etag) this.lastEtag = etag;
         const manifest = parseLiveBundleManifest(await res.json());
-
-        // First boot baseline discovery: record currently running rev without swapping!
-        if (!this.currentManifest && options?.seedBaselineIfUnset) {
-          this.currentManifest = manifest;
-          this.setSnapshot({
-            status: 'idle',
-            currentRev: manifest.rev,
-            version: manifest.version,
-            lastCheckedAt: checkedAt,
-            lastError: null,
-          });
-          return false;
-        }
-
-        if (
-          manifest.rev === this.currentManifest?.rev ||
-          isSameBrowserBundle(this.currentManifest, manifest)
-        ) {
-          // Record latest manifest metadata silently without disturbing the mounted UI
-          this.currentManifest = manifest;
-          this.setSnapshot({
-            status: this.prepared ? 'deferred' : 'idle',
-            currentRev: manifest.rev,
-            version: manifest.version,
-            lastCheckedAt: checkedAt,
-          });
-          return false;
-        }
-
-        if (this.quarantined.has(manifest.rev)) {
-          this.setSnapshot({
-            status: 'idle',
-            lastCheckedAt: checkedAt,
-          });
-          return false;
-        }
-
-        if (this.prepared?.manifest.rev === manifest.rev) {
-          return this.tryApplyPrepared();
-        }
-
-        // Pre-warm and cryptographically verify the new revision BEFORE touching the live UI
-        this.setSnapshot({
-          status: 'preparing',
-          pendingRev: manifest.rev,
-          lastCheckedAt: checkedAt,
-          lastError: null,
-        });
-
-        const baseUrl = defaultBaseUrl();
-        const resolvedEntryUrl = new URL(manifest.entryJs, baseUrl).href;
-
-        // 1. Verify JS entry SHA-256
-        const jsRes = await this.fetchImpl(resolvedEntryUrl, { cache: 'no-cache' });
-        if (!jsRes.ok) {
-          throw new Error(`refused: failed to fetch entry bundle (${jsRes.status})`);
-        }
-        const jsBytes = new Uint8Array(await jsRes.arrayBuffer());
-        const actualJsSha = await computeSha256Hex(jsBytes);
-        if (actualJsSha !== manifest.entryJsSha256) {
-          throw new Error(
-            `refused: entry bundle SHA-256 mismatch (${actualJsSha.slice(0, 12)} != ${manifest.entryJsSha256.slice(0, 12)})`,
-          );
-        }
-
-        // 2. Verify every CSS asset SHA-256
-        for (const cssUrl of manifest.entryCss) {
-          const resolvedCss = new URL(cssUrl, baseUrl).href;
-          const cssRes = await this.fetchImpl(resolvedCss, { cache: 'no-cache' });
-          if (!cssRes.ok) {
-            throw new Error(`refused: failed to fetch CSS ${cssUrl} (${cssRes.status})`);
-          }
-          const cssBytes = new Uint8Array(await cssRes.arrayBuffer());
-          const actualCssSha = await computeSha256Hex(cssBytes);
-          if (actualCssSha !== manifest.cssSha256[cssUrl]) {
-            throw new Error(`refused: CSS SHA-256 mismatch for ${cssUrl}`);
-          }
-        }
-
-        // 3. Dynamically import the verified ES module
-        const mod = await this.importModuleImpl(resolvedEntryUrl);
-        if (!mod || typeof mod.mountVerdantApp !== 'function') {
-          throw new Error('refused: verified module does not export mountVerdantApp');
-        }
-
-        // 4. Pre-load new stylesheets (zero FOUC)
-        let commitStyles = () => {};
-        let discardStyles = () => {};
-        if (this.swapStylesheetsImpl) {
-          commitStyles = await this.swapStylesheetsImpl(manifest, baseUrl);
-        } else {
-          const sheetOps = await defaultLoadStylesheets(manifest, baseUrl);
-          commitStyles = sheetOps.commit;
-          discardStyles = sheetOps.discard;
-        }
-
-        this.prepared?.discardStyles();
-        const attemptId = String(++this.attemptCounter);
-        this.activeAttempt = { attempt: attemptId, pin: manifest.rev, ordinal: 0 };
-        this.prepared = {
-          manifest,
-          module: mod,
-          commitStyles,
-          discardStyles,
-          attemptId,
-        };
-        this.emitRolloutReceipt(attemptId, manifest.rev, 0, 'staged');
-
-        // Notify sibling tabs so they update in lockstep without waiting for their poll timer
-        try {
-          this.bc?.postMessage({ type: 'VERDANT_LIVE_BUNDLE_REV', rev: manifest.rev });
-        } catch {
-          // Ignore closed channel
-        }
-
-        return this.tryApplyPrepared();
+        return await this.stageAndApplyManifest(manifest, checkedAt, options);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         this.setSnapshot({
@@ -904,6 +789,151 @@ export class VerdantLiveUpdater {
     })();
 
     return this.inFlightCheck;
+  }
+
+  /**
+   * Accepts an externally delivered, verified `LiveBundleManifest` (for example from a signed
+   * `VerdantReleasePin` announced over public IPFS IPNS V2 or the WebRTC peer swarm) so open
+   * browser hosts on any arbitrary gateway hot-swap without depending on GitHub Pages polling.
+   */
+  async applyVerifiedManifest(rawManifest: LiveBundleManifest): Promise<boolean> {
+    if (this.disposed) return false;
+    const checkedAt = new Date().toISOString();
+    try {
+      const manifest = parseLiveBundleManifest(rawManifest);
+      return await this.stageAndApplyManifest(manifest, checkedAt);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.setSnapshot({
+        status: this.prepared ? 'deferred' : 'idle',
+        pendingRev: this.prepared?.manifest.rev ?? null,
+        lastCheckedAt: checkedAt,
+        lastError: message,
+      });
+      return false;
+    }
+  }
+
+  private async stageAndApplyManifest(
+    manifest: LiveBundleManifest,
+    checkedAt: string,
+    options?: { readonly seedBaselineIfUnset?: boolean },
+  ): Promise<boolean> {
+    // First boot baseline discovery: record currently running rev without swapping!
+    if (!this.currentManifest && options?.seedBaselineIfUnset) {
+      this.currentManifest = manifest;
+      this.setSnapshot({
+        status: 'idle',
+        currentRev: manifest.rev,
+        version: manifest.version,
+        lastCheckedAt: checkedAt,
+        lastError: null,
+      });
+      return false;
+    }
+
+    if (
+      manifest.rev === this.currentManifest?.rev ||
+      isSameBrowserBundle(this.currentManifest, manifest)
+    ) {
+      // Record latest manifest metadata silently without disturbing the mounted UI
+      this.currentManifest = manifest;
+      this.setSnapshot({
+        status: this.prepared ? 'deferred' : 'idle',
+        currentRev: manifest.rev,
+        version: manifest.version,
+        lastCheckedAt: checkedAt,
+      });
+      return false;
+    }
+
+    if (this.quarantined.has(manifest.rev)) {
+      this.setSnapshot({
+        status: 'idle',
+        lastCheckedAt: checkedAt,
+      });
+      return false;
+    }
+
+    if (this.prepared?.manifest.rev === manifest.rev) {
+      return this.tryApplyPrepared();
+    }
+
+    // Pre-warm and cryptographically verify the new revision BEFORE touching the live UI
+    this.setSnapshot({
+      status: 'preparing',
+      pendingRev: manifest.rev,
+      lastCheckedAt: checkedAt,
+      lastError: null,
+    });
+
+    const baseUrl = defaultBaseUrl();
+    const resolvedEntryUrl = new URL(manifest.entryJs, baseUrl).href;
+
+    // 1. Verify JS entry SHA-256
+    const jsRes = await this.fetchImpl(resolvedEntryUrl, { cache: 'no-cache' });
+    if (!jsRes.ok) {
+      throw new Error(`refused: failed to fetch entry bundle (${jsRes.status})`);
+    }
+    const jsBytes = new Uint8Array(await jsRes.arrayBuffer());
+    const actualJsSha = await computeSha256Hex(jsBytes);
+    if (actualJsSha !== manifest.entryJsSha256) {
+      throw new Error(
+        `refused: entry bundle SHA-256 mismatch (${actualJsSha.slice(0, 12)} != ${manifest.entryJsSha256.slice(0, 12)})`,
+      );
+    }
+
+    // 2. Verify every CSS asset SHA-256
+    for (const cssUrl of manifest.entryCss) {
+      const resolvedCss = new URL(cssUrl, baseUrl).href;
+      const cssRes = await this.fetchImpl(resolvedCss, { cache: 'no-cache' });
+      if (!cssRes.ok) {
+        throw new Error(`refused: failed to fetch CSS ${cssUrl} (${cssRes.status})`);
+      }
+      const cssBytes = new Uint8Array(await cssRes.arrayBuffer());
+      const actualCssSha = await computeSha256Hex(cssBytes);
+      if (actualCssSha !== manifest.cssSha256[cssUrl]) {
+        throw new Error(`refused: CSS SHA-256 mismatch for ${cssUrl}`);
+      }
+    }
+
+    // 3. Dynamically import the verified ES module
+    const mod = await this.importModuleImpl(resolvedEntryUrl);
+    if (!mod || typeof mod.mountVerdantApp !== 'function') {
+      throw new Error('refused: verified module does not export mountVerdantApp');
+    }
+
+    // 4. Pre-load new stylesheets (zero FOUC)
+    let commitStyles = () => {};
+    let discardStyles = () => {};
+    if (this.swapStylesheetsImpl) {
+      commitStyles = await this.swapStylesheetsImpl(manifest, baseUrl);
+    } else {
+      const sheetOps = await defaultLoadStylesheets(manifest, baseUrl);
+      commitStyles = sheetOps.commit;
+      discardStyles = sheetOps.discard;
+    }
+
+    this.prepared?.discardStyles();
+    const attemptId = String(++this.attemptCounter);
+    this.activeAttempt = { attempt: attemptId, pin: manifest.rev, ordinal: 0 };
+    this.prepared = {
+      manifest,
+      module: mod,
+      commitStyles,
+      discardStyles,
+      attemptId,
+    };
+    this.emitRolloutReceipt(attemptId, manifest.rev, 0, 'staged');
+
+    // Notify sibling tabs so they update in lockstep without waiting for their poll timer
+    try {
+      this.bc?.postMessage({ type: 'VERDANT_LIVE_BUNDLE_REV', rev: manifest.rev });
+    } catch {
+      // Ignore closed channel
+    }
+
+    return this.tryApplyPrepared();
   }
 
   private scheduleDeferredCheck(): void {
