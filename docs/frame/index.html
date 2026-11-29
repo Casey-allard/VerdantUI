@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VerdantUI — Live Frame</title>
+  <meta name="description" content="Composable VerdantUI Blank Frame delivering real-time updates across all parts without full reloads.">
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #171e26;
+      --border: #283340;
+      --ink: #f3f6f4;
+      --muted: #9aa7b4;
+      --accent: #34a86e;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--ink); }
+    body { display: flex; flex-direction: column; min-height: 100vh; }
+    #frame-shell {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem 1rem;
+      padding: 0.45rem 0.9rem;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.8rem;
+    }
+    .frame-left { display: flex; align-items: center; gap: 0.55rem; min-width: 0; }
+    #frame-live-dot {
+      width: 0.55rem;
+      height: 0.55rem;
+      border-radius: 999px;
+      background: #64748b;
+      flex-shrink: 0;
+    }
+    #frame-live-dot[data-live="true"] { background: var(--accent); box-shadow: 0 0 0 3px rgba(52, 168, 110, 0.22); }
+    #frame-status { font-weight: 600; white-space: nowrap; }
+    #frame-detail { color: var(--muted); font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #frame-badge {
+      padding: 0.18rem 0.55rem;
+      border-radius: 999px;
+      background: rgba(52, 168, 110, 0.14);
+      color: #86efac;
+      font-size: 0.72rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    #frame-mount { flex: 1 1 auto; width: 100%; display: flex; min-height: 0; }
+    #frame-mount[hidden] { display: none; }
+    #verdant-lifted-frame { flex: 1; width: 100%; height: 100%; border: 0; background: #fff; }
+  </style>
+</head>
+<body>
+  <header id="frame-shell">
+    <div class="frame-left">
+      <span id="frame-live-dot" data-live="false" aria-hidden="true"></span>
+      <span id="frame-status">Starting VerdantUI Frame…</span>
+      <span id="frame-detail">Connecting live updates…</span>
+    </div>
+    <span id="frame-badge">Connecting…</span>
+  </header>
+  <main id="frame-mount" hidden>
+    <iframe id="verdant-lifted-frame" title="VerdantUI" allow="clipboard-read; clipboard-write"></iframe>
+  </main>
+  <script type="module" src="./frame-boot.mjs"></script>
+</body>
+</html>

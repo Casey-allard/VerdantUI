@@ -1,0 +1,33 @@
+{
+  "schema": "verdant/blank-frame-car/1",
+  "name": "stitch://verdant/verdant-ui",
+  "rev": "9b879b3260fa",
+  "version": "0.15.3",
+  "kernelKappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+  "catalogPin": "./catalog-pin.json",
+  "carFile": "./verdant-frame.car",
+  "files": [
+    {
+      "path": "index.html",
+      "cid": "bafkreih6mh37yhf2wxb33ku5iu3s3dsuhdi4ly2twfwfp5vfd4kmbxkbyy",
+      "bytes": 2827
+    },
+    {
+      "path": "catalog-pin.json",
+      "cid": "bafkreicnwix2oteogyu4ecpanrx3hmnag6d4gyhgprys5b6n4oioxu2lfq",
+      "bytes": 836
+    },
+    {
+      "path": "live-bundle.json",
+      "cid": "bafkreigglb5p23dauww4q4zx33ilost5ehmjvxijw3onoze4ulnzhatooq",
+      "bytes": 692
+    },
+    {
+      "path": "frame/frame-pin.json",
+      "cid": "bafkreieyh3zu3zcndfywrpfirtfr5id7vwq5qfhjf7span5qyuducyrde4",
+      "bytes": 1104
+    }
+  ],
+  "rootCid": "bafkreiaauzgswo56bb7dynkmpz47bunhwou4dfxml23eba74mtxbzpbtha",
+  "carBytes": 6585
+}

@@ -1,0 +1,44 @@
+{
+  "spec": "verdant/git-history-pin/2",
+  "name": "stitch://verdant/verdant-ui",
+  "capsuleKappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+  "capsuleByteLen": 18006,
+  "dataShardsK": 4,
+  "totalShardsN": 8,
+  "mirrors": [
+    "https://github.com/afflom/VerdantUI",
+    "https://afflom.github.io/VerdantUI/"
+  ],
+  "shardFiles": [
+    "kernel/shard-0.stch",
+    "kernel/shard-1.stch",
+    "kernel/shard-2.stch",
+    "kernel/shard-3.stch",
+    "kernel/shard-4.stch",
+    "kernel/shard-5.stch",
+    "kernel/shard-6.stch",
+    "kernel/shard-7.stch"
+  ],
+  "kernel": {
+    "kappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+    "genesisKappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+    "parent": null,
+    "verification": {
+      "verifier": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+      "verdict": "passed",
+      "checks": [
+        {
+          "name": "prism-code-check",
+          "kappa": "c78d5ceba2dfa8147ecc025ef88d16bc0be0188854925004eca95d631ad05082",
+          "verdict": "passed"
+        },
+        {
+          "name": "stch2-parity-rebuild",
+          "kappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+          "verdict": "passed"
+        }
+      ]
+    },
+    "maintainer": "observer"
+  }
+}

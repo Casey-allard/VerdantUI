@@ -1,0 +1,26 @@
+{
+  "spec": "verdant/catalog-pin/1",
+  "name": "stitch://verdant/verdant-ui/catalog",
+  "kernel": {
+    "name": "stitch://verdant/verdant-ui",
+    "capsuleKappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+    "visibility": "shared"
+  },
+  "entries": [
+    {
+      "name": "stitch://verdant/verdant-ui/holo",
+      "capsuleKappa": "5d3995037553d38f634a0841c7664bf6498687f3d96afe755083f4dc591cdd43",
+      "visibility": "shared"
+    },
+    {
+      "name": "stitch://verdant/verdant-ui/models",
+      "capsuleKappa": "8f80a18ad59b07c0b3d0c4a2e9613b2a8f714d11108bd04bc1d10cefb3aed3ed",
+      "visibility": "shared"
+    },
+    {
+      "name": "stitch://verdant/verdant-ui/toolchain",
+      "capsuleKappa": "667fc6cf41d1f2746f3a19aa71a718e59c1f85281922bbaa677ee555a00d6578",
+      "visibility": "shared"
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "holo": {
+    "name": "stitch://verdant/verdant-ui/holo",
+    "capsuleKappa": "5d3995037553d38f634a0841c7664bf6498687f3d96afe755083f4dc591cdd43",
+    "capsuleByteLen": 1153148,
+    "dataShardsK": 4,
+    "totalShardsN": 8,
+    "shardFiles": [
+      "holo/shard-0.stch",
+      "holo/shard-1.stch",
+      "holo/shard-2.stch",
+      "holo/shard-3.stch",
+      "holo/shard-4.stch",
+      "holo/shard-5.stch",
+      "holo/shard-6.stch",
+      "holo/shard-7.stch"
+    ]
+  },
+  "models": {
+    "name": "stitch://verdant/verdant-ui/models",
+    "capsuleKappa": "8f80a18ad59b07c0b3d0c4a2e9613b2a8f714d11108bd04bc1d10cefb3aed3ed",
+    "capsuleByteLen": 1185554,
+    "dataShardsK": 4,
+    "totalShardsN": 8,
+    "shardFiles": [
+      "models/shard-0.stch",
+      "models/shard-1.stch",
+      "models/shard-2.stch",
+      "models/shard-3.stch",
+      "models/shard-4.stch",
+      "models/shard-5.stch",
+      "models/shard-6.stch",
+      "models/shard-7.stch"
+    ]
+  },
+  "toolchain": {
+    "name": "stitch://verdant/verdant-ui/toolchain",
+    "capsuleKappa": "667fc6cf41d1f2746f3a19aa71a718e59c1f85281922bbaa677ee555a00d6578",
+    "capsuleByteLen": 7923681,
+    "dataShardsK": 4,
+    "totalShardsN": 8,
+    "shardFiles": [
+      "toolchain/shard-0.stch",
+      "toolchain/shard-1.stch",
+      "toolchain/shard-2.stch",
+      "toolchain/shard-3.stch",
+      "toolchain/shard-4.stch",
+      "toolchain/shard-5.stch",
+      "toolchain/shard-6.stch",
+      "toolchain/shard-7.stch"
+    ]
+  }
+}

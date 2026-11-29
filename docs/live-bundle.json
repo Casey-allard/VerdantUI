@@ -1,0 +1,18 @@
+{
+  "schema": "verdant-ui/live-bundle/1",
+  "rev": "9b879b3260fa",
+  "version": "0.15.3",
+  "commit": "local",
+  "kernelKappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+  "entryJs": "./assets/appEntry-CIs7KKiQ.js",
+  "entryJsSha256": "fe2f1bb78e9283139791fef533504c4ce52046dbb0239319eb4918197288c265",
+  "entryCss": [
+    "./assets/appEntry-L6B45GQ_.css"
+  ],
+  "cssSha256": {
+    "./assets/appEntry-L6B45GQ_.css": "6c27a1e388d83f59ca74806ee8e9a7f3daa0864a7ec6f560d559ee361033b304"
+  },
+  "workerSha256": "0d6eb8b3e6e17c608d6460eee81c388ab66a44aa41ada29ce61fc19842ef3515",
+  "precacheManifest": "./precache-manifest.json",
+  "builtAt": "2026-11-29T22:57:50.510Z"
+}

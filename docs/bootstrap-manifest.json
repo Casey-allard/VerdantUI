@@ -1,0 +1,124 @@
+{
+  "schema": "verdant-ui/bootstrap-manifest/1",
+  "purpose": "Authoritative Verdant ecosystem bootstrap participation manifest — names the Verdant kernel, Verdant Studio, VerdantUI, and Verdant-hosted dependency capsules by canonical stitch://verdant/ URIs so browsers, phones, and local hosts verify, hold, and exchange shards together.",
+  "packages": [
+    {
+      "name": "stitch://verdant/engine",
+      "role": "verdant-kernel",
+      "repository": "afflom/verdant-engine",
+      "version": "2.22.4",
+      "capsuleKappa": "fe3f010acf39f7d6918c7729bcc4a0daf2c33b28dc831af4756670f9e5c9913c",
+      "capsuleByteLen": 917172,
+      "dataShardsK": 4,
+      "totalShardsN": 8,
+      "pinRelays": [
+        "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/frame-pin.json",
+        "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/frame-pin.json"
+      ],
+      "shardRelays": [
+        "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/shards",
+        "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/shards",
+        "https://afflom.github.io/verdant-engine/stitch/v2.22.4/shards"
+      ],
+      "serviceParts": [
+        "studio",
+        "catalogs",
+        "demo",
+        "docs"
+      ],
+      "mirrors": [
+        "https://github.com/afflom/verdant-engine",
+        "https://afflom.github.io/verdant-engine/"
+      ]
+    },
+    {
+      "name": "stitch://verdant/studio",
+      "role": "verdant-studio",
+      "repository": "afflom/verdant-studio",
+      "commit": "77a336569643eb51316d31cdfa6d34bc176b53bd",
+      "mirrors": [
+        "https://github.com/afflom/verdant-studio"
+      ]
+    },
+    {
+      "name": "stitch://verdant/verdant-ui",
+      "role": "verdant-ui-kernel",
+      "repository": "afflom/VerdantUI",
+      "pinUrl": "./verdant-pin.json",
+      "servicePinsUrl": "./generated/service-pins.json",
+      "shardBaseUrl": "./shards",
+      "serviceParts": [
+        "holo",
+        "models",
+        "toolchain"
+      ],
+      "mirrors": [
+        "https://github.com/afflom/VerdantUI",
+        "https://afflom.github.io/VerdantUI/"
+      ],
+      "version": "0.15.3",
+      "capsuleKappa": "7b354c962538d9d424b1a246cd52ea20a406d5346053a36b70be6955deb30659",
+      "capsuleByteLen": 18006,
+      "dataShardsK": 4,
+      "totalShardsN": 8,
+      "shardFiles": [
+        "kernel/shard-0.stch",
+        "kernel/shard-1.stch",
+        "kernel/shard-2.stch",
+        "kernel/shard-3.stch",
+        "kernel/shard-4.stch",
+        "kernel/shard-5.stch",
+        "kernel/shard-6.stch",
+        "kernel/shard-7.stch"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "stitch://verdant/deps/uor-matmul",
+      "sourceRepository": "UOR-Foundation/uor-matmul",
+      "capsuleKappa": "fed21010ac9f3f0e116f55eefc0df9cf0b04d7c9eb2f59abfa0b5ddc09706495",
+      "commit": "c00aa3bb34bdc7e8b0348879b5c32b4e842b1c4a",
+      "crates": [
+        "uor-matmul",
+        "uor-matmul-codec",
+        "uor-matmul-core",
+        "uor-matmul-gemm",
+        "uor-matmul-kernels"
+      ]
+    },
+    {
+      "name": "stitch://verdant/deps/uor-compression",
+      "sourceRepository": "UOR-Foundation/compression",
+      "capsuleKappa": "fd7fec1fef86bd6fec928321eed8b3baee5d6460925c3e9eb02f2fccc6fb89f6",
+      "commit": "88bfaf1d7ff1709b65c923966a009c9078720665",
+      "crates": [
+        "uorc",
+        "uorc_compress",
+        "uorc_decompress",
+        "uorc_search"
+      ]
+    },
+    {
+      "name": "stitch://verdant/deps/prismpm",
+      "sourceRepository": "UOR-Foundation/prismpm",
+      "capsuleKappa": "f97457b0afe8cb56d2de64186e214d8f904a36eb56bad81ab9e17717d3c5800e",
+      "commit": "67ba3a17656fae808cfa9e6b7419591e35c977c6",
+      "artifacts": [
+        "lean-kernel.mjs",
+        "lean-kernel.wasm.gz",
+        "base.ndjson.gz"
+      ]
+    },
+    {
+      "name": "stitch://verdant/deps/lexlean",
+      "sourceRepository": "UOR-Foundation/lexlean",
+      "capsuleKappa": "c684c1e36314d5fc2a67674db46707c130e50fd65d0eeba2f8cb8dffdc061155",
+      "commit": "9ba600d071b2bfa6ca990fd38d92a4c47fa9d39c",
+      "artifacts": [
+        "lexlean-9ba600d.wasm.gz"
+      ]
+    }
+  ],
+  "generatedAt": "2026-11-29T22:57:50.467Z"
+}
