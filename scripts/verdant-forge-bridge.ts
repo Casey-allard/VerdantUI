@@ -17,14 +17,12 @@
  *   - Supports chunked signed Stitch `proposal` reassembly for payloads > 4 KiB.
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  createWriteStream,
   existsSync,
   mkdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -512,95 +510,6 @@ export class VerdantDiskForge {
     return { ...this.readPin(capsuleKappa).refs };
   }
 
-  /**
-   * Materializes a read-only content-addressed bare pack cache from peer-held custody shards
-   * (verifying exact capsule SHA-256 === capsuleKappa) so `tree()` and `read()` answer in < 10 ms
-   * even on 1 GiB histories like Studio without re-inflating 962 MB in single-threaded WASM.
-   */
-  private async ensureVerifiedReadCache(capsuleKappa: string): Promise<{
-    readonly pin: VerdantHistoryPinV2 & {
-      readonly head: string;
-      readonly refs: Record<string, string>;
-      readonly closure?: unknown;
-    };
-    readonly bareDir: string;
-  }> {
-    const pin = this.readPin(capsuleKappa);
-    const cacheRoot = join(dirname(this.wasmPath), 'cache');
-    const bareDir = join(cacheRoot, `${pin.capsuleKappa}.git`);
-    const markerPath = join(bareDir, '.verified-kappa');
-    if (existsSync(markerPath) && readFileSync(markerPath, 'utf8').trim() === pin.capsuleKappa) {
-      return { pin, bareDir };
-    }
-
-    const tmpDir = `${bareDir}.tmp-${Date.now()}`;
-    rmSync(tmpDir, { recursive: true, force: true });
-    mkdirSync(join(tmpDir, 'objects', 'pack'), { recursive: true });
-    execFileSync('git', ['init', '--bare', '-q', tmpDir]);
-
-    const packPath = join(tmpDir, 'objects', 'pack', 'capsule.pack');
-    const packOut = createWriteStream(packPath);
-    const hasher = createHash('sha256');
-    let remaining = pin.capsuleByteLen;
-    let headerParsed = false;
-    let headerBuf = Buffer.alloc(0);
-    let meta: { head: string; refs: Record<string, string> } | null = null;
-
-    for (let i = 0; i < pin.dataShardsK; i++) {
-      const shardPath = join(this.custodyDir, pin.capsuleKappa, `shard-${i}.stch`);
-      if (!existsSync(shardPath)) {
-        rmSync(tmpDir, { recursive: true, force: true });
-        throw new Error(`refused: data shard ${i} of ${pin.name} (${pin.capsuleKappa}) is not held in custody`);
-      }
-      const raw = readFileSync(shardPath);
-      const take = Math.min(raw.byteLength - STCH2_HEADER_BYTES, remaining);
-      const slice = raw.subarray(STCH2_HEADER_BYTES, STCH2_HEADER_BYTES + take);
-      hasher.update(slice);
-      remaining -= take;
-
-      if (!headerParsed) {
-        headerBuf = Buffer.concat([headerBuf, slice]);
-        if (headerBuf.byteLength >= MAGIC_BYTES + LEN_BYTES) {
-          const magic = headerBuf.subarray(0, MAGIC_BYTES).toString('utf8');
-          if (magic !== 'VDNT_GIT_HIST_V1') {
-            rmSync(tmpDir, { recursive: true, force: true });
-            throw new Error(`refused: ${pin.name} (${pin.capsuleKappa}) is not a Verdant Git history capsule`);
-          }
-          const metaLen = Number(headerBuf.readBigUInt64BE(MAGIC_BYTES));
-          if (headerBuf.byteLength >= MAGIC_BYTES + LEN_BYTES + metaLen) {
-            meta = JSON.parse(
-              headerBuf.subarray(MAGIC_BYTES + LEN_BYTES, MAGIC_BYTES + LEN_BYTES + metaLen).toString('utf8'),
-            ) as { head: string; refs: Record<string, string> };
-            const rest = headerBuf.subarray(MAGIC_BYTES + LEN_BYTES + metaLen);
-            if (rest.byteLength > 0) packOut.write(rest);
-            headerBuf = Buffer.alloc(0);
-            headerParsed = true;
-          }
-        }
-      } else {
-        packOut.write(slice);
-      }
-    }
-    await new Promise<void>((res, rej) => packOut.end((e?: Error | null) => (e ? rej(e) : res())));
-
-    const actualKappa = hasher.digest('hex');
-    if (actualKappa !== pin.capsuleKappa || !meta) {
-      rmSync(tmpDir, { recursive: true, force: true });
-      throw new Error(`refused: held shards rebuilt ${actualKappa}, not pinned ${pin.capsuleKappa}`);
-    }
-    execFileSync('git', ['index-pack', '--strict', packPath], { cwd: tmpDir });
-    for (const [ref, sha] of Object.entries(meta.refs)) {
-      const refFile = join(tmpDir, ref);
-      mkdirSync(dirname(refFile), { recursive: true });
-      writeFileSync(refFile, `${sha}\n`);
-    }
-    writeFileSync(join(tmpDir, 'HEAD'), `ref: ${meta.head}\n`);
-    writeFileSync(join(tmpDir, '.verified-kappa'), `${pin.capsuleKappa}\n`);
-    rmSync(bareDir, { recursive: true, force: true });
-    execFileSync('mv', [tmpDir, bareDir]);
-    return { pin, bareDir };
-  }
-
   async tree(
     capsuleKappa: string,
     branch = 'refs/heads/main',
@@ -612,21 +521,22 @@ export class VerdantDiskForge {
     readonly commit: string;
     readonly paths: readonly string[];
   }> {
-    const { pin, bareDir } = await this.ensureVerifiedReadCache(capsuleKappa);
-    const commit = pin.refs[branch] ?? (HEX64_RE.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : '');
+    const wasm = await this.ensureWasm();
+    const { pin } = await this.openHistory(capsuleKappa);
+    const commit =
+      pin.refs[branch] ?? (HEX64_RE.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : '');
     if (!commit) {
       throw new Error(`refused: ${pin.name} has no branch or commit "${branch}"`);
     }
     const cleanPrefix = prefix.replace(/^\/+/, '').replace(/\/+$/, '');
-    const args = ['--git-dir', bareDir, 'ls-tree', '-r', '--name-only', commit];
-    if (cleanPrefix) args.push('--', cleanPrefix);
-    const raw = execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
+    const { reply } = this.callWasm(wasm, 'vcs_list', { commit, prefix: cleanPrefix });
+    const paths = Array.isArray(reply.paths) ? (reply.paths as string[]) : [];
     return {
       capsuleKappa: pin.capsuleKappa,
       name: pin.name,
       branch,
       commit,
-      paths: raw ? raw.split('\n') : [],
+      paths,
     };
   }
 
@@ -644,30 +554,28 @@ export class VerdantDiskForge {
     readonly byteLength: number;
     readonly bytes: Uint8Array;
   } | null> {
-    const { pin, bareDir } = await this.ensureVerifiedReadCache(capsuleKappa);
-    const commit = pin.refs[branch] ?? (HEX64_RE.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : '');
+    const wasm = await this.ensureWasm();
+    const { pin } = await this.openHistory(capsuleKappa);
+    const commit =
+      pin.refs[branch] ?? (HEX64_RE.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : '');
     if (!commit) {
       throw new Error(`refused: ${pin.name} has no branch or commit "${branch}"`);
     }
     const cleanPath = path.replace(/^\/+/, '');
-    try {
-      const buf = execFileSync('git', ['--git-dir', bareDir, 'show', `${commit}:${cleanPath}`], {
-        maxBuffer: 128 * 1024 * 1024,
-      });
-      const bytes = new Uint8Array(buf);
-      return {
-        capsuleKappa: pin.capsuleKappa,
-        name: pin.name,
-        branch,
-        commit,
-        path: cleanPath,
-        sha256: sha256Hex(bytes),
-        byteLength: bytes.byteLength,
-        bytes,
-      };
-    } catch {
+    const { reply, bytes } = this.callWasm(wasm, 'vcs_read', { commit, path: cleanPath });
+    if (reply.missing) {
       return null;
     }
+    return {
+      capsuleKappa: pin.capsuleKappa,
+      name: pin.name,
+      branch,
+      commit,
+      path: cleanPath,
+      sha256: sha256Hex(bytes),
+      byteLength: bytes.byteLength,
+      bytes,
+    };
   }
 
   async previewEdit(
@@ -784,25 +692,47 @@ export class VerdantDiskForge {
   }
 
   /**
-   * Executes Studio's own `studioGate` (`self-runtime/browser/studio-gate.mjs` + `startGateInline`)
-   * inside headless Chromium launched with `--js-flags=--stack-size=32768` so Lean's kernel runs
-   * on the page thread with a raised V8 stack. Refuses explicitly if `stitch://verdant/prismpm` is
-   * not yet held in desktop peer custody.
+   * Pure-Verdant in-browser forge write (`VE-87`, `VE-89`, `VE-95`, `VE-97`):
+   * Runs `verdant-vcs.wasm` (`vcs_open`, `vcs_list`, `vcs_read`, `vcs_commit`, `vcs_shard`)
+   * AND Studio's own `studioGate` (`self-runtime/browser/studio-gate.mjs` + `startGateInline`)
+   * completely inside headless Chromium (`--js-flags=--stack-size=32768`).
+   *
+   * Zero `git` CLI anywhere; Node acts strictly as a verified byte relay for custody shards,
+   * VE-97 prover blobs (Git SHA-1 verified), verified puts, and persisted output shards.
    */
-  async runStudioGateInHeadlessChromium(
-    candidateTree: ForgeTreeView,
-    options?: { readonly prismpmKappa?: string; readonly prismpmRef?: string },
-  ): Promise<ForgeGateResult> {
-    const prismpmKappa = (options?.prismpmKappa ?? STUDIO_PRISMPM_PIN.capsuleKappa).toLowerCase();
-    const prismpmRef = options?.prismpmRef ?? STUDIO_PRISMPM_PIN.ref;
+  private async runInBrowserForgeWrite(
+    pin: VerdantHistoryPinV2 & {
+      readonly head: string;
+      readonly refs: Record<string, string>;
+      readonly closure?: unknown;
+    },
+    req: ForgeWriteRequest,
+    fromBranch: string | null,
+    parentCommit: string,
+    preResolvedPuts: ReadonlyArray<
+      | { readonly kind: 'bytes'; readonly path: string; readonly bytes: Uint8Array }
+      | {
+          readonly kind: 'splice';
+          readonly path: string;
+          readonly sha256: string;
+          readonly baseBranch: string;
+          readonly basePath: string;
+          readonly splices: readonly ForgeByteSplice[];
+        }
+    >,
+    deletes: readonly string[],
+  ): Promise<ForgeWriteResult> {
+    const prismpmKappa = (req.prismpmKappa ?? STUDIO_PRISMPM_PIN.capsuleKappa).toLowerCase();
+    const prismpmRef = req.prismpmRef ?? STUDIO_PRISMPM_PIN.ref;
     const prismpmHeld = this.hasCompleteDataShards(prismpmKappa);
     const bin = findHeadlessChromiumBinary();
     if (!bin) {
       return {
         name: 'studio.prism-code',
-        passed: false,
-        report: { refused: 'no headless Chromium binary found for studioGate page-thread execution' },
-      };
+        ok: false,
+        refused: 'no headless Chromium binary found for in-page verdantForge + studioGate execution',
+        gates: [],
+      } as unknown as ForgeWriteResult;
     }
 
     let readPrismPmFile: (rel: string) => Promise<Uint8Array | null>;
@@ -820,7 +750,7 @@ export class VerdantDiskForge {
         return found ? found.bytes : null;
       };
     } else {
-      // VE-97: load verified `stitch://verdant/prover` (`verdant/service-slice/1`) and verify every file's Git blob SHA-1!
+      // VE-97: load verified `stitch://verdant/prover` (`verdant/service-slice/1`) and verify every file's Git blob SHA-1
       const proverCacheDir = join(dirname(this.wasmPath), 'prover');
       mkdirSync(proverCacheDir, { recursive: true });
       const sourceCachePath = join(proverCacheDir, 'source.json');
@@ -852,11 +782,15 @@ export class VerdantDiskForge {
         slice = s as ProverServiceSliceV1;
       } catch (err) {
         return {
-          name: 'studio.prism-code',
-          passed: false,
-          report: {
-            refused: `studioGate failed to load VE-97 stitch://verdant/prover slice: ${err instanceof Error ? err.message : String(err)}`,
-          },
+          ok: false,
+          refused: `studioGate failed to load VE-97 stitch://verdant/prover slice: ${err instanceof Error ? err.message : String(err)}`,
+          gates: [
+            {
+              name: 'studio.prism-code',
+              passed: false,
+              report: { refused: err instanceof Error ? err.message : String(err) },
+            },
+          ],
         };
       }
 
@@ -895,8 +829,6 @@ export class VerdantDiskForge {
     }
 
     const token = randomBytes(16).toString('hex');
-    const paths = candidateTree.list('');
-
     const MIME: Record<string, string> = {
       '.mjs': 'application/javascript; charset=utf-8',
       '.js': 'application/javascript; charset=utf-8',
@@ -912,37 +844,60 @@ export class VerdantDiskForge {
       return 'application/octet-stream';
     };
 
-    let resolveGate!: (res: ForgeGateResult) => void;
-    let rejectGate!: (err: Error) => void;
+    let resolveWrite!: (res: ForgeWriteResult) => void;
+    let rejectWrite!: (err: Error) => void;
     const gateStartMs = Date.now();
-    const gateDone = new Promise<ForgeGateResult>((res, rej) => {
-      resolveGate = res;
-      rejectGate = rej;
+    const writeDone = new Promise<ForgeWriteResult>((res, rej) => {
+      resolveWrite = res;
+      rejectWrite = rej;
     });
 
-    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-      if (url.pathname === '/gate-runner.html') {
+    const putDescriptors = preResolvedPuts.map((p, idx) =>
+      p.kind === 'bytes'
+        ? { kind: 'bytes', path: p.path, index: idx }
+        : {
+            kind: 'splice',
+            path: p.path,
+            sha256: p.sha256,
+            baseBranch: p.baseBranch,
+            basePath: p.basePath,
+            splices: p.splices,
+          },
+    );
+
+    const server = createServer(async (httpReq: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(httpReq.url ?? '/', 'http://127.0.0.1');
+
+      if (url.pathname === '/forge-runner.html') {
         if (url.searchParams.get('token') !== token) {
           res.writeHead(403).end('forbidden');
           return;
         }
+        const commitConfig = {
+          pin,
+          parentCommit,
+          branch: req.branch,
+          fromBranch,
+          message: req.message,
+          author: req.author,
+          seconds: req.time ?? Math.floor(Date.now() / 1000),
+          puts: putDescriptors,
+          deletes,
+        };
         const runnerHtml = `<!doctype html>
-<html><head><meta charset="utf-8"><title>Verdant Studio Gate</title></head>
+<html><head><meta charset="utf-8"><title>Verdant In-Page Forge</title></head>
 <body>
 <script type="module">
-import { startGateInline, studioGate } from '/candidate/self-runtime/browser/studio-gate.mjs';
 const TOKEN = ${JSON.stringify(token)};
+const CFG = ${JSON.stringify(commitConfig)};
 const LEXLEAN = ${JSON.stringify(STUDIO_LEXLEAN_PIN)};
 const KERNEL = ${JSON.stringify(STUDIO_KERNEL_PINS)};
-const base = new URL('/prismpm/sdk/npm/prism-code/', location.origin);
-const pinned = (k, encoding) => ({ url: new URL('wasm/pinned/' + k.slice(7, 9) + '/' + k.slice(9), base).href, kappa: k, encoding });
-const kernelPins = Object.fromEntries(Object.entries(KERNEL).map(([n, [k, e]]) => [n, pinned(k, e)]));
-const start = {
-  lexlean: { url: pinned(LEXLEAN, 'gzip').url, pin: { kappa: LEXLEAN, encoding: 'gzip' } },
-  kernel: URL.createObjectURL(new Blob([JSON.stringify(kernelPins)], { type: 'application/json' })),
-  base: new URL('src/', base).href,
-};
+const STCH2_HEADER = 80;
+const MAGIC_BYTES = 16;
+const LEN_BYTES = 8;
+const te = new TextEncoder();
+const td = new TextDecoder();
+
 async function postStage(stage) {
   try {
     await fetch('/gate-stage?token=' + encodeURIComponent(TOKEN) + '&stage=' + encodeURIComponent(String(stage)));
@@ -955,23 +910,236 @@ async function postResult(payload) {
     body: JSON.stringify(payload),
   });
 }
+async function sha256Hex(bytes) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+function b64ToBytes(b64) {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function applySplices(base, splices) {
+  const norm = splices.map((s) => ({
+    offset: Number(s.offset),
+    deleteLength: Number(s.deleteLength),
+    insertBytes: b64ToBytes(s.insertBase64 || ''),
+  })).sort((a, b) => a.offset - b.offset);
+  let cursor = 0;
+  const parts = [];
+  let total = 0;
+  for (const s of norm) {
+    if (s.offset < cursor || s.offset + s.deleteLength > base.byteLength) {
+      throw new Error('refused: invalid splice bounds at ' + s.offset);
+    }
+    if (s.offset > cursor) {
+      const sl = base.subarray(cursor, s.offset);
+      parts.push(sl); total += sl.byteLength;
+    }
+    if (s.insertBytes.byteLength > 0) {
+      parts.push(s.insertBytes); total += s.insertBytes.byteLength;
+    }
+    cursor = s.offset + s.deleteLength;
+  }
+  if (cursor < base.byteLength) {
+    const tail = base.subarray(cursor);
+    parts.push(tail); total += tail.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) { out.set(p, pos); pos += p.byteLength; }
+  return out;
+}
+
 try {
-  await postStage('open-gate');
-  const { worker, ready } = startGateInline(new URL('/candidate/self-runtime/browser/studio-gate-core.mjs', location.origin).href, start);
-  await ready;
-  await postStage('prover-ready');
-  const paths = await (await fetch('/candidate-list?token=' + encodeURIComponent(TOKEN))).json();
+  await postStage('wasm-instantiate');
+  const wasmBytes = new Uint8Array(await (await fetch('/verdant-vcs.wasm?token=' + encodeURIComponent(TOKEN))).arrayBuffer());
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const wasm = instance.exports;
+  const mem = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr, len);
+  function callVcs(name, json, payloads = [], args = []) {
+    const head = te.encode(JSON.stringify(json));
+    const total = 4 + head.length + payloads.reduce((n, b) => n + b.length, 0);
+    const view = mem(wasm.vcs_request_reserve(total), total);
+    new DataView(view.buffer, view.byteOffset, 4).setUint32(0, head.length, true);
+    view.set(head, 4);
+    let at = 4 + head.length;
+    for (const b of payloads) { view.set(b, at); at += b.length; }
+    const ok = wasm[name](...args);
+    const out = mem(wasm.vcs_out_ptr(), wasm.vcs_out_len());
+    const jlen = new DataView(out.buffer, out.byteOffset, 4).getUint32(0, true);
+    const reply = JSON.parse(td.decode(out.subarray(4, 4 + jlen)));
+    if (!ok) throw new Error('Refused: ' + (reply.refusal || name + ' failed'));
+    return { reply, bytes: out.slice(4 + jlen) };
+  }
+
+  await postStage('vcs-open-shards');
+  const pin = CFG.pin;
+  const shardLen = Math.ceil(pin.capsuleByteLen / pin.dataShardsK);
+  const shards = [];
+  for (let i = 0; i < pin.dataShardsK; i++) {
+    const r = await fetch('/custody/' + pin.capsuleKappa + '/shard-' + i + '.stch?token=' + encodeURIComponent(TOKEN));
+    if (!r.ok) throw new Error('Failed to fetch shard ' + i + ' (' + r.status + ')');
+    shards.push(new Uint8Array(await r.arrayBuffer()));
+  }
+  const at = (offset, len) => {
+    const out = new Uint8Array(len);
+    for (let got = 0; got < len; ) {
+      const s = Math.floor((offset + got) / shardLen);
+      const o = (offset + got) % shardLen;
+      const n = Math.min(len - got, shardLen - o);
+      out.set(shards[s].subarray(STCH2_HEADER + o, STCH2_HEADER + o + n), got);
+      got += n;
+    }
+    return out;
+  };
+  if (td.decode(at(0, MAGIC_BYTES)) !== 'VDNT_GIT_HIST_V1') {
+    throw new Error(pin.name + ' is not a Verdant Git history capsule');
+  }
+  const metaLen = Number(new DataView(at(MAGIC_BYTES, LEN_BYTES).buffer).getBigUint64(0));
+  const packStart = MAGIC_BYTES + LEN_BYTES + metaLen;
+  const packLen = pin.capsuleByteLen - packStart;
+  const dst = mem(wasm.vcs_pack_reserve(packLen), packLen);
+  for (let got = 0; got < packLen; ) {
+    const offset = packStart + got;
+    const s = Math.floor(offset / shardLen);
+    const o = offset % shardLen;
+    const n = Math.min(packLen - got, shardLen - o);
+    dst.set(shards[s].subarray(STCH2_HEADER + o, STCH2_HEADER + o + n), got);
+    got += n;
+  }
+  shards.length = 0;
+  const openRes = callVcs('vcs_open', { refs: pin.refs, head: pin.head });
+  if (String(openRes.reply.capsuleKappa || '').toLowerCase() !== pin.capsuleKappa) {
+    throw new Error('Capsule kappa mismatch: ' + openRes.reply.capsuleKappa + ' != ' + pin.capsuleKappa);
+  }
+  await postStage('vcs-opened');
+
+  const vcsRead = (commit, path) => {
+    const r = callVcs('vcs_read', { commit, path });
+    return r.reply.missing ? null : r.bytes;
+  };
+  const vcsList = (commit, prefix = '') => callVcs('vcs_list', { commit, prefix }).reply.paths || [];
+
+  // Resolve all puts in-page (verifying splice results against expected SHA-256)
+  const resolvedPuts = [];
+  for (const p of CFG.puts) {
+    if (p.kind === 'bytes') {
+      const r = await fetch('/put/' + p.index + '?token=' + encodeURIComponent(TOKEN));
+      if (!r.ok) throw new Error('Failed to fetch put ' + p.path);
+      resolvedPuts.push({ path: p.path, bytes: new Uint8Array(await r.arrayBuffer()) });
+    } else {
+      const baseCommit = pin.refs[p.baseBranch] || p.baseBranch;
+      const baseBytes = vcsRead(baseCommit, p.basePath);
+      if (!baseBytes) throw new Error('Base blob missing for splice: ' + p.basePath);
+      const spliced = applySplices(baseBytes, p.splices);
+      const actualSha = await sha256Hex(spliced);
+      if (actualSha !== p.sha256) {
+        throw new Error('Splice sha256 mismatch for ' + p.path + ': ' + actualSha + ' != ' + p.sha256);
+      }
+      resolvedPuts.push({ path: p.path, bytes: spliced });
+    }
+  }
+  const putMap = new Map(resolvedPuts.map((p) => [p.path, p.bytes]));
+  const delSet = new Set(CFG.deletes);
+
   const tree = {
-    list: (prefix = '') => !prefix ? paths : paths.filter((p) => p === prefix || p.startsWith(prefix.replace(/\\/+$/, '') + '/')),
-    read: async (path) => {
-      const r = await fetch('/candidate/' + encodeURI(path.replace(/^\\/+/, '')));
-      if (!r.ok) return null;
-      return new Uint8Array(await r.arrayBuffer());
+    read: (path) => {
+      const clean = path.replace(/^\\/+/, '');
+      if (putMap.has(clean)) return putMap.get(clean);
+      if (delSet.has(clean)) return null;
+      return vcsRead(CFG.parentCommit, clean);
+    },
+    list: (prefix = '') => {
+      const cleanPrefix = prefix.replace(/^\\/+/, '').replace(/\\/+$/, '');
+      const baseList = vcsList(CFG.parentCommit, cleanPrefix).filter((p) => !delSet.has(p));
+      const set = new Set(baseList);
+      for (const p of putMap.keys()) {
+        if (!cleanPrefix || p === cleanPrefix || p.startsWith(cleanPrefix + '/')) set.add(p);
+      }
+      return Array.from(set).sort();
     },
   };
+
+  // Load Studio's own studio-gate.mjs & studio-gate-core.mjs directly from in-page verdant-vcs.wasm tree!
+  const gateBytes = tree.read('self-runtime/browser/studio-gate.mjs');
+  const coreBytes = tree.read('self-runtime/browser/studio-gate-core.mjs');
+  if (!gateBytes || !coreBytes) throw new Error('Candidate tree missing self-runtime/browser/studio-gate*.mjs');
+  const gateModUrl = URL.createObjectURL(new Blob([gateBytes], { type: 'application/javascript' }));
+  const coreModUrl = URL.createObjectURL(new Blob([coreBytes], { type: 'application/javascript' }));
+  const { startGateInline, studioGate } = await import(gateModUrl);
+
+  const base = new URL('/prismpm/sdk/npm/prism-code/', location.origin);
+  const pinned = (k, encoding) => ({ url: new URL('wasm/pinned/' + k.slice(7, 9) + '/' + k.slice(9), base).href, kappa: k, encoding });
+  const kernelPins = Object.fromEntries(Object.entries(KERNEL).map(([n, [k, e]]) => [n, pinned(k, e)]));
+  const start = {
+    lexlean: { url: pinned(LEXLEAN, 'gzip').url, pin: { kappa: LEXLEAN, encoding: 'gzip' } },
+    kernel: URL.createObjectURL(new Blob([JSON.stringify(kernelPins)], { type: 'application/json' })),
+    base: new URL('src/', base).href,
+  };
+
+  await postStage('open-gate');
+  const { worker, ready } = startGateInline(coreModUrl, start);
+  await ready;
+  await postStage('prover-ready');
+
   const gate = studioGate({ worker, ready, onStage: (s) => { void postStage(s); } });
-  const result = await gate(tree);
-  await postResult({ ok: true, result });
+  const gateResult = await gate(tree);
+  await postStage('gate-finished:' + String(gateResult.passed));
+
+  if (!gateResult.passed) {
+    await postResult({ ok: false, gateResult });
+  } else {
+    await postStage('vcs-commit');
+    const changes = [
+      ...resolvedPuts.map((f) => ({ path: f.path, len: f.bytes.byteLength })),
+      ...CFG.deletes.map((path) => ({ path, len: null })),
+    ];
+    const commitRes = callVcs(
+      'vcs_commit',
+      {
+        branch: CFG.branch,
+        ...(CFG.fromBranch === null ? {} : { from: CFG.fromBranch }),
+        message: CFG.message,
+        identity: CFG.author,
+        seconds: CFG.seconds,
+        changes,
+      },
+      resolvedPuts.map((f) => f.bytes),
+    );
+    const nextKappa = String(commitRes.reply.capsuleKappa).toLowerCase();
+    const nextPin = {
+      ...pin,
+      capsuleKappa: nextKappa,
+      capsuleByteLen: Number(commitRes.reply.capsuleByteLen),
+      refs: commitRes.reply.refs,
+      closure: commitRes.reply.closure,
+    };
+    await postStage('vcs-shard:' + pin.totalShardsN);
+    for (let i = 0; i < pin.totalShardsN; i++) {
+      const sh = callVcs('vcs_shard', {}, [], [pin.dataShardsK, pin.totalShardsN, i]);
+      const up = await fetch('/custody-out/' + nextKappa + '/shard-' + i + '.stch?token=' + encodeURIComponent(TOKEN), {
+        method: 'POST',
+        body: sh.bytes,
+      });
+      if (!up.ok) throw new Error('Failed to store shard-' + i + ' (' + up.status + ')');
+    }
+    const pinUp = await fetch('/custody-out/' + nextKappa + '/pin.json?token=' + encodeURIComponent(TOKEN), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(nextPin, null, 2) + '\\n',
+    });
+    if (!pinUp.ok) throw new Error('Failed to store pin.json (' + pinUp.status + ')');
+    await postStage('committed:' + String(commitRes.reply.commit).slice(0, 8));
+    await postResult({
+      ok: true,
+      commit: String(commitRes.reply.commit),
+      pin: nextPin,
+      gateResult,
+    });
+  }
 } catch (err) {
   await postResult({ ok: false, error: String(err && err.stack || err && err.message || err) });
 }
@@ -981,23 +1149,71 @@ try {
         return;
       }
 
-      if (url.pathname === '/candidate-list') {
+      if (url.pathname === '/verdant-vcs.wasm') {
         if (url.searchParams.get('token') !== token) {
           res.writeHead(403).end('forbidden');
           return;
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(paths));
+        res.writeHead(200, { 'Content-Type': 'application/wasm' }).end(readFileSync(this.wasmPath));
         return;
       }
 
-      if (url.pathname.startsWith('/candidate/')) {
-        const rel = decodeURIComponent(url.pathname.slice('/candidate/'.length));
-        const bytes = candidateTree.read(rel);
-        if (!bytes) {
+      if (url.pathname.startsWith('/custody/')) {
+        if (url.searchParams.get('token') !== token) {
+          res.writeHead(403).end('forbidden');
+          return;
+        }
+        const parts = url.pathname.slice('/custody/'.length).split('/');
+        const kappa = parts[0] ?? '';
+        const file = parts[1] ?? '';
+        if (!HEX64_RE.test(kappa) || !/^(pin\.json|shard-\d+\.stch)$/.test(file)) {
+          res.writeHead(400).end('bad path');
+          return;
+        }
+        const full = join(this.custodyDir, kappa, file);
+        if (!existsSync(full)) {
           res.writeHead(404).end('not found');
           return;
         }
-        res.writeHead(200, { 'Content-Type': mimeFor(rel) }).end(Buffer.from(bytes));
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(readFileSync(full));
+        return;
+      }
+
+      if (url.pathname.startsWith('/put/')) {
+        if (url.searchParams.get('token') !== token) {
+          res.writeHead(403).end('forbidden');
+          return;
+        }
+        const idx = Number(url.pathname.slice('/put/'.length));
+        const item = preResolvedPuts[idx];
+        if (!item || item.kind !== 'bytes') {
+          res.writeHead(404).end('not found');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(Buffer.from(item.bytes));
+        return;
+      }
+
+      if (url.pathname.startsWith('/custody-out/') && httpReq.method === 'POST') {
+        if (url.searchParams.get('token') !== token) {
+          res.writeHead(403).end('forbidden');
+          return;
+        }
+        const parts = url.pathname.slice('/custody-out/'.length).split('/');
+        const kappa = parts[0] ?? '';
+        const file = parts[1] ?? '';
+        if (!HEX64_RE.test(kappa) || !/^(pin\.json|shard-\d+\.stch)$/.test(file)) {
+          res.writeHead(400).end('bad path');
+          return;
+        }
+        const chunks: Buffer[] = [];
+        httpReq.on('data', (c: Buffer) => chunks.push(c));
+        httpReq.on('end', () => {
+          const outDir = join(this.custodyDir, kappa);
+          mkdirSync(outDir, { recursive: true });
+          writeFileSync(join(outDir, file), Buffer.concat(chunks));
+          res.writeHead(200).end('ok');
+        });
         return;
       }
 
@@ -1023,52 +1239,80 @@ try {
         }
         const stage = url.searchParams.get('stage') ?? 'unknown';
         const elapsedS = Math.round((Date.now() - gateStartMs) / 1000);
-        process.stdout.write(`[studioGate +${elapsedS}s] stage=${stage}\n`);
+        process.stdout.write(`[verdantForge +${elapsedS}s] stage=${stage}\n`);
         res.writeHead(200).end('ok');
         return;
       }
 
-      if (url.pathname === '/gate-result' && req.method === 'POST') {
+      if (url.pathname === '/gate-result' && httpReq.method === 'POST') {
         if (url.searchParams.get('token') !== token) {
           res.writeHead(403).end('forbidden');
           return;
         }
         const chunks: Buffer[] = [];
-        req.on('data', (c: Buffer) => chunks.push(c));
-        req.on('end', () => {
+        httpReq.on('data', (c: Buffer) => chunks.push(c));
+        httpReq.on('end', () => {
           try {
             const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
               ok: boolean;
-              result?: ForgeGateResult;
+              commit?: string;
+              pin?: VerdantHistoryPinV2 & {
+                readonly head?: string;
+                readonly refs?: Readonly<Record<string, string>>;
+                readonly closure?: unknown;
+              };
+              gateResult?: ForgeGateResult;
               error?: string;
             };
             res.writeHead(200).end('ok');
-            if (payload.ok && payload.result) {
-              resolveGate({
-                ...payload.result,
-                report:
-                  payload.result.report && typeof payload.result.report === 'object'
-                    ? {
-                        ...(payload.result.report as Record<string, unknown>),
-                        proverSource: proverSourceLabel,
-                        v8StackSizeKiB: 32768,
-                      }
-                    : payload.result.report,
+            const annotate = (g: ForgeGateResult): ForgeGateResult => ({
+              ...g,
+              report:
+                g.report && typeof g.report === 'object'
+                  ? {
+                      ...(g.report as Record<string, unknown>),
+                      proverSource: proverSourceLabel,
+                      vcsEngine: 'in-page:verdant-vcs.wasm(VE-87/89)',
+                      v8StackSizeKiB: 32768,
+                    }
+                  : g.report,
+            });
+            if (payload.ok && payload.pin && payload.gateResult) {
+              resolveWrite({
+                ok: true,
+                pin: payload.pin,
+                commit: payload.commit,
+                parentCapsuleKappa: pin.capsuleKappa,
+                gates: [annotate(payload.gateResult)],
+              });
+            } else if (payload.gateResult) {
+              const g = annotate(payload.gateResult);
+              resolveWrite({
+                ok: false,
+                refused: `gate ${g.name} refused commit`,
+                gates: [g],
               });
             } else {
-              resolveGate({
-                name: 'studio.prism-code',
-                passed: false,
-                report: {
-                  refused: payload.error ?? 'studioGate execution failed',
-                  proverSource: proverSourceLabel,
-                  v8StackSizeKiB: 32768,
-                },
+              resolveWrite({
+                ok: false,
+                refused: payload.error ?? 'in-page verdantForge execution failed',
+                gates: [
+                  {
+                    name: 'studio.prism-code',
+                    passed: false,
+                    report: {
+                      refused: payload.error ?? 'in-page verdantForge execution failed',
+                      proverSource: proverSourceLabel,
+                      vcsEngine: 'in-page:verdant-vcs.wasm(VE-87/89)',
+                      v8StackSizeKiB: 32768,
+                    },
+                  },
+                ],
               });
             }
           } catch (err) {
             res.writeHead(400).end('bad json');
-            rejectGate(err instanceof Error ? err : new Error(String(err)));
+            rejectWrite(err instanceof Error ? err : new Error(String(err)));
           }
         });
         return;
@@ -1081,7 +1325,7 @@ try {
     const addr = server.address();
     if (!addr || typeof addr === 'string') {
       server.close();
-      throw new Error('failed to bind studioGate loopback server');
+      throw new Error('failed to bind in-page verdantForge loopback server');
     }
 
     const args = [
@@ -1090,17 +1334,17 @@ try {
       '--disable-dev-shm-usage',
       '--js-flags=--stack-size=32768',
       '--remote-debugging-port=0',
-      `http://127.0.0.1:${addr.port}/gate-runner.html?token=${token}`,
+      `http://127.0.0.1:${addr.port}/forge-runner.html?token=${token}`,
     ];
     if (!bin.includes('headless')) args.unshift('--headless=new');
     const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     const timeout = setTimeout(
-      () => rejectGate(new Error('refused: studioGate timed out after 900s')),
+      () => rejectWrite(new Error('refused: in-page verdantForge + studioGate timed out after 900s')),
       900_000,
     );
 
     try {
-      return await gateDone;
+      return await writeDone;
     } finally {
       clearTimeout(timeout);
       child.kill('SIGTERM');
@@ -1114,7 +1358,7 @@ try {
       allowMainForStudioLane: req.allowMainForStudioLane,
       authorPrismId,
     });
-    const { pin, bareDir } = await this.ensureVerifiedReadCache(req.capsuleKappa);
+    const pin = this.readPin(req.capsuleKappa);
 
     const fromBranch = req.from ?? null;
     if (fromBranch !== null && pin.refs[req.branch]) {
@@ -1124,35 +1368,62 @@ try {
     if (!parentCommit) {
       throw new Error(`refused: ${pin.name} has no branch "${fromBranch ?? req.branch}"`);
     }
+    const deletes = (req.deletes ?? []).map((d) => d.replace(/^\/+/, '')).filter(Boolean);
 
+    // Production path: 100% pure in-browser verdant-vcs.wasm + VE-97 studioGate (zero git CLI, zero Node commit)
+    if (!req.customGate) {
+      const preResolved: Array<
+        | { readonly kind: 'bytes'; readonly path: string; readonly bytes: Uint8Array }
+        | {
+            readonly kind: 'splice';
+            readonly path: string;
+            readonly sha256: string;
+            readonly baseBranch: string;
+            readonly basePath: string;
+            readonly splices: readonly ForgeByteSplice[];
+          }
+      > = [];
+      for (const p of req.puts ?? []) {
+        const cleanPath = p.path.replace(/^\/+/, '');
+        if (!cleanPath || cleanPath.includes('..')) {
+          throw new Error(`refused: invalid write path "${p.path}"`);
+        }
+        if (
+          p.base &&
+          Array.isArray(p.splices) &&
+          p.base.capsuleKappa.trim().toLowerCase() === pin.capsuleKappa
+        ) {
+          const expected = typeof p.sha256 === 'string' ? p.sha256.trim().toLowerCase() : '';
+          if (!HEX64_RE.test(expected)) {
+            throw new Error(`refused: splice put for "${cleanPath}" requires a valid 64-hex sha256`);
+          }
+          preResolved.push({
+            kind: 'splice',
+            path: cleanPath,
+            sha256: expected,
+            baseBranch: p.base.branch ?? 'refs/heads/main',
+            basePath: (p.base.path ?? cleanPath).replace(/^\/+/, ''),
+            splices: p.splices,
+          });
+        } else {
+          const resolved = await this.resolvePutBytes(p);
+          preResolved.push({ kind: 'bytes', path: resolved.path, bytes: resolved.bytes });
+        }
+      }
+      return this.runInBrowserForgeWrite(pin, req, fromBranch, parentCommit, preResolved, deletes);
+    }
+
+    // Internal test-hook path (customGate): pure verdant-vcs.wasm in-process, zero git CLI
+    const wasm = await this.ensureWasm();
+    await this.openHistory(pin.capsuleKappa);
     const resolvedPuts: Array<{ readonly path: string; readonly bytes: Uint8Array }> = [];
     for (const p of req.puts ?? []) {
       resolvedPuts.push(await this.resolvePutBytes(p));
     }
-    const deletes = (req.deletes ?? []).map((d) => d.replace(/^\/+/, '')).filter(Boolean);
     const putMap = new Map(resolvedPuts.map((p) => [p.path, p.bytes]));
     const delSet = new Set(deletes);
-
-    const basePathsRaw = execFileSync(
-      'git',
-      ['--git-dir', bareDir, 'ls-tree', '-r', '-z', '--name-only', parentCommit],
-      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-    );
-    const basePaths = basePathsRaw ? basePathsRaw.split('\0').filter(Boolean) : [];
-
-    // Materialize a read-only worktree cache for `parentCommit` ONCE (eliminates 3,000+ sequential `git show` forks!)
-    const worktreeRoot = join(dirname(this.wasmPath), 'worktrees', parentCommit);
-    const worktreeReadyMarker = join(dirname(this.wasmPath), 'worktrees', `${parentCommit}.ready`);
-    if (!existsSync(worktreeReadyMarker)) {
-      rmSync(worktreeRoot, { recursive: true, force: true });
-      mkdirSync(worktreeRoot, { recursive: true });
-      execFileSync(
-        'git',
-        ['--git-dir', bareDir, `--work-tree=${worktreeRoot}`, 'checkout', '-f', parentCommit, '--', '.'],
-        { stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 },
-      );
-      writeFileSync(worktreeReadyMarker, `${parentCommit}\n`);
-    }
+    const { reply: listReply } = this.callWasm(wasm, 'vcs_list', { commit: parentCommit, prefix: '' });
+    const basePaths = Array.isArray(listReply.paths) ? (listReply.paths as string[]) : [];
 
     const candidateTree: ForgeTreeView = {
       commit: parentCommit,
@@ -1160,23 +1431,8 @@ try {
         const clean = path.replace(/^\/+/, '');
         if (putMap.has(clean)) return putMap.get(clean)!;
         if (delSet.has(clean)) return null;
-        const full = join(worktreeRoot, clean);
-        if (existsSync(full)) {
-          try {
-            return new Uint8Array(readFileSync(full));
-          } catch {
-            // Fall through to git show
-          }
-        }
-        try {
-          return new Uint8Array(
-            execFileSync('git', ['--git-dir', bareDir, 'show', `${parentCommit}:${clean}`], {
-              maxBuffer: 128 * 1024 * 1024,
-            }),
-          );
-        } catch {
-          return null;
-        }
+        const r = this.callWasm(wasm, 'vcs_read', { commit: parentCommit, path: clean });
+        return r.reply.missing ? null : r.bytes;
       },
       list: (prefix = '') => {
         const cleanPrefix = prefix.replace(/^\/+/, '').replace(/\/+$/, '');
@@ -1194,13 +1450,7 @@ try {
       },
     };
 
-    const gateResult = req.customGate
-      ? await req.customGate(candidateTree)
-      : await this.runStudioGateInHeadlessChromium(candidateTree, {
-          prismpmKappa: req.prismpmKappa,
-          prismpmRef: req.prismpmRef,
-        });
-
+    const gateResult = await req.customGate(candidateTree);
     if (!gateResult.passed) {
       return {
         ok: false,
@@ -1209,9 +1459,6 @@ try {
       };
     }
 
-    // Only pay the WASM commit open cost AFTER studioGate has PASSED!
-    const wasm = await this.ensureWasm();
-    await this.openHistory(pin.capsuleKappa);
     const changes = [
       ...resolvedPuts.map((f) => ({ path: f.path, len: f.bytes.byteLength })),
       ...deletes.map((path) => ({ path, len: null })),
