@@ -47,7 +47,24 @@ export const STUDIO_PRISMPM_PIN = Object.freeze({
   name: 'stitch://verdant/prismpm',
   capsuleKappa: 'f4dcbade5e77a21532188a22bc2f6aece4fbb1a454f152f8cce77d0597f70afc',
   ref: '93a572d84fa4079bc612e9bed6dc38c4b3c34909',
+  proverSliceUrl: 'https://afflom.github.io/verdant-engine/prover/',
 });
+
+function gitBlobSha1Hex(bytes: Uint8Array): string {
+  return createHash('sha1')
+    .update(`blob ${bytes.byteLength}\0`)
+    .update(bytes)
+    .digest('hex');
+}
+
+interface ProverServiceSliceV1 {
+  readonly spec: 'verdant/service-slice/1';
+  readonly from: string;
+  readonly capsuleKappa: string;
+  readonly commit: string;
+  readonly prefix: string;
+  readonly files: ReadonlyArray<{ readonly path: string; readonly blob: string }>;
+}
 
 const STUDIO_LEXLEAN_PIN = 'blake3:4f302c18e02a46b0d015c57bd389a0754b301ec876aa7a637f786c4562274ecb';
 const STUDIO_KERNEL_PINS = {
@@ -779,15 +796,6 @@ export class VerdantDiskForge {
     const prismpmKappa = (options?.prismpmKappa ?? STUDIO_PRISMPM_PIN.capsuleKappa).toLowerCase();
     const prismpmRef = options?.prismpmRef ?? STUDIO_PRISMPM_PIN.ref;
     const prismpmHeld = this.hasCompleteDataShards(prismpmKappa);
-    if (!prismpmHeld.ok) {
-      return {
-        name: 'studio.prism-code',
-        passed: false,
-        report: {
-          refused: `studioGate requires stitch://verdant/prismpm (${prismpmKappa}) in peer custody (missing shards: ${prismpmHeld.missing.join(', ')})`,
-        },
-      };
-    }
     const bin = findHeadlessChromiumBinary();
     if (!bin) {
       return {
@@ -797,8 +805,94 @@ export class VerdantDiskForge {
       };
     }
 
-    const prismpmForge = new VerdantDiskForge({ custodyDir: this.custodyDir, wasmPath: this.wasmPath });
-    await prismpmForge.openHistory(prismpmKappa);
+    let readPrismPmFile: (rel: string) => Promise<Uint8Array | null>;
+    let proverSourceLabel = 'custody:stitch://verdant/prismpm';
+
+    if (prismpmHeld.ok) {
+      const prismpmForge = new VerdantDiskForge({
+        custodyDir: this.custodyDir,
+        wasmPath: this.wasmPath,
+        fetchImpl: this.fetchImpl,
+      });
+      await prismpmForge.openHistory(prismpmKappa);
+      readPrismPmFile = async (rel: string) => {
+        const found = await prismpmForge.read(prismpmKappa, prismpmRef, rel);
+        return found ? found.bytes : null;
+      };
+    } else {
+      // VE-97: load verified `stitch://verdant/prover` (`verdant/service-slice/1`) and verify every file's Git blob SHA-1!
+      const proverCacheDir = join(dirname(this.wasmPath), 'prover');
+      mkdirSync(proverCacheDir, { recursive: true });
+      const sourceCachePath = join(proverCacheDir, 'source.json');
+      let slice: ProverServiceSliceV1;
+      try {
+        let rawSlice: unknown;
+        if (existsSync(sourceCachePath)) {
+          rawSlice = JSON.parse(readFileSync(sourceCachePath, 'utf8'));
+        } else {
+          const r = await this.fetchImpl(new URL('source.json', STUDIO_PRISMPM_PIN.proverSliceUrl).href);
+          if (!r.ok) {
+            throw new Error(`HTTP ${r.status} fetching prover/source.json`);
+          }
+          const txt = await r.text();
+          rawSlice = JSON.parse(txt);
+          writeFileSync(sourceCachePath, txt);
+        }
+        const s = rawSlice as Partial<ProverServiceSliceV1>;
+        if (
+          s.spec !== 'verdant/service-slice/1' ||
+          s.capsuleKappa?.toLowerCase() !== prismpmKappa ||
+          s.commit !== prismpmRef ||
+          !Array.isArray(s.files)
+        ) {
+          throw new Error(
+            `refused: prover/source.json does not match pinned ${prismpmKappa}@${prismpmRef}`,
+          );
+        }
+        slice = s as ProverServiceSliceV1;
+      } catch (err) {
+        return {
+          name: 'studio.prism-code',
+          passed: false,
+          report: {
+            refused: `studioGate failed to load VE-97 stitch://verdant/prover slice: ${err instanceof Error ? err.message : String(err)}`,
+          },
+        };
+      }
+
+      const slicePrefix = slice.prefix || 'sdk/npm/prism-code/';
+      const blobByRel = new Map(slice.files.map((f) => [f.path, f.blob.toLowerCase()]));
+      proverSourceLabel = `VE-97:stitch://verdant/prover(${slice.files.length} blobs)`;
+
+      readPrismPmFile = async (rel: string) => {
+        const clean = rel.replace(/^\/+/, '');
+        if (!clean.startsWith(slicePrefix)) return null;
+        const inner = clean.slice(slicePrefix.length);
+        const expectedBlob = blobByRel.get(inner);
+        if (!expectedBlob) return null;
+        const cachedFile = join(proverCacheDir, inner);
+        if (existsSync(cachedFile)) {
+          const cachedBytes = new Uint8Array(readFileSync(cachedFile));
+          if (gitBlobSha1Hex(cachedBytes) === expectedBlob) {
+            return cachedBytes;
+          }
+        }
+        const r = await this.fetchImpl(new URL(inner, STUDIO_PRISMPM_PIN.proverSliceUrl).href);
+        if (!r.ok) {
+          throw new Error(`refused: prover blob ${inner} fetch failed (${r.status})`);
+        }
+        const fetchedBytes = new Uint8Array(await r.arrayBuffer());
+        const actualBlob = gitBlobSha1Hex(fetchedBytes);
+        if (actualBlob !== expectedBlob) {
+          throw new Error(
+            `refused: prover blob ${inner} Git SHA-1 mismatch (${actualBlob} != ${expectedBlob})`,
+          );
+        }
+        mkdirSync(dirname(cachedFile), { recursive: true });
+        writeFileSync(cachedFile, fetchedBytes);
+        return fetchedBytes;
+      };
+    }
 
     const token = randomBytes(16).toString('hex');
     const paths = candidateTree.list('');
@@ -900,12 +994,16 @@ try {
 
       if (url.pathname.startsWith('/prismpm/')) {
         const rel = decodeURIComponent(url.pathname.slice('/prismpm/'.length));
-        const found = await prismpmForge.read(prismpmKappa, prismpmRef, rel);
-        if (!found) {
-          res.writeHead(404).end('not found');
-          return;
+        try {
+          const bytes = await readPrismPmFile(rel);
+          if (!bytes) {
+            res.writeHead(404).end('not found');
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': mimeFor(rel) }).end(Buffer.from(bytes));
+        } catch (err) {
+          res.writeHead(502).end(err instanceof Error ? err.message : String(err));
         }
-        res.writeHead(200, { 'Content-Type': mimeFor(rel) }).end(Buffer.from(found.bytes));
         return;
       }
 
@@ -925,12 +1023,26 @@ try {
             };
             res.writeHead(200).end('ok');
             if (payload.ok && payload.result) {
-              resolveGate(payload.result);
+              resolveGate({
+                ...payload.result,
+                report:
+                  payload.result.report && typeof payload.result.report === 'object'
+                    ? {
+                        ...(payload.result.report as Record<string, unknown>),
+                        proverSource: proverSourceLabel,
+                        v8StackSizeKiB: 32768,
+                      }
+                    : payload.result.report,
+              });
             } else {
               resolveGate({
                 name: 'studio.prism-code',
                 passed: false,
-                report: { refused: payload.error ?? 'studioGate execution failed' },
+                report: {
+                  refused: payload.error ?? 'studioGate execution failed',
+                  proverSource: proverSourceLabel,
+                  v8StackSizeKiB: 32768,
+                },
               });
             }
           } catch (err) {
@@ -962,8 +1074,8 @@ try {
     if (!bin.includes('headless')) args.unshift('--headless=new');
     const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     const timeout = setTimeout(
-      () => rejectGate(new Error('refused: studioGate timed out after 180s')),
-      180_000,
+      () => rejectGate(new Error('refused: studioGate timed out after 300s')),
+      300_000,
     );
 
     try {
