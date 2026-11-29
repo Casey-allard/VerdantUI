@@ -14,7 +14,7 @@
  */
 
 import { execSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
@@ -215,8 +215,44 @@ async function runCli(): Promise<void> {
     pushReceipt(target, 0, 'staged');
     if (target === 'github-mirror') {
       try {
-        console.log(`verdant-release: deploying prebuilt mirror release v${pkg.version} to github-mirror...`);
+        console.log(`verdant-release: deploying verified dist directly to main /docs (zero GitHub Actions workflows)...`);
+        const distDir = join(cwd, 'dist');
+        const docsDir = join(cwd, 'docs');
+        mkdirSync(docsDir, { recursive: true });
+        // Clear previous static bundle outputs in docs/ while preserving generated governance markdown docs (*.md)
+        for (const entry of readdirSync(docsDir)) {
+          if (entry.endsWith('.md')) continue;
+          rmSync(join(docsDir, entry), { recursive: true, force: true });
+        }
+        // Copy verified dist/ into docs/ (skipping Vite build metadata dir `.vite`)
+        for (const entry of readdirSync(distDir)) {
+          if (entry === '.vite') continue;
+          cpSync(join(distDir, entry), join(docsDir, entry), { recursive: true });
+        }
+        writeFileSync(join(docsDir, '.nojekyll'), '');
+        execSync('git add docs', { cwd, stdio: 'inherit' });
+        const stagedDiff = execSync('git diff --cached --name-only -- docs', {
+          cwd,
+          encoding: 'utf8',
+        }).trim();
+        if (stagedDiff.length > 0) {
+          execSync(
+            `git commit -m "release(mirror): publish verified v${pkg.version} (${pinId}) to main /docs"`,
+            { cwd, stdio: 'inherit' },
+          );
+        }
         execSync('git push origin main', { cwd, stdio: 'inherit' });
+        // Set GitHub Pages target state directly to serve main /docs with zero GitHub Actions workflows
+        try {
+          execSync(
+            `gh api -X PUT repos/afflom/VerdantUI/pages -f build_type=legacy -f 'source[branch]=main' -f 'source[path]=/docs'`,
+            { cwd, stdio: 'pipe' },
+          );
+        } catch (pagesErr) {
+          console.warn(
+            `verdant-release: note — could not update GitHub Pages API target (${pagesErr instanceof Error ? pagesErr.message : String(pagesErr)})`,
+          );
+        }
         if (pushTag) {
           const tag = `v${pkg.version}`;
           execSync(`git tag -f ${tag} && git push origin ${tag}`, { cwd, stdio: 'inherit' });

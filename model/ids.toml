@@ -410,9 +410,9 @@ evidence = "src/engine/vramBackingStore.ts"
 id = "VUI-PAGES-01"
 level = "open"
 suite = "verdant-ui"
-statement = "Subpath-safe GitHub Pages static bundle with commit-pinned fast CD workflow and enforced performance budgets"
+statement = "Subpath-safe GitHub Pages static bundle deployed directly from main /docs by Verdant release deployer (zero GitHub Actions workflows) with enforced performance budgets"
 owner = "scripts/assemble-pages.ts"
-evidence = ".github/workflows/pages.yml"
+evidence = "scripts/mirror-publish.ts"
 
 [[id]]
 id = "VUI-DEDUP-01"

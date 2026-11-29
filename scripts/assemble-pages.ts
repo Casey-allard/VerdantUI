@@ -401,7 +401,7 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
       disabledProviders: [...DISABLED_DEFAULT_GGML_PROVIDERS],
       crossOriginIsolationWorker: './coi-serviceworker.js',
     },
-    workflow: `${repoUrl}/actions/workflows/pages.yml`,
+    deployMode: 'direct-main-docs',
   };
   writeFileSync(join(distDir, 'app.json'), `${JSON.stringify(appManifest, null, 2)}\n`);
 

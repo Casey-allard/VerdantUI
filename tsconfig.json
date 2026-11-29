@@ -29,5 +29,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "exclude": ["dist"]
+  "exclude": ["dist", "docs"]
 }
