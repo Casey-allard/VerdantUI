@@ -524,5 +524,25 @@ describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
     const rebuiltKernel = await peerB.rebuildCapsule(kernelPin.capsuleKappa);
     assert.deepEqual(rebuiltKernel, kernelPayload);
     assert.equal(peerB.pinOf(extraPin.capsuleKappa), null);
+
+    // Re-subscribing to the same catalog name cleanly drops stale kernel kappa and adopts the new one
+    const nextKernelKappa = 'd4feea173d3c1fb5b71bc16f2cb4cba7a1d87022facb6a45595ad6ad665ebb20';
+    peerB.subscribe({
+      spec: 'verdant/catalog-pin/1',
+      name: 'stitch://verdant/studio-catalog',
+      kernel: { name: 'stitch://verdant/engine', capsuleKappa: nextKernelKappa, visibility: 'shared' },
+      entries: [
+        { name: 'stitch://verdant/studio', capsuleKappa: studioPin.capsuleKappa, visibility: 'shared' },
+      ],
+    });
+    assert.equal(peerB.wants(kernelPin.capsuleKappa), false);
+    assert.equal(peerB.wants(nextKernelKappa), true);
+    assert.equal(peerB.wants(studioPin.capsuleKappa), true);
+    assert.equal(peerB.subscribedCatalogs().length, 1);
+
+    // Dynamic quota upgrade admits multi-hundred-MB budgets cleanly
+    peerB.budget.setLimits({ storageBytes: 4 * 1024 ** 3, transferBytes: 4 * 1024 ** 3, requests: 65_536 });
+    assert.equal(peerB.budget.limits.storageBytes, 4 * 1024 ** 3);
+    assert.equal(peerB.budget.limits.requests, 65_536);
   });
 });

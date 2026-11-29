@@ -28,6 +28,7 @@ export const STCH2_HEADER_BYTES = 80;
 export const OPFS_KERNEL_ROOT = 'verdant-kernel-v1' as const;
 
 const KERNEL_SEND_HIGH_BYTES = 1024 * 1024;
+const KERNEL_SEND_LOW_BYTES = 256 * 1024;
 const KERNEL_IDLE_MS = 60_000;
 const GF256_POLY_LOW = 0x1d; // x^8 + x^4 + x^3 + x^2 + 1 (0x11d), exact match to verdant-engine
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -690,6 +691,14 @@ export interface ResourceAdmissionBudget {
     readonly storageBytes: number;
     readonly computeSteps: number;
   };
+  setLimits(
+    overrides: Partial<{
+      requests: number;
+      transferBytes: number;
+      storageBytes: number;
+      computeSteps: number;
+    }>,
+  ): void;
   reserve(cost: {
     readonly requests?: number;
     readonly transferBytes?: number;
@@ -722,6 +731,32 @@ export function createResourceAdmissionLedger(
 
   return {
     limits,
+    setLimits(next) {
+      if (typeof next.requests === 'number' && Number.isFinite(next.requests) && next.requests > 0) {
+        limits.requests = Math.floor(next.requests);
+      }
+      if (
+        typeof next.transferBytes === 'number' &&
+        Number.isFinite(next.transferBytes) &&
+        next.transferBytes > 0
+      ) {
+        limits.transferBytes = Math.floor(next.transferBytes);
+      }
+      if (
+        typeof next.storageBytes === 'number' &&
+        Number.isFinite(next.storageBytes) &&
+        next.storageBytes > 0
+      ) {
+        limits.storageBytes = Math.floor(next.storageBytes);
+      }
+      if (
+        typeof next.computeSteps === 'number' &&
+        Number.isFinite(next.computeSteps) &&
+        next.computeSteps > 0
+      ) {
+        limits.computeSteps = Math.floor(next.computeSteps);
+      }
+    },
     reserve(cost = {}) {
       const req = Math.max(0, Number(cost.requests ?? 0));
       const tx = Math.max(0, Number(cost.transferBytes ?? 0));
@@ -854,7 +889,9 @@ export interface KernelCustody {
   inventory(): readonly KernelInventoryEntry[];
   subscribe(catalogPinInput: string | CatalogPin): CatalogPin;
   subscribeCapsule(capsuleKappa: string): void;
+  unsubscribeCapsule(capsuleKappa: string): void;
   wants(capsuleKappa: string): boolean;
+  subscribedCatalogs(): readonly CatalogPin[];
   subscribedKappas(): readonly string[];
   rebuildCapsule(capsuleKappa: string): Promise<Uint8Array>;
 }
@@ -868,7 +905,20 @@ export function createKernelCustody(options?: {
   const budget = createResourceAdmissionLedger(options?.budgetOverrides);
   const pins = new Map<string, VerdantHistoryPinV2>();
   const shards = new Map<string, Map<number, Uint8Array>>();
+  const catalogs = new Map<string, CatalogPin>();
+  const explicitSubscribed = new Set<string>();
   const subscribed = new Set<string>();
+
+  const recomputeSubscribed = () => {
+    subscribed.clear();
+    for (const k of explicitSubscribed) subscribed.add(k);
+    for (const c of catalogs.values()) {
+      subscribed.add(c.kernel.capsuleKappa.toLowerCase());
+      for (const entry of c.entries) {
+        subscribed.add(entry.capsuleKappa.toLowerCase());
+      }
+    }
+  };
 
   const emit = (kind: string, detail: Record<string, unknown>) => {
     try {
@@ -998,10 +1048,16 @@ export function createKernelCustody(options?: {
 
   function subscribe(catalogPinInput: string | CatalogPin): CatalogPin {
     const c = parseCatalogPin(catalogPinInput as string | Record<string, unknown>);
-    subscribed.add(c.kernel.capsuleKappa.toLowerCase());
-    for (const entry of c.entries) {
-      subscribed.add(entry.capsuleKappa.toLowerCase());
+    const prev = catalogs.get(c.name);
+    if (prev) {
+      // Remove any stale kappas that were previously pinned by this catalog from explicitSubscribed too
+      explicitSubscribed.delete(prev.kernel.capsuleKappa.toLowerCase());
+      for (const entry of prev.entries) {
+        explicitSubscribed.delete(entry.capsuleKappa.toLowerCase());
+      }
     }
+    catalogs.set(c.name, c);
+    recomputeSubscribed();
     emit('catalog-subscribed', {
       name: c.name,
       kernelKappa: c.kernel.capsuleKappa,
@@ -1015,8 +1071,15 @@ export function createKernelCustody(options?: {
     if (!HEX64_RE.test(clean)) {
       throw new Error(`refused: invalid capsule kappa ${capsuleKappa}`);
     }
-    subscribed.add(clean);
+    explicitSubscribed.add(clean);
+    recomputeSubscribed();
     emit('capsule-subscribed', { capsuleKappa: clean });
+  }
+
+  function unsubscribeCapsule(capsuleKappa: string): void {
+    const clean = capsuleKappa.trim().toLowerCase();
+    explicitSubscribed.delete(clean);
+    recomputeSubscribed();
   }
 
   return {
@@ -1034,7 +1097,9 @@ export function createKernelCustody(options?: {
     inventory,
     subscribe,
     subscribeCapsule,
+    unsubscribeCapsule,
     wants: (kappa) => subscribed.has(kappa.toLowerCase()),
+    subscribedCatalogs: () => Array.from(catalogs.values()),
     subscribedKappas: () => Array.from(subscribed),
     rebuildCapsule,
   };
@@ -1047,6 +1112,7 @@ export function createKernelCustody(options?: {
 
 export interface KernelDataChannelLike {
   readonly bufferedAmount?: number;
+  bufferedAmountLowThreshold?: number;
   send(data: string | Uint8Array): void;
   addEventListener(type: string, listener: (evt: { data: unknown }) => void, opts?: { once?: boolean }): void;
 }
@@ -1093,6 +1159,13 @@ export function attachKernelChannel(
   let remoteInv: KernelInventoryEntry[] = [];
   let sending = Promise.resolve();
 
+  if ('bufferedAmountLowThreshold' in channel) {
+    try {
+      channel.bufferedAmountLowThreshold = KERNEL_SEND_LOW_BYTES;
+    } catch {
+      // Read-only mock channel
+    }
+  }
   const sendJson = (obj: Record<string, unknown>) => channel.send(JSON.stringify(obj));
   const drained = () =>
     (channel.bufferedAmount ?? 0) <= KERNEL_SEND_HIGH_BYTES
@@ -1281,9 +1354,20 @@ export function attachKernelChannel(
       const mine = new Set(
         custody.inventory().find((e) => e.capsuleKappa === pin.capsuleKappa)?.held ?? [],
       );
+      // Prefer systematic data shards 0..k-1 first, then parity shards if still < k held
       for (let index = 0; index < pin.dataShardsK; index++) {
         if (!mine.has(index) && entry.held.includes(index)) {
           got.push(await want(pin.capsuleKappa, index));
+          mine.add(index);
+        }
+      }
+      if (mine.size < pin.dataShardsK) {
+        for (const index of entry.held) {
+          if (mine.size >= pin.dataShardsK) break;
+          if (!mine.has(index) && index >= pin.dataShardsK && index < pin.totalShardsN) {
+            got.push(await want(pin.capsuleKappa, index));
+            mine.add(index);
+          }
         }
       }
     }

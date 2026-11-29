@@ -2,14 +2,15 @@
  * Always-On VerdantUI Browser Hosting Peer (`src/engine/verdantHostingPeer.ts`)
  *
  * Turns every open VerdantUI browser tab into an active `VE-82..86` Verdant hosting peer:
- *   1. Holds verified `STCH2_RS` 4-of-8 shards in OPFS (`verdant-kernel-v1/<capsuleKappa>/`)
- *      bounded by origin storage quota (`navigator.storage.estimate()`).
- *   2. Subscribes to `stitch://verdant/studio-catalog` (`verdant/catalog-pin/1`) and any
- *      capsule kappas announced via live `frame-update` events on the Stitch Identity Stream
- *      (including `stitch://verdant/engine` `875e0601…` and `stitch://verdant/studio` `d2976ed6…`).
- *   3. Exposes `window.verdantKernel` with exact `afflom/verdant-engine/kernel/kernel-page.mjs`
- *      parity (`invite`, `accept`, `subscribe`, `subscribeCapsule`, `inventory`, `wants`,
- *      `subscribedKappas`, `rebuildCapsule`).
+ *   1. Holds verified `STCH2_RS` shards in OPFS (`verdant-kernel-v1/<capsuleKappa>/`)
+ *      bounded dynamically by origin storage quota (`navigator.storage.estimate()`),
+ *      matching `afflom/verdant-engine/site/kernel/kernel-page.mjs`.
+ *   2. Subscribes dynamically to `verdant/catalog-pin/1` documents (such as
+ *      `stitch://verdant/studio-catalog`) announced via live `frame-update` events on the
+ *      Stitch Identity Stream, cleanly replacing stale catalog kappas with no hardcoded seeds.
+ *   3. Exposes `window.verdantKernel` with exact `afflom/verdant-engine/site/kernel/kernel-page.mjs`
+ *      parity (`invite`, `accept`, `subscribe`, `subscribeCapsule`, `inventory`, `catalogs`,
+ *      `wants`, `subscribedKappas`, `rebuildCapsule`).
  *   4. Bridges WebRTC `verdant-kernel-v1` JSEP offers/answers automatically over Stitch
  *      (`verdant/kernel-signal/1`) as well as manual invite/accept pairing in Settings.
  */
@@ -24,20 +25,17 @@ import {
 } from './stitchKernelCustody';
 import { getVerdantStitchSyncClient } from './verdantStitchSync';
 
-/** Canonical `stitch://verdant/studio-catalog` seed heads shared by Studio (`evt-31a3ebb9249e` / `evt-576767047bcb`). */
-export const STUDIO_CATALOG_SEED_KAPPAS = {
-  engine: '875e0601c3cf31400b37132a3c5e3fb2257d9de0e5331a3906fea16dc2b73890',
-  studio: 'd2976ed61127b0a8669af4ea319d5fab12e4fa98699bd9a3a9f876b0044f7fa1',
-} as const;
-
-const SUBSCRIPTIONS_STORAGE_KEY = 'verdant_hosted_catalog_subscriptions_v1';
+const CATALOGS_STORAGE_KEY = 'verdant_hosted_catalogs_v2';
+const LEGACY_SUBSCRIPTIONS_KEY = 'verdant_hosted_catalog_subscriptions_v1';
 const HEX64_GLOBAL_RE = /\b[0-9a-f]{64}\b/gi;
 
 export interface VerdantHostingSnapshot {
   readonly restored: boolean;
   readonly inventory: readonly KernelInventoryEntry[];
+  readonly catalogs: readonly CatalogPin[];
   readonly subscribedKappas: readonly string[];
   readonly peerConnected: boolean;
+  readonly quotaBytes: number | null;
   readonly lastEvent: string | null;
 }
 
@@ -47,6 +45,7 @@ export interface VerdantKernelWindowApi {
   subscribe(catalogPinText: string | CatalogPin): CatalogPin;
   subscribeCapsule(capsuleKappa: string): void;
   inventory(): readonly KernelInventoryEntry[];
+  catalogs(): readonly CatalogPin[];
   wants(capsuleKappa: string): boolean;
   subscribedKappas(): readonly string[];
   rebuildCapsule(capsuleKappa: string): Promise<Uint8Array>;
@@ -58,14 +57,21 @@ declare global {
   }
 }
 
+interface PersistedSubscriptionsV2 {
+  readonly catalogs?: readonly CatalogPin[];
+  readonly explicitKappas?: readonly string[];
+}
+
 export class VerdantHostingPeer {
   readonly custody: KernelCustody;
   private listeners = new Set<() => void>();
   private pc: RTCPeerConnection | null = null;
   private restored = false;
   private peerConnected = false;
+  private quotaBytes: number | null = null;
   private lastEvent: string | null = null;
   private seenFrameIds = new Set<string>();
+  private explicitKappas = new Set<string>();
   private snapshot: VerdantHostingSnapshot;
 
   constructor() {
@@ -78,9 +84,6 @@ export class VerdantHostingPeer {
       },
     });
 
-    // Seed Studio catalog kernel + latest Studio head immediately
-    this.custody.subscribeCapsule(STUDIO_CATALOG_SEED_KAPPAS.engine);
-    this.custody.subscribeCapsule(STUDIO_CATALOG_SEED_KAPPAS.studio);
     this.loadSavedSubscriptions();
     this.snapshot = this.buildSnapshot();
 
@@ -92,13 +95,32 @@ export class VerdantHostingPeer {
   private loadSavedSubscriptions(): void {
     if (typeof localStorage === 'undefined') return;
     try {
-      const saved = JSON.parse(localStorage.getItem(SUBSCRIPTIONS_STORAGE_KEY) || '[]') as string[];
-      if (Array.isArray(saved)) {
-        for (const k of saved) {
-          if (typeof k === 'string' && /^[0-9a-f]{64}$/i.test(k)) {
-            this.custody.subscribeCapsule(k);
+      const rawV2 = localStorage.getItem(CATALOGS_STORAGE_KEY);
+      if (rawV2) {
+        const saved = JSON.parse(rawV2) as PersistedSubscriptionsV2;
+        if (Array.isArray(saved.catalogs)) {
+          for (const cat of saved.catalogs) {
+            try {
+              this.custody.subscribe(cat);
+            } catch {
+              // Skip invalid saved catalog
+            }
           }
         }
+        if (Array.isArray(saved.explicitKappas)) {
+          for (const k of saved.explicitKappas) {
+            if (typeof k === 'string' && /^[0-9a-f]{64}$/i.test(k)) {
+              const lower = k.toLowerCase();
+              this.explicitKappas.add(lower);
+              this.custody.subscribeCapsule(lower);
+            }
+          }
+        }
+        return;
+      }
+      // One-time cleanup of legacy v1 flat kappa cache (which may hold stale pre-catalog seeds)
+      if (localStorage.getItem(LEGACY_SUBSCRIPTIONS_KEY)) {
+        localStorage.removeItem(LEGACY_SUBSCRIPTIONS_KEY);
       }
     } catch {
       // Ignore corrupt storage
@@ -108,10 +130,11 @@ export class VerdantHostingPeer {
   private saveSubscriptions(): void {
     if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem(
-        SUBSCRIPTIONS_STORAGE_KEY,
-        JSON.stringify(this.custody.subscribedKappas()),
-      );
+      const payload: PersistedSubscriptionsV2 = {
+        catalogs: this.custody.subscribedCatalogs(),
+        explicitKappas: Array.from(this.explicitKappas),
+      };
+      localStorage.setItem(CATALOGS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore quota
     }
@@ -121,8 +144,10 @@ export class VerdantHostingPeer {
     return {
       restored: this.restored,
       inventory: this.custody.inventory(),
+      catalogs: this.custody.subscribedCatalogs(),
       subscribedKappas: this.custody.subscribedKappas(),
       peerConnected: this.peerConnected,
+      quotaBytes: this.quotaBytes,
       lastEvent: this.lastEvent,
     };
   }
@@ -149,6 +174,11 @@ export class VerdantHostingPeer {
 
   subscribeCatalog(catalogPinInput: string | CatalogPin): CatalogPin {
     const parsed = this.custody.subscribe(catalogPinInput);
+    // Drop any explicit kappas now superseded by this catalog's previous or current pin
+    const active = new Set(this.custody.subscribedKappas());
+    for (const k of Array.from(this.explicitKappas)) {
+      if (!active.has(k)) this.explicitKappas.delete(k);
+    }
     this.saveSubscriptions();
     this.lastEvent = `Subscribed to ${parsed.name} (${parsed.entries.length + 1} capsules)`;
     this.recompute();
@@ -156,7 +186,9 @@ export class VerdantHostingPeer {
   }
 
   subscribeCapsule(capsuleKappa: string): void {
-    this.custody.subscribeCapsule(capsuleKappa);
+    const lower = capsuleKappa.trim().toLowerCase();
+    this.custody.subscribeCapsule(lower);
+    this.explicitKappas.add(lower);
     this.saveSubscriptions();
     this.recompute();
   }
@@ -252,27 +284,33 @@ export class VerdantHostingPeer {
         if (ev.kind !== 'frame-update' || this.seenFrameIds.has(ev.id)) continue;
         this.seenFrameIds.add(ev.id);
 
-        // 1. If frame-update carries a strict VE-86 catalogPin object, subscribe to the whole catalog
+        // 1. Authoritative VE-86 catalogPin replaces any previous pin for the same catalog name
         if (ev.data?.catalogPin && typeof ev.data.catalogPin === 'object') {
           try {
             this.custody.subscribe(ev.data.catalogPin as CatalogPin);
             changed = true;
+            continue;
           } catch {
-            // Ignore non-catalog data
+            // Fall through to single-kappa extraction if not a valid CatalogPin
           }
         }
-        // 2. Also subscribe to any 64-hex capsule kappa mentioned in frame-update body or data
-        const matches = ev.body.match(HEX64_GLOBAL_RE) ?? [];
-        for (const kappa of matches) {
-          if (!this.custody.wants(kappa)) {
-            this.custody.subscribeCapsule(kappa);
-            changed = true;
-          }
-        }
+        // 2. Single-capsule frame-update fallback (only when no full CatalogPin is attached)
         if (typeof ev.data?.kernelKappa === 'string' && /^[0-9a-f]{64}$/i.test(ev.data.kernelKappa)) {
-          if (!this.custody.wants(ev.data.kernelKappa)) {
-            this.custody.subscribeCapsule(ev.data.kernelKappa);
+          const lower = ev.data.kernelKappa.toLowerCase();
+          if (!this.custody.wants(lower)) {
+            this.custody.subscribeCapsule(lower);
+            this.explicitKappas.add(lower);
             changed = true;
+          }
+        } else {
+          const matches = ev.body.match(HEX64_GLOBAL_RE) ?? [];
+          for (const kappa of matches) {
+            const lower = kappa.toLowerCase();
+            if (!this.custody.wants(lower)) {
+              this.custody.subscribeCapsule(lower);
+              this.explicitKappas.add(lower);
+              changed = true;
+            }
           }
         }
       }
@@ -289,6 +327,22 @@ export class VerdantHostingPeer {
     } catch {
       // Optional
     }
+    // Bound custody dynamically by the origin's storage quota (matching kernel-page.mjs)
+    // so multi-hundred-MB capsules like Studio (~962 MB, 21 shards) are admitted cleanly.
+    try {
+      const est = await navigator.storage?.estimate?.();
+      if (est?.quota && est.quota > 0) {
+        this.quotaBytes = est.quota;
+        this.custody.budget.setLimits({
+          storageBytes: est.quota,
+          transferBytes: est.quota,
+          requests: Math.max(65_536, this.custody.budget.limits.requests),
+        });
+      }
+    } catch {
+      // Keep safe defaults when storage.estimate() is unavailable
+    }
+
     try {
       await this.custody.restore();
     } catch {
@@ -296,13 +350,14 @@ export class VerdantHostingPeer {
     }
     this.restored = true;
 
-    // Expose exact `verdant-engine/kernel/kernel-page.mjs` window API so hosting peers can connect directly
+    // Expose exact `verdant-engine/site/kernel/kernel-page.mjs` window API so hosting peers can connect directly
     window.verdantKernel = {
       invite: () => this.invite(),
       accept: (desc) => this.accept(desc),
       subscribe: (text) => this.subscribeCatalog(text),
       subscribeCapsule: (kappa) => this.subscribeCapsule(kappa),
       inventory: () => this.custody.inventory(),
+      catalogs: () => this.custody.subscribedCatalogs(),
       wants: (kappa) => this.custody.wants(kappa),
       subscribedKappas: () => this.custody.subscribedKappas(),
       rebuildCapsule: (kappa) => this.custody.rebuildCapsule(kappa),
