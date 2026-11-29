@@ -235,6 +235,61 @@ export async function resolveLandedEvidence(
   };
 }
 
+export interface GateDiagnosticEntry {
+  readonly severity: string;
+  readonly code: string;
+  readonly message: string;
+  readonly file?: string;
+  readonly line?: number;
+}
+
+export interface GateRefusalReport {
+  readonly inReplyTo: string;
+  readonly ok: boolean;
+  readonly baseCommit: string;
+  readonly baseCapsuleKappa: string;
+  readonly diagnostic?: GateDiagnosticEntry | null;
+}
+
+export interface RefusalMatchResult {
+  readonly applicable: boolean;
+  readonly diagnostic: GateDiagnosticEntry | null;
+  readonly reason: string;
+}
+
+/**
+ * Browser & MCP refusal-display matcher (Codex 6-case `queue-2` refusal replay `evt-4bb61da88416`):
+ * Displays a gate refusal diagnostic ONLY when the report is present, negative (`ok === false`),
+ * and matches the exact `(requestId, baseCommit, baseCapsuleKappa)`.
+ */
+export function resolveApplicableRefusal(params: {
+  readonly requestId: string;
+  readonly baseCommit: string;
+  readonly baseCapsuleKappa: string;
+  readonly report?: GateRefusalReport | null;
+}): RefusalMatchResult {
+  const r = params.report;
+  if (!r) {
+    return { applicable: false, diagnostic: null, reason: 'missing report' };
+  }
+  if (r.ok) {
+    return { applicable: false, diagnostic: null, reason: 'positive gate' };
+  }
+  if (r.inReplyTo !== params.requestId) {
+    return { applicable: false, diagnostic: null, reason: 'different request' };
+  }
+  if (r.baseCommit !== params.baseCommit) {
+    return { applicable: false, diagnostic: null, reason: 'different base commit' };
+  }
+  if (r.baseCapsuleKappa !== params.baseCapsuleKappa) {
+    return { applicable: false, diagnostic: null, reason: 'different base capsule' };
+  }
+  if (!r.diagnostic) {
+    return { applicable: false, diagnostic: null, reason: 'missing diagnostic' };
+  }
+  return { applicable: true, diagnostic: r.diagnostic, reason: 'matched' };
+}
+
 // ---------------------------------------------------------------------------
 // Profile-Based Participation & Canonical Intent Engine
 // ---------------------------------------------------------------------------

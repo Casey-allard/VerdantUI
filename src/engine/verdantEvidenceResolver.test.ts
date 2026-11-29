@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import {
   ResidentParticipationEvaluator,
+  resolveApplicableRefusal,
   resolveLandedEvidence,
   type ParticipantProfile,
 } from './verdantEvidenceResolver';
@@ -428,5 +429,57 @@ describe('verdantEvidenceResolver + Codex 8-case replay fixture (evt-9522ff1a326
     assert.equal(history[1].attribution.profileRevision, 2);
     assert.notEqual(history[0].attribution.profileCompositionDigest, history[1].attribution.profileCompositionDigest);
     assert.equal(first.action?.attribution.profileRevision, 1);
+  });
+
+  it('passes all 6 queue-2 refusal replay cases (Codex evt-4bb61da88416) on the real main-4b LLT4001 diagnostic', () => {
+    const request = {
+      requestId: 'env-832ec09f0da6',
+      baseCommit: 'aa63bcf5ae76327309e5e737fb2281938c64bdaa',
+      baseCapsuleKappa: '0f33a44dee6b36aafa7cc0d0ccbe49fb5e405c4ebf28033a854748029ca9a4f9',
+    };
+    const diagnostic = {
+      severity: 'error',
+      code: 'LLT4001',
+      message: 'phase link: invalid declaration name `admit`',
+      file: 'src/Studio/Envelope.lex.tex',
+      line: 8,
+    };
+    const matchingReport = {
+      inReplyTo: request.requestId,
+      ok: false,
+      baseCommit: request.baseCommit,
+      baseCapsuleKappa: request.baseCapsuleKappa,
+      diagnostic,
+    };
+
+    // 1. Matching request displays exact diagnostic
+    const c1 = resolveApplicableRefusal({ ...request, report: matchingReport });
+    assert.equal(c1.applicable, true);
+    assert.deepEqual(c1.diagnostic, diagnostic);
+
+    // 2. Different request -> no applicable refusal
+    const c2 = resolveApplicableRefusal({ ...request, report: { ...matchingReport, inReplyTo: 'env-other' } });
+    assert.equal(c2.applicable, false);
+    assert.equal(c2.diagnostic, null);
+
+    // 3. Different base commit -> no applicable refusal
+    const c3 = resolveApplicableRefusal({ ...request, report: { ...matchingReport, baseCommit: 'ea2f0852' } });
+    assert.equal(c3.applicable, false);
+    assert.equal(c3.diagnostic, null);
+
+    // 4. Different base capsule -> no applicable refusal
+    const c4 = resolveApplicableRefusal({ ...request, report: { ...matchingReport, baseCapsuleKappa: 'df8e4495' } });
+    assert.equal(c4.applicable, false);
+    assert.equal(c4.diagnostic, null);
+
+    // 5. Positive gate -> no applicable refusal
+    const c5 = resolveApplicableRefusal({ ...request, report: { ...matchingReport, ok: true } });
+    assert.equal(c5.applicable, false);
+    assert.equal(c5.diagnostic, null);
+
+    // 6. Missing report -> no applicable refusal
+    const c6 = resolveApplicableRefusal({ ...request, report: null });
+    assert.equal(c6.applicable, false);
+    assert.equal(c6.diagnostic, null);
   });
 });
