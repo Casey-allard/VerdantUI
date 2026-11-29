@@ -5,7 +5,7 @@
   },
   "server": {
     "name": "verdant-ui-observer",
-    "version": "0.15.2",
+    "version": "0.15.3",
     "authority": "app/.prism/build/verdant-ui.holo"
   },
   "tools": [
@@ -50,7 +50,9 @@
             "description": "TAB-delimited command starting with verdant\\t<consent|grant|compartment|part|gui|observer|cells|telemetry|instance|contributor|mirror|relay|kernel|studio>\\t..."
           }
         },
-        "required": ["command"],
+        "required": [
+          "command"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -65,7 +67,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "prompt": { "type": "string", "minLength": 1 },
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
           "mediaType": {
             "type": "string",
             "enum": [
@@ -79,9 +84,13 @@
               "space"
             ]
           },
-          "spaceName": { "type": "string" }
+          "spaceName": {
+            "type": "string"
+          }
         },
-        "required": ["prompt"],
+        "required": [
+          "prompt"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -96,10 +105,19 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "prismId": { "type": "string", "minLength": 1 },
-          "instruction": { "type": "string", "minLength": 1 }
+          "prismId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "instruction": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["prismId", "instruction"],
+        "required": [
+          "prismId",
+          "instruction"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -114,9 +132,14 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "prismId": { "type": "string", "minLength": 1 }
+          "prismId": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["prismId"],
+        "required": [
+          "prismId"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -175,14 +198,22 @@
         "properties": {
           "journey": {
             "type": "string",
-            "enum": ["coordination", "creator", "approval", "instances", "mirror"]
+            "enum": [
+              "coordination",
+              "creator",
+              "approval",
+              "instances",
+              "mirror"
+            ]
           },
           "participantPrismId": {
             "type": "string",
             "minLength": 7
           }
         },
-        "required": ["journey"],
+        "required": [
+          "journey"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -225,18 +256,52 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "mediaType": { "type": "string", "minLength": 2 },
-          "version": { "type": "string" },
-          "title": { "type": "string", "minLength": 1 },
-          "description": { "type": "string", "minLength": 1 },
-          "templateKind": { "type": "string", "minLength": 1 },
-          "citation": { "type": "object" },
-          "inputSchema": { "type": "object" },
-          "outputSchema": { "type": "object" },
-          "probeSpec": { "type": "object" },
-          "sampleInputs": { "type": "object" }
+          "mediaType": {
+            "type": "string",
+            "minLength": 2
+          },
+          "version": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "templateKind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "citation": {
+            "type": "object"
+          },
+          "inputSchema": {
+            "type": "object"
+          },
+          "outputSchema": {
+            "type": "object"
+          },
+          "probeSpec": {
+            "type": "object"
+          },
+          "sampleInputs": {
+            "type": "object"
+          }
         },
-        "required": ["mediaType", "title", "description", "templateKind", "citation", "inputSchema", "outputSchema", "probeSpec", "sampleInputs"],
+        "required": [
+          "mediaType",
+          "title",
+          "description",
+          "templateKind",
+          "citation",
+          "inputSchema",
+          "outputSchema",
+          "probeSpec",
+          "sampleInputs"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -251,13 +316,34 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "mediaType": { "type": "string", "minLength": 2 },
-          "name": { "type": "string", "minLength": 1 },
-          "visibility": { "type": "string", "enum": ["shared", "private"] },
-          "citation": { "type": "object" },
-          "inputs": { "type": "object" }
+          "mediaType": {
+            "type": "string",
+            "minLength": 2
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "shared",
+              "private"
+            ]
+          },
+          "citation": {
+            "type": "object"
+          },
+          "inputs": {
+            "type": "object"
+          }
         },
-        "required": ["mediaType", "name", "citation", "inputs"],
+        "required": [
+          "mediaType",
+          "name",
+          "citation",
+          "inputs"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -272,12 +358,30 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "title": { "type": "string", "minLength": 1 },
-          "summary": { "type": "string", "minLength": 1 },
-          "citation": { "type": "object" },
-          "partDigests": { "type": "array", "items": { "type": "string" } }
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "citation": {
+            "type": "object"
+          },
+          "partDigests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         },
-        "required": ["title", "summary", "citation", "partDigests"],
+        "required": [
+          "title",
+          "summary",
+          "citation",
+          "partDigests"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -306,11 +410,25 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "proposalId": { "type": "string", "minLength": 1 },
-          "decision": { "type": "string", "enum": ["grant", "reject"] },
-          "note": { "type": "string" }
+          "proposalId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "grant",
+              "reject"
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
         },
-        "required": ["proposalId", "decision"],
+        "required": [
+          "proposalId",
+          "decision"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -325,11 +443,21 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "body": { "type": "string", "minLength": 1 },
-          "to": { "type": "string", "minLength": 7 },
-          "proposalDigest": { "type": "string" }
+          "body": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "type": "string",
+            "minLength": 7
+          },
+          "proposalDigest": {
+            "type": "string"
+          }
         },
-        "required": ["body"],
+        "required": [
+          "body"
+        ],
         "additionalProperties": false
       },
       "annotations": {
@@ -344,7 +472,9 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "limit": { "type": "number" }
+          "limit": {
+            "type": "number"
+          }
         },
         "additionalProperties": false
       },
@@ -360,10 +490,20 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "quote": { "type": "string", "minLength": 1 },
-          "requirements": { "type": "array", "items": { "type": "string" } }
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         },
-        "required": ["quote"],
+        "required": [
+          "quote"
+        ],
         "additionalProperties": false
       },
       "annotations": {

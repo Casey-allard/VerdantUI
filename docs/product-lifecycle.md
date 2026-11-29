@@ -4,7 +4,7 @@
 
 - **Active Features:** 23
 - **Proposed / Planned Features:** 0
-- **Recorded Releases:** 20
+- **Recorded Releases:** 21
 
 ## Feature Register
 
@@ -58,3 +58,4 @@
 | `v0.15.0` | `v2.22.4` | `77a3365696` | 23 | Verdant Bootstrap Custody (VE-82..VE-84): Byte-Exact STCH2_RS 4-of-8 Codec, OPFS Custody, WebRTC verdant-kernel-v1 Peer Exchange, & Offline-First PWA; Mirror-Only Distributed Hosting & Studio Governance: Lean-Proved Instance/Contributor/Mirror/Relay Modules, Local Node 22 Host, Mirror Publisher, & OTLP/JSONL Sink |
 | `v0.15.1` | `v2.22.4` | `99ad9765e2` | 23 | Maintenance & upstream pin release (v2.22.4) |
 | `v0.15.2` | `v2.22.4` | `292f85b3df` | 23 | Maintenance & upstream pin release (v2.22.4) |
+| `v0.15.3` | `v2.22.4` | `04d1967338` | 23 | Maintenance & upstream pin release (v2.22.4) |
