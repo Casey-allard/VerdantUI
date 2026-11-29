@@ -64,7 +64,27 @@ export interface StitchSpacePolicy {
   readonly spaceId: string;
   readonly scope: 'private' | 'first-degree' | 'second-degree';
   readonly memberPrismIds: readonly string[];
+  /** W3C ActivityStreams 2.0 audience targeting (`to` = direct 1° members, `cc` = 2° circle, `audience` = scope collection). */
+  readonly to?: readonly string[];
+  readonly cc?: readonly string[];
+  readonly audience?: string;
   readonly updatedAt: string;
+}
+
+export interface StitchRelayPayload {
+  readonly type?: string;
+  readonly handle?: string;
+  readonly device?: {
+    readonly prismId: string;
+    readonly role: string;
+    readonly label: string;
+    readonly publicKeyJwk?: JsonWebKey;
+  };
+  readonly thread?: StitchThread;
+  readonly event?: StitchThreadEvent;
+  readonly spacePolicy?: StitchSpacePolicy;
+  readonly threadId?: string;
+  readonly spaceId?: string | null;
 }
 
 export interface StitchSyncSnapshot {
@@ -78,6 +98,8 @@ export interface StitchSyncSnapshot {
   readonly spacePolicies: Readonly<Record<string, StitchSpacePolicy>>;
   readonly threadSpaceMap: Readonly<Record<string, string>>;
   readonly lastFrameUpdate: StitchThreadEvent | null;
+  readonly refusedCount: number;
+  readonly lastRefusal: string | null;
   readonly error: string | null;
 }
 
@@ -89,6 +111,163 @@ const te = new TextEncoder();
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fromHex(hex: string): Uint8Array | null {
+  if (typeof hex !== 'string' || hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return null;
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function p256KeyThumbprint(jwk: JsonWebKey | undefined | null): string | null {
+  if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256') return null;
+  if (typeof jwk.x !== 'string' || typeof jwk.y !== 'string' || !jwk.x || !jwk.y) return null;
+  return `${jwk.x}.${jwk.y}`;
+}
+
+export interface VerifyStitchEventResult {
+  readonly ok: boolean;
+  readonly reason?: string;
+  readonly keyThumbprint?: string;
+}
+
+/**
+ * Cryptographically verifies an incoming `verdant/thread-event/1`:
+ *   1. Schema & deterministic event ID check (`evt-<12-hex-of-blake3>`)
+ *   2. Exact BLAKE3 digest over canonical unsigned payload
+ *   3. WebCrypto ECDSA P-256 signature verification over `{ ...unsigned, digest }`
+ *   4. Pinned `senderPrismId -> publicKeyJwk` binding (blocks impersonation with another key)
+ *   5. Active thread membership check (blocks non-members from posting into a thread)
+ */
+export async function verifyStitchThreadEvent(params: {
+  readonly event: StitchThreadEvent;
+  readonly thread: StitchThread | undefined;
+  readonly pinnedKeys: ReadonlyMap<string, string>;
+  readonly humanHandleAliases?: ReadonlyMap<string, ReadonlySet<string>>;
+}): Promise<VerifyStitchEventResult> {
+  const { event: ev, thread, pinnedKeys, humanHandleAliases } = params;
+  if (!ev || ev.schema !== 'verdant/thread-event/1') {
+    return { ok: false, reason: 'refused: unsupported thread event schema' };
+  }
+  if (!thread) {
+    return { ok: false, reason: `refused: unknown thread ${ev.threadId}` };
+  }
+  const thumb = p256KeyThumbprint(ev.publicKeyJwk);
+  if (!thumb) {
+    return { ok: false, reason: 'refused: missing or non-P-256 publicKeyJwk' };
+  }
+  const sigBytes = fromHex(ev.signatureHex);
+  if (!sigBytes || sigBytes.length < 64) {
+    return { ok: false, reason: 'refused: missing or malformed ECDSA signatureHex' };
+  }
+
+  // 1. Active thread membership check
+  const isMember = thread.participants.some((p) => {
+    if (p.prismId === ev.senderPrismId) return true;
+    if (
+      p.kind === 'human' &&
+      p.githubHandle &&
+      p.prismId === `prism:${p.githubHandle}` &&
+      humanHandleAliases?.get(p.githubHandle)?.has(ev.senderPrismId)
+    ) {
+      return true;
+    }
+    return false;
+  });
+  if (!isMember) {
+    return {
+      ok: false,
+      reason: `refused: sender ${ev.senderPrismId} is not a member of thread ${thread.id}`,
+    };
+  }
+
+  // 2. Pinned key binding check (prevents spoofing a known Prism ID with another P-256 key)
+  if (ev.senderPrismId === 'prism:verdant-assistant') {
+    // Attributed browser-local assistant must be signed by a human member's pinned key if known
+    const humanMemberKeys = new Set<string>();
+    for (const p of thread.participants) {
+      if (p.kind !== 'human') continue;
+      const direct = pinnedKeys.get(p.prismId);
+      if (direct) humanMemberKeys.add(direct);
+      if (p.githubHandle) {
+        for (const alias of humanHandleAliases?.get(p.githubHandle) ?? []) {
+          const aliasKey = pinnedKeys.get(alias);
+          if (aliasKey) humanMemberKeys.add(aliasKey);
+        }
+      }
+    }
+    if (humanMemberKeys.size > 0 && !humanMemberKeys.has(thumb)) {
+      return {
+        ok: false,
+        reason: 'refused: prism:verdant-assistant event not signed by a human thread member',
+      };
+    }
+  } else {
+    const pinned = pinnedKeys.get(ev.senderPrismId);
+    if (pinned && pinned !== thumb) {
+      return {
+        ok: false,
+        reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`,
+      };
+    }
+  }
+
+  // 3. BLAKE3 digest & deterministic ID verification
+  const unsigned = {
+    schema: 'verdant/thread-event/1' as const,
+    threadId: ev.threadId,
+    kind: ev.kind,
+    at: ev.at,
+    senderPrismId: ev.senderPrismId,
+    senderKind: ev.senderKind,
+    mlsEpoch: ev.mlsEpoch,
+    body: ev.body,
+    ...(ev.data !== undefined ? { data: ev.data } : {}),
+  };
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  if (ev.digest !== expectedDigest) {
+    return { ok: false, reason: `refused: BLAKE3 digest mismatch on ${ev.id}` };
+  }
+  const expectedId = `evt-${expectedDigest.slice(7, 19)}`;
+  if (ev.id !== expectedId) {
+    return { ok: false, reason: `refused: event id mismatch (${ev.id} != ${expectedId})` };
+  }
+
+  // 4. WebCrypto ECDSA P-256 signature verification
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    return { ok: false, reason: 'refused: WebCrypto SubtleCrypto unavailable for verification' };
+  }
+  try {
+    const verifyKey = await subtle.importKey(
+      'jwk',
+      { kty: 'EC', crv: 'P-256', x: ev.publicKeyJwk.x, y: ev.publicKeyJwk.y, ext: true },
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    );
+    const valid = await subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      verifyKey,
+      new Uint8Array(sigBytes),
+      te.encode(canonicalJson({ ...unsigned, digest: ev.digest })),
+    );
+    if (!valid) {
+      return { ok: false, reason: `refused: invalid ECDSA P-256 signature on ${ev.id}` };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `refused: signature verification error (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+
+  return { ok: true, keyThumbprint: thumb };
 }
 
 async function signPayload(identity: PrismInstanceIdentity, payload: Uint8Array): Promise<string> {
@@ -110,10 +289,13 @@ export class VerdantStitchSyncClient {
   private es: EventSource | null = null;
   private identity: PrismInstanceIdentity | null = null;
   private peersMap = new Map<string, { prismId: string; role: string; label: string }>();
+  private pinnedKeys = new Map<string, string>();
+  private humanHandleAliases = new Map<string, Set<string>>();
   private threadsMap = new Map<string, StitchThread>();
   private eventsMap = new Map<string, StitchThreadEvent[]>();
   private spacePoliciesMap = new Map<string, StitchSpacePolicy>();
   private threadSpaceMap = new Map<string, string>();
+  private ingestQueue: Promise<void> = Promise.resolve();
   private started = false;
 
   private snapshot: StitchSyncSnapshot = {
@@ -127,6 +309,8 @@ export class VerdantStitchSyncClient {
     spacePolicies: {},
     threadSpaceMap: {},
     lastFrameUpdate: null,
+    refusedCount: 0,
+    lastRefusal: null,
     error: null,
   };
 
@@ -243,6 +427,11 @@ export class VerdantStitchSyncClient {
       relayUrl: (config.relayUrl || DEFAULT_RELAY).replace(/\/+$/, ''),
     };
     const id = await this.ensureIdentity(normalized.handle);
+    const localThumb = p256KeyThumbprint(id.publicKeyJwk);
+    if (localThumb) {
+      this.pinnedKeys.set(id.prismId, localThumb);
+    }
+    this.registerHumanHandleAlias(normalized.handle, id.prismId);
     if (typeof localStorage !== 'undefined') {
       try {
         localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(normalized));
@@ -274,13 +463,12 @@ export class VerdantStitchSyncClient {
       try {
         const envelope = JSON.parse(evt.data) as { event?: string; message?: string };
         if (envelope.event !== 'message' || !envelope.message) return;
-        const payload = JSON.parse(envelope.message) as {
-          type?: string;
-          device?: { prismId: string; role: string; label: string };
-          thread?: StitchThread;
-          event?: StitchThreadEvent;
-        };
-        this.ingestRelayMessage(payload);
+        const payload = JSON.parse(envelope.message) as StitchRelayPayload;
+        this.ingestQueue = this.ingestQueue
+          .then(async () => {
+            await this.ingestRelayMessage(payload);
+          })
+          .catch(() => {});
       } catch {
         // Ignore non-JSON keepalive frames
       }
@@ -323,23 +511,44 @@ export class VerdantStitchSyncClient {
     }
   }
 
-  private ingestRelayMessage(payload: {
-    readonly type?: string;
-    readonly device?: { readonly prismId: string; readonly role: string; readonly label: string };
-    readonly thread?: StitchThread;
-    readonly event?: StitchThreadEvent;
-    readonly spacePolicy?: StitchSpacePolicy;
-    readonly threadId?: string;
-    readonly spaceId?: string | null;
-  }): void {
+  private registerHumanHandleAlias(handle: string, prismId: string): void {
+    const clean = handle.trim().toLowerCase();
+    if (!clean || !prismId.startsWith('prism:')) return;
+    let set = this.humanHandleAliases.get(clean);
+    if (!set) {
+      set = new Set();
+      this.humanHandleAliases.set(clean, set);
+    }
+    set.add(prismId);
+  }
+
+  /**
+   * Processes a single relay frame with strict cryptographic & membership verification
+   * (public for deterministic unit testing of forged/tampered/non-member refusals).
+   */
+  async ingestRelayMessage(payload: StitchRelayPayload): Promise<{ readonly accepted: boolean; readonly reason?: string }> {
     if (payload.type === 'verdant/identity-presence/1' && payload.device?.prismId) {
-      this.peersMap.set(payload.device.prismId, {
-        prismId: payload.device.prismId,
-        role: payload.device.role,
-        label: payload.device.label,
+      const dev = payload.device;
+      const thumb = p256KeyThumbprint(dev.publicKeyJwk);
+      const existingPin = this.pinnedKeys.get(dev.prismId);
+      if (existingPin && thumb && existingPin !== thumb) {
+        const reason = `refused: presence key mismatch for ${dev.prismId}`;
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
+      if (thumb && !existingPin) {
+        this.pinnedKeys.set(dev.prismId, thumb);
+      }
+      if (dev.role === 'human' && payload.handle) {
+        this.registerHumanHandleAlias(payload.handle, dev.prismId);
+      }
+      this.peersMap.set(dev.prismId, {
+        prismId: dev.prismId,
+        role: dev.role,
+        label: dev.label,
       });
       this.emit();
-      return;
+      return { accepted: true };
     }
     if (payload.type === 'verdant/space-policy/1' && payload.spacePolicy?.spaceId) {
       const existing = this.spacePoliciesMap.get(payload.spacePolicy.spaceId);
@@ -347,7 +556,7 @@ export class VerdantStitchSyncClient {
         this.spacePoliciesMap.set(payload.spacePolicy.spaceId, payload.spacePolicy);
         this.emit();
       }
-      return;
+      return { accepted: true };
     }
     if (payload.type === 'verdant/thread-space/1' && payload.threadId) {
       if (payload.spaceId) {
@@ -356,7 +565,7 @@ export class VerdantStitchSyncClient {
         this.threadSpaceMap.delete(payload.threadId);
       }
       this.emit();
-      return;
+      return { accepted: true };
     }
     if (
       (payload.type === 'verdant/thread-created/1' || payload.type === 'verdant/thread-updated/1') &&
@@ -372,25 +581,42 @@ export class VerdantStitchSyncClient {
         this.threadsMap.set(payload.thread.id, payload.thread);
         this.emit();
       }
-      return;
+      return { accepted: true };
     }
     if (payload.type === 'verdant/thread-event/1' && payload.event?.threadId) {
       const ev = payload.event;
+      const thread = this.threadsMap.get(ev.threadId);
+      const verdict = await verifyStitchThreadEvent({
+        event: ev,
+        thread,
+        pinnedKeys: this.pinnedKeys,
+        humanHandleAliases: this.humanHandleAliases,
+      });
+      if (!verdict.ok) {
+        const reason = verdict.reason ?? 'refused: thread event failed verification';
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
+      if (verdict.keyThumbprint && ev.senderPrismId !== 'prism:verdant-assistant' && !this.pinnedKeys.has(ev.senderPrismId)) {
+        this.pinnedKeys.set(ev.senderPrismId, verdict.keyThumbprint);
+      }
+
       const list = this.eventsMap.get(ev.threadId) ?? [];
       if (!list.some((x) => x.id === ev.id)) {
         list.push(ev);
         this.eventsMap.set(ev.threadId, list);
       }
-      const existingThread = this.threadsMap.get(ev.threadId);
-      if (existingThread) {
-        this.threadsMap.set(ev.threadId, { ...existingThread, updatedAt: ev.at });
+      if (thread) {
+        this.threadsMap.set(ev.threadId, { ...thread, updatedAt: ev.at });
       }
       if (ev.kind === 'frame-update') {
         this.emit({ lastFrameUpdate: ev });
-        return;
+        return { accepted: true };
       }
       this.emit();
+      return { accepted: true };
     }
+    return { accepted: false, reason: 'refused: unrecognized relay payload' };
   }
 
   getInviteUrl(): string | null {
@@ -432,7 +658,7 @@ export class VerdantStitchSyncClient {
         body: JSON.stringify({ type: 'verdant/thread-created/1', thread }),
       });
       if (!res.ok) return { ok: false, error: `Relay rejected thread creation (HTTP ${res.status})` };
-      this.ingestRelayMessage({ type: 'verdant/thread-created/1', thread });
+      await this.ingestRelayMessage({ type: 'verdant/thread-created/1', thread });
       return { ok: true, thread };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Thread creation failed.' };
@@ -448,7 +674,7 @@ export class VerdantStitchSyncClient {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
         body: JSON.stringify({ type: 'verdant/space-policy/1', spacePolicy }),
       });
-      this.ingestRelayMessage({ type: 'verdant/space-policy/1', spacePolicy });
+      await this.ingestRelayMessage({ type: 'verdant/space-policy/1', spacePolicy });
     } catch {
       // Offline tolerance
     }
@@ -463,7 +689,7 @@ export class VerdantStitchSyncClient {
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
         body: JSON.stringify({ type: 'verdant/thread-space/1', threadId, spaceId }),
       });
-      this.ingestRelayMessage({ type: 'verdant/thread-space/1', threadId, spaceId });
+      await this.ingestRelayMessage({ type: 'verdant/thread-space/1', threadId, spaceId });
     } catch {
       // Offline tolerance
     }
@@ -481,7 +707,7 @@ export class VerdantStitchSyncClient {
         body: JSON.stringify({ type: 'verdant/thread-updated/1', thread }),
       });
       if (!res.ok) return { ok: false, error: `Relay rejected thread update (HTTP ${res.status})` };
-      this.ingestRelayMessage({ type: 'verdant/thread-updated/1', thread });
+      await this.ingestRelayMessage({ type: 'verdant/thread-updated/1', thread });
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Thread update failed.' };
@@ -527,7 +753,7 @@ export class VerdantStitchSyncClient {
         body: JSON.stringify({ type: 'verdant/thread-event/1', event }),
       });
       if (!res.ok) return { ok: false, error: `Relay rejected message (HTTP ${res.status})` };
-      this.ingestRelayMessage({ type: 'verdant/thread-event/1', event });
+      await this.ingestRelayMessage({ type: 'verdant/thread-event/1', event });
       return { ok: true, event };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Send failed.' };

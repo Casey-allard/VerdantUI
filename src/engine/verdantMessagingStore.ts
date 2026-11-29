@@ -34,6 +34,10 @@ export interface SpaceContextPolicy {
   readonly spaceId: string;
   readonly scope: SpaceSharingScope;
   readonly memberPrismIds: readonly string[];
+  /** W3C ActivityStreams 2.0 audience targeting (`to` = direct 1° members, `cc` = 2° members, `audience` = scope collection). */
+  readonly to?: readonly string[];
+  readonly cc?: readonly string[];
+  readonly audience?: string;
   readonly updatedAt: string;
 }
 
@@ -677,6 +681,27 @@ export class VerdantMessagingStore {
     return this.snapshot.contacts.filter((c) => isContactEligibleForScope(c, policy.scope));
   }
 
+  private buildAs2Audience(
+    scope: SpaceSharingScope,
+    memberPrismIds: readonly string[],
+  ): { readonly to: readonly string[]; readonly cc: readonly string[]; readonly audience: string } {
+    const byId = new Map(this.snapshot.contacts.map((c) => [c.prismId, c]));
+    const to: string[] = [];
+    const cc: string[] = [];
+    for (const pid of memberPrismIds) {
+      const deg = byId.get(pid)?.degree ?? 1;
+      if (deg === 2) cc.push(pid);
+      else to.push(pid);
+    }
+    const audience =
+      scope === 'private'
+        ? 'urn:verdant:audience:private'
+        : scope === 'first-degree'
+          ? 'urn:verdant:audience:first-degree'
+          : 'urn:verdant:audience:second-degree';
+    return { to, cc, audience };
+  }
+
   setSpaceScope(spaceId: string, scope: SpaceSharingScope): SpaceContextPolicy {
     const existing = this.getSpacePolicy(spaceId);
     const contactById = new Map(this.snapshot.contacts.map((c) => [c.prismId, c]));
@@ -688,10 +713,12 @@ export class VerdantMessagingStore {
             const c = contactById.get(pid);
             return c ? isContactEligibleForScope(c, scope) : scope === 'second-degree';
           });
+    const as2 = this.buildAs2Audience(scope, filteredMembers);
     const next: SpaceContextPolicy = {
       spaceId,
       scope,
       memberPrismIds: filteredMembers,
+      ...as2,
       updatedAt: new Date().toISOString(),
     };
     this.state = {
@@ -722,9 +749,11 @@ export class VerdantMessagingStore {
     const nextMembers = already
       ? existing.memberPrismIds.filter((id) => id !== contactPrismId)
       : [...existing.memberPrismIds, contactPrismId];
+    const as2 = this.buildAs2Audience(existing.scope, nextMembers);
     const next: SpaceContextPolicy = {
       ...existing,
       memberPrismIds: nextMembers,
+      ...as2,
       updatedAt: new Date().toISOString(),
     };
     this.state = {

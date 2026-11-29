@@ -10,7 +10,14 @@ import {
   type StitchRelayBridge,
   type UniversalThreadEvent,
 } from '../../scripts/verdant-mcp-server';
-import { checkCatalogPin, parseCatalogPin, recoverStch2KofN, type CatalogPin } from './stitchKernelCustody';
+import {
+  checkCatalogPin,
+  createPrismIdentity,
+  parseCatalogPin,
+  recoverStch2KofN,
+  type CatalogPin,
+} from './stitchKernelCustody';
+import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
 
 function createMockBridges() {
   let gistId: string | null = null;
@@ -156,21 +163,38 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.equal(refusedAdv.refused.length, 1);
       assert.match(refusedAdv.refused[0].reason, /only maintainer grants promotion/);
 
-      // 6. Browser maintainer sends signed `approval` over Stitch relay -> `poll` mechanically runs `advance`!
-      const browserApproval: UniversalThreadEvent = {
-        schema: 'verdant/thread-event/1',
-        id: 'evt-browser-grant-1',
+      // 6. Browser maintainer sends REAL P-256 signed `approval` over Stitch relay -> `poll` mechanically runs `advance`!
+      const humanIdentity = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
+      const unsignedApproval = {
+        schema: 'verdant/thread-event/1' as const,
         threadId,
-        kind: 'approval',
+        kind: 'approval' as const,
         at: new Date().toISOString(),
         senderPrismId: humanPrismId,
-        senderKind: 'human',
+        senderKind: 'human' as const,
         mlsEpoch: 1,
         body: 'Approved in browser',
         data: { proposalDigest, decision: 'grant' },
-        digest: proposalDigest,
-        signatureHex: '00',
-        publicKeyJwk: { kty: 'EC', crv: 'P-256' },
+      };
+      const approvalDigest = blake3Digest(canonicalJson(unsignedApproval));
+      const signingKey = await crypto.subtle.importKey(
+        'jwk',
+        humanIdentity.privateKeyJwk!,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['sign'],
+      );
+      const approvalSig = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        signingKey,
+        new TextEncoder().encode(canonicalJson({ ...unsignedApproval, digest: approvalDigest })),
+      );
+      const browserApproval: UniversalThreadEvent = {
+        ...unsignedApproval,
+        id: `evt-${approvalDigest.slice(7, 19)}`,
+        digest: approvalDigest,
+        signatureHex: Array.from(new Uint8Array(approvalSig), (b) => b.toString(16).padStart(2, '0')).join(''),
+        publicKeyJwk: humanIdentity.publicKeyJwk,
       };
       await relayBridge.publish(syncData.syncTopic, {
         type: 'verdant/thread-event/1',

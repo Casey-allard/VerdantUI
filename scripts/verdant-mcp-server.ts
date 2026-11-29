@@ -49,6 +49,10 @@ import {
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
 import { blake3Digest, canonicalJson } from '../src/engine/studioGeneratorCatalog';
+import {
+  p256KeyThumbprint,
+  verifyStitchThreadEvent,
+} from '../src/engine/verdantStitchSync';
 
 export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
 export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
@@ -890,6 +894,22 @@ export class VerdantMcpRuntime {
   async pollAndAdvance(threadIdFilter?: string) {
     await this.ensureInitialized();
     let ingested = 0;
+    const pollRefused: Array<{ readonly eventId: string; readonly reason: string }> = [];
+    const pinnedKeys = new Map<string, string>();
+    const humanAliases = new Map<string, Set<string>>();
+    if (this.streamState?.doc) {
+      for (const dev of this.streamState.doc.devices) {
+        const thumb = p256KeyThumbprint(dev.publicKeyJwk);
+        if (thumb && !pinnedKeys.has(dev.prismId)) {
+          pinnedKeys.set(dev.prismId, thumb);
+        }
+        if (dev.role === 'human' && this.streamState.doc.handle) {
+          const key = this.streamState.doc.handle.toLowerCase();
+          if (!humanAliases.has(key)) humanAliases.set(key, new Set());
+          humanAliases.get(key)!.add(dev.prismId);
+        }
+      }
+    }
     if (this.streamState?.doc.syncTopic) {
       const items = await this.relay.poll(
         this.streamState.doc.syncTopic,
@@ -969,6 +989,39 @@ export class VerdantMcpRuntime {
             }
           }
         } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
+          const thrPath = join(this.threadsDir, `${msg.event.threadId}.json`);
+          const threadRec = existsSync(thrPath)
+            ? (JSON.parse(readFileSync(thrPath, 'utf8')) as UniversalThreadRecord)
+            : undefined;
+          const verdict = await verifyStitchThreadEvent({
+            event: msg.event,
+            thread: threadRec,
+            pinnedKeys,
+            humanHandleAliases: humanAliases,
+          });
+          if (!verdict.ok) {
+            pollRefused.push({
+              eventId: msg.event.id || 'unknown',
+              reason: verdict.reason ?? 'refused: event failed verification',
+            });
+            this.bus.emit({
+              name: 'mcp.thread.event.refused',
+              endpointKind: 'observer',
+              endpointId: 'verdant-mcp',
+              status: 'error',
+              attributes: {
+                threadId: msg.event.threadId,
+                eventId: msg.event.id,
+                senderPrismId: msg.event.senderPrismId,
+                reason: verdict.reason ?? 'verification failed',
+              },
+            });
+            this.flushOtlp(this.identity?.prismId ?? 'prism:agent');
+            continue;
+          }
+          if (verdict.keyThumbprint && !pinnedKeys.has(msg.event.senderPrismId)) {
+            pinnedKeys.set(msg.event.senderPrismId, verdict.keyThumbprint);
+          }
           this.appendThreadEvent(msg.event.threadId, msg.event);
           ingested += 1;
         }
@@ -981,7 +1034,7 @@ export class VerdantMcpRuntime {
     return {
       ingested,
       advanced: closure.advanced,
-      refused: closure.refused,
+      refused: [...pollRefused, ...closure.refused],
       threads: this.readThreads(),
       ...(events ? { events } : {}),
     };
