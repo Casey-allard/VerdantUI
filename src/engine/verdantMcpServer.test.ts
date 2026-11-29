@@ -738,4 +738,84 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('conforms to Studio.Agent.Mcp (VS-120..137) typed refusal codes, _meta.sequence/etag, and unknown-tool -32602 warnings', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-mcp-vs120-test-'));
+    try {
+      const { githubBridge, relayBridge } = createMockBridges();
+      const rt = new VerdantMcpRuntime({ cwd: tmp, githubBridge, relayBridge });
+      const notifications: McpJsonRpcNotification[] = [];
+      rt.addNotificationListener((n) => notifications.push(n));
+
+      const thr = await rt.createThread({ title: 'VS-120 Check', cardinality: 'self' });
+      const uri = `verdant://thread/${thr.id}`;
+      await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'msg 1' });
+
+      // 1. resources/read carries _meta.sequence and _meta.etag
+      const okRead = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'resources/read',
+        params: { uri },
+      })) as { result: { contents: Array<{ _meta: { sequence: number; etag: string } }> } };
+      assert.equal(okRead.result.contents[0]._meta.sequence, 1);
+      assert.equal(okRead.result.contents[0]._meta.etag, '1');
+
+      // 2. Sequence after head -> ERR_BAD_SEQUENCE (-32602) + warning notification
+      const badSeq = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'resources/read',
+        params: { uri, afterSeq: 7 },
+      })) as { error?: { code: number; message: string } };
+      assert.equal(badSeq.error?.code, -32602);
+      assert.match(badSeq.error?.message ?? '', /ERR_BAD_SEQUENCE/);
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.method === 'notifications/message' &&
+            n.params.level === 'warning' &&
+            (n.params.data as { code?: string })?.code === 'ERR_BAD_SEQUENCE',
+        ),
+      );
+
+      // 3. Unknown resource kind (verdant://inbox/...) -> ERR_UNKNOWN_RESOURCE + warning
+      const badRes = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'resources/read',
+        params: { uri: 'verdant://inbox/foo' },
+      })) as { error?: { code: number; message: string } };
+      assert.match(badRes.error?.message ?? '', /ERR_UNKNOWN_RESOURCE/);
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.method === 'notifications/message' &&
+            n.params.level === 'warning' &&
+            (n.params.data as { code?: string })?.code === 'ERR_UNKNOWN_RESOURCE',
+        ),
+      );
+
+      // 4. Unknown tool (shell_exec) -> JSON-RPC -32602 ERR_UNKNOWN_TOOL + warning
+      const badTool = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'shell_exec', arguments: {} },
+      })) as { error?: { code: number; message: string } };
+      assert.equal(badTool.error?.code, -32602);
+      assert.match(badTool.error?.message ?? '', /ERR_UNKNOWN_TOOL/);
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.method === 'notifications/message' &&
+            n.params.level === 'warning' &&
+            (n.params.data as { code?: string })?.code === 'ERR_UNKNOWN_TOOL',
+        ),
+      );
+      rt.dispose();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

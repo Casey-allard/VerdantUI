@@ -833,19 +833,31 @@ export class VerdantMcpRuntime {
 
   emitResourceUpdated(uri: string, meta?: Record<string, unknown>): McpAlertEntry {
     const entry = this.pushAlert({ kind: 'resource-updated', uri, data: meta });
+    const seqVal =
+      typeof meta?.sequence === 'number'
+        ? meta.sequence
+        : typeof meta?.eventSeq === 'number'
+          ? meta.eventSeq
+          : entry.seq;
+    const enrichedMeta = {
+      seq: entry.seq,
+      sequence: seqVal,
+      etag: String(seqVal),
+      ...(meta ?? {}),
+    };
     if (this.subscriptions.has(uri)) {
       this.dispatchNotification('notifications/resources/updated', {
         uri,
-        _meta: { seq: entry.seq, ...(meta ?? {}) },
+        _meta: enrichedMeta,
       });
     }
     if (this.subscriptions.has('verdant://alerts') && uri !== 'verdant://alerts') {
       this.dispatchNotification('notifications/resources/updated', {
         uri: 'verdant://alerts',
-        _meta: { seq: entry.seq, sourceUri: uri, ...(meta ?? {}) },
+        _meta: { ...enrichedMeta, sourceUri: uri },
       });
     }
-    this.emitLogAlert('info', 'verdant.inbox', { uri, seq: entry.seq, ...(meta ?? {}) }, false);
+    this.emitLogAlert('info', 'verdant.inbox', { uri, ...enrichedMeta }, false);
     return entry;
   }
 
@@ -915,8 +927,12 @@ export class VerdantMcpRuntime {
       throw new Error(reason);
     }
     if (!decoded.ok || !decoded.value) {
-      const reason = `refused: ${decoded.reason ?? 'invalid IPNS V2 record signature'}`;
-      this.emitLogAlert('warning', 'verdant.security', { uri: `verdant://mailbox/${clean}`, reason });
+      const reason = `refused ERR_BAD_RECORD: ${decoded.reason ?? 'invalid IPNS V2 record signature'}`;
+      this.emitLogAlert('warning', 'verdant.security', {
+        code: 'ERR_BAD_RECORD',
+        uri: `verdant://mailbox/${clean}`,
+        reason,
+      });
       throw new Error(reason);
     }
     const cid = decoded.value.replace(/^\/ipfs\//, '');
@@ -925,8 +941,15 @@ export class VerdantMcpRuntime {
     const envelope = JSON.parse(new TextDecoder().decode(payloadBytes)) as VerdantEnvelopeV2;
     const verdict = await verifyEnvelopeV2(envelope);
     if (!verdict.ok) {
-      const reason = verdict.reason ?? 'refused: envelope signature/digest verification failed';
+      const code =
+        verdict.code === 'ERR_DIGEST_MISMATCH' ||
+        verdict.code === 'ERR_BAD_SIGNATURE' ||
+        verdict.code === 'ERR_NON_MEMBER'
+          ? verdict.code
+          : 'ERR_BAD_SIGNATURE';
+      const reason = `refused ${code}: ${verdict.reason ?? 'envelope verification failed'}`;
       this.emitLogAlert('warning', 'verdant.security', {
+        code,
         uri: `verdant://mailbox/${clean}`,
         sequence: seqNum,
         envelopeId: envelope?.id ?? 'unknown',
@@ -2130,6 +2153,16 @@ export class VerdantMcpRuntime {
     }
     if (method === 'tools/call') {
       const toolName = String(req.params?.name ?? '');
+      const known = VERDANT_MCP_TOOLS.some((t) => t.name === toolName);
+      if (!known) {
+        const reason = `refused ERR_UNKNOWN_TOOL: ${toolName} is not a tool of verdant-mcp`;
+        this.emitLogAlert('warning', 'verdant.security', { code: 'ERR_UNKNOWN_TOOL', toolName, reason });
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: reason },
+        };
+      }
       const toolArgs = (req.params?.arguments ?? {}) as Record<string, unknown>;
       const result = await this.callTool(toolName, toolArgs);
       return { jsonrpc: '2.0', id, result };
@@ -2311,6 +2344,21 @@ export class VerdantMcpRuntime {
               : typeof rawCursor === 'string' && /^\d+$/.test(rawCursor)
                 ? Number(rawCursor)
                 : 0;
+        if (parsedAfterSeq > latestSeq) {
+          const reason = `refused ERR_BAD_SEQUENCE: sequence ${parsedAfterSeq} is after the head ${latestSeq} of ${uri}`;
+          this.emitLogAlert('warning', 'verdant.security', {
+            code: 'ERR_BAD_SEQUENCE',
+            uri,
+            seen: parsedAfterSeq,
+            head: latestSeq,
+            reason,
+          });
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: reason },
+          };
+        }
         const gapDetected =
           parsedAfterSeq > 0 && oldestRetainedSeq > 1 && parsedAfterSeq < oldestRetainedSeq - 1;
         const events =
@@ -2326,6 +2374,7 @@ export class VerdantMcpRuntime {
               {
                 uri,
                 mimeType: 'application/json',
+                _meta: { sequence: latestSeq, etag: String(latestSeq) },
                 text: JSON.stringify(
                   {
                     seq: this.notificationSeq,
@@ -2367,6 +2416,7 @@ export class VerdantMcpRuntime {
               {
                 uri,
                 mimeType: 'application/json',
+                _meta: { sequence: 1, etag: '1' },
                 text: JSON.stringify({ capsuleKappa: kappa, heldShards, pin }, null, 2),
               },
             ],
@@ -2385,6 +2435,7 @@ export class VerdantMcpRuntime {
                 {
                   uri,
                   mimeType: 'application/json',
+                  _meta: { sequence: verified.sequence, etag: String(verified.sequence) },
                   text: JSON.stringify(verified, null, 2),
                 },
               ],
@@ -2431,6 +2482,13 @@ export class VerdantMcpRuntime {
           },
         };
       }
+      const reason = `refused ERR_UNKNOWN_RESOURCE: ${uri} is not a supported resource kind of verdant-mcp`;
+      this.emitLogAlert('warning', 'verdant.security', { code: 'ERR_UNKNOWN_RESOURCE', uri, reason });
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32002, message: reason },
+      };
     }
     return {
       jsonrpc: '2.0',
