@@ -1207,6 +1207,142 @@ export class VerdantMessagingStore {
   }
 }
 
+export interface StructuredApprovalDetails {
+  readonly summary: string;
+  readonly changes: string | null;
+  readonly why: string | null;
+  readonly ifDeclined: string | null;
+  readonly reversible: string | null;
+  readonly requestedBy: string;
+  readonly operation: string | null;
+  readonly extraFields: ReadonlyArray<{ readonly key: string; readonly value: string }>;
+}
+
+function readNonEmptyString(val: unknown): string | null {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+function readReversibleValue(val: unknown): string | null {
+  if (typeof val === 'boolean') return val ? 'Yes — can be undone' : 'No — permanent';
+  return readNonEmptyString(val);
+}
+
+/**
+ * Extracts the 6 regimented approval-card fields from a `proposal` event (`ev.data`,
+ * `ev.data.approval`, and `ev.data.payload`) so maintainers always have full context
+ * directly alongside Approve / Decline without inspecting raw JSON.
+ */
+export function extractApprovalDetails(ev: MessagingEvent): StructuredApprovalDetails {
+  const data = (ev.data ?? {}) as Record<string, unknown>;
+  const approval = (
+    data.approval && typeof data.approval === 'object' ? data.approval : {}
+  ) as Record<string, unknown>;
+  const payload = (
+    data.payload && typeof data.payload === 'object' ? data.payload : {}
+  ) as Record<string, unknown>;
+
+  const operation = readNonEmptyString(data.operation) ?? readNonEmptyString(approval.operation);
+
+  const summary =
+    readNonEmptyString(data.summary) ??
+    readNonEmptyString(approval.summary) ??
+    readNonEmptyString(payload.summary) ??
+    readNonEmptyString(data.title) ??
+    ev.body;
+
+  let changes =
+    readNonEmptyString(data.changes) ??
+    readNonEmptyString(approval.changes) ??
+    readNonEmptyString(payload.changes);
+  if (!changes) {
+    const parts: string[] = [];
+    const scope = readNonEmptyString(payload.scope);
+    const branch = readNonEmptyString(payload.branch) ?? readNonEmptyString(data.branch);
+    const req = readNonEmptyString(payload.requirement);
+    const files = Array.isArray(payload.files)
+      ? payload.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : [];
+    if (scope) parts.push(scope);
+    if (req) parts.push(`Requirement: ${req}`);
+    if (branch) parts.push(`Target: ${branch}`);
+    if (files.length > 0) parts.push(`Files: ${files.join(', ')}`);
+    if (parts.length > 0) changes = parts.join(' · ');
+  }
+
+  let why =
+    readNonEmptyString(data.why) ??
+    readNonEmptyString(data.rationale) ??
+    readNonEmptyString(approval.why) ??
+    readNonEmptyString(payload.why) ??
+    readNonEmptyString(payload.basis);
+  if (!why) {
+    const parts: string[] = [];
+    const quote = readNonEmptyString(payload.quote);
+    const at = readNonEmptyString(payload.at);
+    const citation = readNonEmptyString(data.citation);
+    if (quote) parts.push(at ? `"${quote}" (${at})` : `"${quote}"`);
+    if (citation) parts.push(`Source: ${citation}`);
+    if (parts.length > 0) why = parts.join(' — ');
+  }
+
+  const ifDeclined =
+    readNonEmptyString(data.ifDeclined) ??
+    readNonEmptyString(data.onDecline) ??
+    readNonEmptyString(approval.ifDeclined) ??
+    readNonEmptyString(payload.ifDeclined);
+
+  const reversible =
+    readReversibleValue(data.reversible) ??
+    readReversibleValue(data.canUndo) ??
+    readReversibleValue(approval.reversible) ??
+    readReversibleValue(payload.reversible);
+
+  const requestedBy =
+    readNonEmptyString(data.requestedBy) ??
+    readNonEmptyString(approval.requestedBy) ??
+    readNonEmptyString(payload.requestedBy) ??
+    ev.senderName;
+
+  const consumedPayloadKeys = new Set([
+    'summary',
+    'changes',
+    'why',
+    'basis',
+    'ifDeclined',
+    'reversible',
+    'requestedBy',
+    'scope',
+    'branch',
+    'requirement',
+    'files',
+    'quote',
+    'at',
+  ]);
+  const extraFields: Array<{ readonly key: string; readonly value: string }> = [];
+  for (const [k, v] of Object.entries(payload)) {
+    if (consumedPayloadKeys.has(k) || v === undefined || v === null) continue;
+    const formatted = typeof v === 'string' ? v : JSON.stringify(v);
+    if (formatted && formatted !== '""' && formatted !== '{}') {
+      extraFields.push({ key: k, value: formatted });
+    }
+  }
+
+  return {
+    summary,
+    changes,
+    why,
+    ifDeclined,
+    reversible,
+    requestedBy,
+    operation,
+    extraFields,
+  };
+}
+
 let messagingSingleton: VerdantMessagingStore | null = null;
 
 export function getVerdantMessagingStore(): VerdantMessagingStore {

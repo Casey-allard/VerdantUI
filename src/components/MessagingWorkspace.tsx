@@ -54,6 +54,7 @@ import {
 } from '../engine/assistantAdapter';
 import { UNIFIED_VERDANT_SYSTEM_PROMPT } from '../engine/cognitiveObserver';
 import {
+  extractApprovalDetails,
   getVerdantMessagingStore,
   VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   type ActorMatrix,
@@ -1195,7 +1196,102 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                       </div>
                     )}
 
-                    <div>{renderRichBody(ev.body, isDarkBubble)}</div>
+                    {ev.kind === 'proposal' ? (
+                      (() => {
+                        const details = extractApprovalDetails(ev);
+                        return (
+                          <div data-testid="approval-request-card" className="space-y-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                                Approval Request
+                              </span>
+                              {details.operation && (
+                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  {details.operation}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                              {renderRichBody(details.summary, false)}
+                            </div>
+
+                            <dl className="grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 text-xs dark:border-slate-800 dark:bg-[#141B26]/70">
+                              <div>
+                                <dt className="font-semibold text-slate-700 dark:text-slate-200">
+                                  What changes &amp; where
+                                </dt>
+                                <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
+                                  {details.changes ?? (
+                                    <span className="italic opacity-70">Not specified</span>
+                                  )}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="font-semibold text-slate-700 dark:text-slate-200">
+                                  Why
+                                </dt>
+                                <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
+                                  {details.why ?? (
+                                    <span className="italic opacity-70">Not specified</span>
+                                  )}
+                                </dd>
+                              </div>
+                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                <div>
+                                  <dt className="font-semibold text-slate-700 dark:text-slate-200">
+                                    If you decline
+                                  </dt>
+                                  <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
+                                    {details.ifDeclined ?? (
+                                      <span className="italic opacity-70">Not specified</span>
+                                    )}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt className="font-semibold text-slate-700 dark:text-slate-200">
+                                    Can it be undone?
+                                  </dt>
+                                  <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
+                                    {details.reversible ?? (
+                                      <span className="italic opacity-70">Not specified</span>
+                                    )}
+                                  </dd>
+                                </div>
+                              </div>
+                              <div>
+                                <dt className="font-semibold text-slate-700 dark:text-slate-200">
+                                  Requested by
+                                </dt>
+                                <dd className="mt-0.5 text-slate-600 dark:text-slate-300">
+                                  {details.requestedBy}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            {details.extraFields.length > 0 && (
+                              <details className="text-xs text-slate-600 dark:text-slate-300">
+                                <summary className="cursor-pointer font-medium text-emerald-700 hover:underline dark:text-emerald-300">
+                                  More details ({details.extraFields.length})
+                                </summary>
+                                <div className="mt-1.5 space-y-1 rounded-lg border border-slate-200/70 bg-white/70 p-2 font-mono text-[11px] dark:border-slate-800 dark:bg-[#0B0F14]/70">
+                                  {details.extraFields.map((f) => (
+                                    <div key={f.key} className="break-words">
+                                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                        {f.key}:
+                                      </span>{' '}
+                                      <span>{f.value}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                        );
+                      })()
+                    ) : (
+                      <div>{renderRichBody(ev.body, isDarkBubble)}</div>
+                    )}
 
                     {attachments.length > 0 && (
                       <div className="mt-2 space-y-1.5">

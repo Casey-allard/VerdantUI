@@ -164,4 +164,66 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
 
     store.dispose();
   });
+
+  it('extracts 6 regimented approval-card fields from both structured and legacy proposal events', async () => {
+    const { extractApprovalDetails } = await import('./verdantMessagingStore');
+
+    // 1. Canonical 6-field approval event
+    const structured = extractApprovalDetails({
+      id: 'evt-1',
+      threadId: 'thr-1',
+      kind: 'proposal',
+      at: '2026-11-29T14:36:00Z',
+      senderPrismId: 'prism:agent-adaa9c23',
+      senderName: 'Codex',
+      senderKind: 'agent',
+      body: 'Proposal [record-decision]: Admit REQ-STUDIO-API-ONLY',
+      data: {
+        operation: 'record-decision',
+        summary: 'Record your Studio API-only rule as REQ-STUDIO-API-ONLY.',
+        changes: 'Adds decision row on refs/heads/codex/surface-compose; main unchanged.',
+        why: 'At 01:09:45Z you said: "You must use the verdant studio APi..."',
+        ifDeclined: 'Branch will not claim an admitted requirement under that ID.',
+        reversible: 'Yes — supersede the decision or revert the branch commit.',
+        requestedBy: 'Codex (prism:agent-adaa9c23)',
+        payload: { extraKey: 'extraValue' },
+      },
+    });
+    assert.equal(structured.summary, 'Record your Studio API-only rule as REQ-STUDIO-API-ONLY.');
+    assert.match(structured.changes ?? '', /codex\/surface-compose/);
+    assert.match(structured.why ?? '', /01:09:45Z/);
+    assert.match(structured.ifDeclined ?? '', /not claim/);
+    assert.match(structured.reversible ?? '', /Yes/);
+    assert.equal(structured.requestedBy, 'Codex (prism:agent-adaa9c23)');
+    assert.deepEqual(structured.extraFields, [{ key: 'extraKey', value: 'extraValue' }]);
+
+    // 2. Legacy proposal event (like evt-ce6e89e58783) extracts rich context automatically from payload
+    const legacy = extractApprovalDetails({
+      id: 'evt-ce6e89e58783',
+      threadId: 'thr-1',
+      kind: 'proposal',
+      at: '2026-11-29T14:32:29Z',
+      senderPrismId: 'prism:agent-adaa9c23',
+      senderName: 'Codex',
+      senderKind: 'agent',
+      body: 'Proposal [record-decision]: Admit DEC-023',
+      data: {
+        operation: 'record-decision',
+        title: 'Admit the Studio API-only requirement from VerdantUI DEC-023',
+        citation: 'VerdantUI DEC-023',
+        payload: {
+          requirement: 'REQ-STUDIO-API-ONLY',
+          at: '2026-11-29T01:09:45Z',
+          quote: 'You must use the verdant studio APi if you want to do anything going forward.',
+          branch: 'refs/heads/codex/surface-compose',
+          scope: 'Record the owner decision.',
+        },
+      },
+    });
+    assert.equal(legacy.summary, 'Admit the Studio API-only requirement from VerdantUI DEC-023');
+    assert.match(legacy.changes ?? '', /Record the owner decision/);
+    assert.match(legacy.changes ?? '', /refs\/heads\/codex\/surface-compose/);
+    assert.match(legacy.why ?? '', /You must use the verdant studio APi/);
+    assert.equal(legacy.requestedBy, 'Codex');
+  });
 });

@@ -351,7 +351,7 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_studio_propose',
     description:
-      'Stage a Verdant Studio proposal (record-decision, propose-encoding, or Verdant Prism update) into a thread with its BLAKE3 digest, ready for inline maintainer approval to trigger mechanical advance.',
+      'Stage a Verdant Studio proposal (record-decision, propose-encoding, or Verdant Prism update) into a thread with its BLAKE3 digest and structured 6-field approval context (summary, changes, why, ifDeclined, reversible, requestedBy).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -363,6 +363,15 @@ export const VERDANT_MCP_TOOLS = [
         title: { type: 'string', minLength: 1 },
         citation: { type: 'string', minLength: 1 },
         payload: { type: 'object' },
+        summary: { type: 'string', description: '1-sentence plain summary of what is being approved' },
+        changes: { type: 'string', description: 'What changes and where (branch/main, files, constructs)' },
+        why: { type: 'string', description: 'Why this is needed, with exact quote or standard' },
+        ifDeclined: { type: 'string', description: 'What happens if the maintainer declines' },
+        reversible: {
+          oneOf: [{ type: 'boolean' }, { type: 'string' }],
+          description: 'Whether and how the change can be undone',
+        },
+        requestedBy: { type: 'string', description: 'Human-readable requester name/identity' },
       },
       required: ['threadId', 'operation', 'title', 'citation', 'payload'],
       additionalProperties: false,
@@ -1451,12 +1460,31 @@ export class VerdantMcpRuntime {
             citation: String(args.citation ?? ''),
             payload: (args.payload as Record<string, unknown>) ?? {},
           };
+          const approvalContext: Record<string, unknown> = {};
+          if (typeof args.summary === 'string' && args.summary.trim()) {
+            approvalContext.summary = args.summary.trim();
+          }
+          if (typeof args.changes === 'string' && args.changes.trim()) {
+            approvalContext.changes = args.changes.trim();
+          }
+          if (typeof args.why === 'string' && args.why.trim()) {
+            approvalContext.why = args.why.trim();
+          }
+          if (typeof args.ifDeclined === 'string' && args.ifDeclined.trim()) {
+            approvalContext.ifDeclined = args.ifDeclined.trim();
+          }
+          if (typeof args.reversible === 'boolean' || (typeof args.reversible === 'string' && args.reversible.trim())) {
+            approvalContext.reversible = args.reversible;
+          }
+          if (typeof args.requestedBy === 'string' && args.requestedBy.trim()) {
+            approvalContext.requestedBy = args.requestedBy.trim();
+          }
           const proposalDigest = blake3Digest(canonicalJson(proposalBody));
           const event = await this.sendThreadEvent({
             threadId: String(args.threadId ?? ''),
             kind: 'proposal',
             body: `Proposal [${proposalBody.operation}]: ${proposalBody.title} (${proposalDigest.slice(0, 20)}…)`,
-            data: { ...proposalBody, proposalDigest },
+            data: { ...proposalBody, ...approvalContext, proposalDigest },
           });
           out = { proposalDigest, event };
           break;
