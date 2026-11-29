@@ -20,6 +20,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERDANT_TENSOR_VERSION } from '../src/engine/verdantKernels';
+import { computeCidV1Raw, packCarV1 } from '../src/engine/verdantOpenTransport';
 import { DISABLED_DEFAULT_GGML_PROVIDERS, VTENSOR_CONTRACT } from '../src/engine/vtensorProvider';
 import {
   CATALOG_PIN_SPEC,
@@ -558,9 +559,45 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
   };
   writeFileSync(join(distDir, 'live-bundle.json'), `${JSON.stringify(liveBundle, null, 2)}\n`);
 
+  // Emit gateway-agnostic Blank Frame CARv1 (`verdant-frame.car`) + CIDv1 index (`verdant-frame-cid.json`)
+  // so ANY IPFS peer, Trustless Gateway, or anchor MCP/browser host can serve VerdantUI by CIDv1
+  // with zero GitHub Pages reliance.
+  const frameFiles = [
+    'index.html',
+    'catalog-pin.json',
+    'live-bundle.json',
+    'frame/frame-pin.json',
+  ].filter((rel) => existsSync(join(distDir, rel)));
+  const fileEntries: Array<{ readonly path: string; readonly cid: string; readonly bytes: number }> = [];
+  const rawBlocks: Uint8Array[] = [];
+  for (const rel of frameFiles) {
+    const bytes = new Uint8Array(readFileSync(join(distDir, rel)));
+    const { cid } = await computeCidV1Raw(bytes);
+    fileEntries.push({ path: rel, cid, bytes: bytes.byteLength });
+    rawBlocks.push(bytes);
+  }
+  const frameIndexDoc = {
+    schema: 'verdant/blank-frame-car/1',
+    name: 'stitch://verdant/verdant-ui',
+    rev: uiRev,
+    version: pkg.version ?? '0.15.2',
+    kernelKappa: kernelPin.capsuleKappa,
+    catalogPin: './catalog-pin.json',
+    carFile: './verdant-frame.car',
+    files: fileEntries,
+  };
+  const frameIndexBytes = new TextEncoder().encode(`${JSON.stringify(frameIndexDoc, null, 2)}\n`);
+  const { rootCids, carBytes } = await packCarV1([frameIndexBytes, ...rawBlocks]);
+  const rootCid = rootCids[0];
+  writeFileSync(join(distDir, 'verdant-frame.car'), carBytes);
+  writeFileSync(
+    join(distDir, 'verdant-frame-cid.json'),
+    `${JSON.stringify({ ...frameIndexDoc, rootCid, carBytes: carBytes.byteLength }, null, 2)}\n`,
+  );
+
   const relOut = relative(cwd, distDir) || 'dist';
   console.log(
-    `assemble-pages: ${relOut} -> app.json, manifest.webmanifest, verdant-pin.json, precache-manifest.json (${precacheEntries.length} offline assets), shards=[kernel,${Object.keys(servicePins).join(',')}] (live=${liveUrl})`,
+    `assemble-pages: ${relOut} -> app.json, manifest.webmanifest, verdant-pin.json, verdant-frame.car (${rootCid.slice(0, 16)}…), precache-manifest.json (${precacheEntries.length} offline assets), shards=[kernel,${Object.keys(servicePins).join(',')}] (live=${liveUrl})`,
   );
 }
 
