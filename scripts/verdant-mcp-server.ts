@@ -162,6 +162,7 @@ export interface VerdantMcpRuntimeOptions {
   readonly fetchImpl?: typeof fetch;
   readonly followedMailboxes?: readonly string[];
   readonly subscriptionPollIntervalMs?: number;
+  readonly maxRetainedThreadEvents?: number;
 }
 
 export type McpLogLevel =
@@ -623,7 +624,9 @@ export class VerdantMcpRuntime {
   private readonly fetchImpl: typeof fetch;
   private readonly followedMailboxes: Set<string>;
   private readonly subscriptionPollIntervalMs: number;
+  private readonly maxRetainedThreadEvents: number;
   private readonly subscriptions = new Set<string>();
+  private readonly subscriptionViewers = new Map<string, string>();
   private readonly notificationListeners = new Set<(notif: McpJsonRpcNotification) => void>();
   private readonly alertRing: McpAlertEntry[] = [];
   private readonly mailboxSeqCache = new Map<string, number>();
@@ -645,6 +648,7 @@ export class VerdantMcpRuntime {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
     this.subscriptionPollIntervalMs = options.subscriptionPollIntervalMs ?? 0;
+    this.maxRetainedThreadEvents = Math.max(1, options.maxRetainedThreadEvents ?? 1000);
     this.github = options.githubBridge ?? createGhCliBridge();
     const openMailboxUrl = (options.openMailboxUrl ?? process.env.VERDANT_OPEN_MAILBOX_URL ?? '').trim();
     if (options.relayBridge) {
@@ -739,6 +743,29 @@ export class VerdantMcpRuntime {
       .map((l) => JSON.parse(l) as UniversalThreadEvent);
   }
 
+  private isThreadMember(thread: UniversalThreadRecord, viewerPrismId?: string): boolean {
+    if (!viewerPrismId) return true;
+    return thread.participants.some((p) => p.prismId === viewerPrismId);
+  }
+
+  updateThreadParticipants(
+    threadId: string,
+    participants: readonly ThreadParticipant[],
+  ): UniversalThreadRecord {
+    const existing = this.readThread(threadId);
+    if (!existing) {
+      throw new Error(`refused: thread "${threadId}" not found`);
+    }
+    const updated: UniversalThreadRecord = {
+      ...existing,
+      mlsEpoch: existing.mlsEpoch + 1,
+      participants: [...participants],
+      updatedAt: new Date().toISOString(),
+    };
+    writeFileSync(join(this.threadsDir, `${threadId}.json`), `${JSON.stringify(updated, null, 2)}\n`);
+    return updated;
+  }
+
   private appendThreadEvent(threadId: string, ev: UniversalThreadEvent): void {
     const existing = this.readThreadEvents(threadId);
     if (existing.some((e) => e.id === ev.id)) return;
@@ -750,8 +777,15 @@ export class VerdantMcpRuntime {
         `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}\n`,
       );
     }
-    this.emitResourceUpdated(`verdant://thread/${threadId}`, {
+    const threadUri = `verdant://thread/${threadId}`;
+    const subscribedViewer = this.subscriptionViewers.get(threadUri);
+    if (t && subscribedViewer && !this.isThreadMember(t, subscribedViewer)) {
+      // Former member MUST NOT receive event notifications or payload after membership removal
+      return;
+    }
+    this.emitResourceUpdated(threadUri, {
       eventId: ev.id,
+      eventSeq: existing.length + 1,
       senderPrismId: ev.senderPrismId,
       kind: ev.kind,
       at: ev.at,
@@ -2176,6 +2210,24 @@ export class VerdantMcpRuntime {
           error: { code: -32602, message: `Unsupported resource URI for subscribe: ${uri}` },
         };
       }
+      const viewerPrismId =
+        typeof req.params?.viewerPrismId === 'string' && req.params.viewerPrismId.trim()
+          ? req.params.viewerPrismId.trim()
+          : undefined;
+      if (uri.startsWith('verdant://thread/') && viewerPrismId) {
+        const threadId = uri.slice('verdant://thread/'.length);
+        const thread = this.readThread(threadId);
+        if (!thread || !this.isThreadMember(thread, viewerPrismId)) {
+          const reason = `refused: viewer ${viewerPrismId} is not a current member of ${uri}`;
+          this.emitLogAlert('warning', 'verdant.security', { uri, viewerPrismId, reason });
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32003, message: reason },
+          };
+        }
+        this.subscriptionViewers.set(uri, viewerPrismId);
+      }
       this.subscriptions.add(uri);
       if (uri.startsWith('verdant://mailbox/')) {
         this.followedMailboxes.add(uri.slice('verdant://mailbox/'.length));
@@ -2190,6 +2242,7 @@ export class VerdantMcpRuntime {
     if (method === 'resources/unsubscribe') {
       const uri = String(req.params?.uri ?? '').trim();
       this.subscriptions.delete(uri);
+      this.subscriptionViewers.delete(uri);
       if (this.subscriptions.size === 0 && this.subscriptionTimer) {
         clearInterval(this.subscriptionTimer);
         this.subscriptionTimer = null;
@@ -2228,6 +2281,43 @@ export class VerdantMcpRuntime {
             error: { code: -32002, message: `Thread resource not found: ${uri}` },
           };
         }
+        const viewerPrismId =
+          typeof req.params?.viewerPrismId === 'string' && req.params.viewerPrismId.trim()
+            ? req.params.viewerPrismId.trim()
+            : this.subscriptionViewers.get(uri);
+        if (viewerPrismId && !this.isThreadMember(thread, viewerPrismId)) {
+          const reason = `refused: viewer ${viewerPrismId} is not a current member of ${uri}`;
+          this.emitLogAlert('warning', 'verdant.security', { uri, viewerPrismId, reason });
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32003, message: reason },
+          };
+        }
+        const allEvents = this.readThreadEvents(threadId);
+        const latestSeq = allEvents.length;
+        const retainedStartIdx = Math.max(0, latestSeq - this.maxRetainedThreadEvents);
+        const oldestRetainedSeq = latestSeq === 0 ? 0 : retainedStartIdx + 1;
+        const retained = allEvents.slice(retainedStartIdx).map((ev, idx) => ({
+          ...ev,
+          eventSeq: oldestRetainedSeq + idx,
+        }));
+        const rawCursor = req.params?.afterSeq ?? req.params?.cursor;
+        const parsedAfterSeq =
+          typeof rawCursor === 'number'
+            ? rawCursor
+            : typeof rawCursor === 'string' && /^cur-.*-(\d+)$/.test(rawCursor)
+              ? Number(rawCursor.replace(/^cur-.*-/, ''))
+              : typeof rawCursor === 'string' && /^\d+$/.test(rawCursor)
+                ? Number(rawCursor)
+                : 0;
+        const gapDetected =
+          parsedAfterSeq > 0 && oldestRetainedSeq > 1 && parsedAfterSeq < oldestRetainedSeq - 1;
+        const events =
+          parsedAfterSeq <= 0 || gapDetected
+            ? retained
+            : retained.filter((ev) => ev.eventSeq > parsedAfterSeq);
+        const cursor = `cur-${threadId}-${latestSeq}`;
         return {
           jsonrpc: '2.0',
           id,
@@ -2237,7 +2327,16 @@ export class VerdantMcpRuntime {
                 uri,
                 mimeType: 'application/json',
                 text: JSON.stringify(
-                  { seq: this.notificationSeq, thread, events: this.readThreadEvents(threadId) },
+                  {
+                    seq: this.notificationSeq,
+                    cursor,
+                    latestSeq,
+                    oldestRetainedSeq,
+                    gapDetected,
+                    snapshotRequired: gapDetected,
+                    thread,
+                    events,
+                  },
                   null,
                   2,
                 ),

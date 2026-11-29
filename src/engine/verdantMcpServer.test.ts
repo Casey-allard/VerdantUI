@@ -605,4 +605,137 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('replays all 6 steps of Codex evt-984e91bf6f88 subscription-reconnect.json (cursor catch-up, gap detection, membership removal)', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-mcp-reconnect-test-'));
+    try {
+      const { githubBridge, relayBridge } = createMockBridges();
+      const rt = new VerdantMcpRuntime({
+        cwd: tmp,
+        githubBridge,
+        relayBridge,
+        maxRetainedThreadEvents: 2, // force retention window boundary cleanly in Step 5
+      });
+      const agentId = await rt.ensureInitialized();
+      const viewerId = 'prism:codex-subscriber';
+      const notifications: McpJsonRpcNotification[] = [];
+      rt.addNotificationListener((n) => notifications.push(n));
+
+      const thr = await rt.createThread({
+        title: 'Reconnect Fixture',
+        cardinality: 'dyadic',
+        participants: [{ prismId: viewerId, kind: 'agent', label: 'Codex' }],
+      });
+      const uri = `verdant://thread/${thr.id}`;
+
+      const readThreadResource = async (cursor?: string) =>
+        (await rt.handleJsonRpc({
+          jsonrpc: '2.0',
+          id: 100,
+          method: 'resources/read',
+          params: { uri, viewerPrismId: viewerId, ...(cursor ? { cursor } : {}) },
+        })) as {
+          result?: { contents: Array<{ text: string }> };
+          error?: { code: number; message: string };
+        };
+
+      // Step 1: Subscribe as joined participant and read snapshot -> snapshot with durable cursor
+      const sub1 = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'resources/subscribe',
+        params: { uri, viewerPrismId: viewerId },
+      })) as { result?: { subscribed: boolean } };
+      assert.equal(sub1.result?.subscribed, true);
+      const snap1 = JSON.parse((await readThreadResource()).result!.contents[0].text) as {
+        cursor: string;
+        latestSeq: number;
+        gapDetected: boolean;
+        events: Array<{ id: string; body: string }>;
+      };
+      assert.match(snap1.cursor, /^cur-/);
+      assert.equal(snap1.latestSeq, 0);
+      assert.equal(snap1.gapDetected, false);
+
+      // Step 2: Verified event A arrives -> resource update; read from cursor yields A
+      const evA = await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'Event A' });
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.method === 'notifications/resources/updated' &&
+            n.params.uri === uri &&
+            (n.params._meta as { eventId?: string })?.eventId === evA.id,
+        ),
+      );
+      const readAfterA = JSON.parse((await readThreadResource(snap1.cursor)).result!.contents[0].text) as {
+        cursor: string;
+        events: Array<{ id: string; body: string }>;
+      };
+      assert.deepEqual(
+        readAfterA.events.map((e) => e.body),
+        ['Event A'],
+      );
+      const savedCursorAfterA = readAfterA.cursor;
+
+      // Step 3: Persist cursor after A; disconnect; verified event B arrives -> B retained for catch-up
+      await rt.handleJsonRpc({ jsonrpc: '2.0', id: 2, method: 'resources/unsubscribe', params: { uri } });
+      const evB = await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'Event B' });
+
+      // Step 4: Resubscribe then read from saved cursor -> B applied once even if overlapping live notification
+      await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'resources/subscribe',
+        params: { uri, viewerPrismId: viewerId },
+      });
+      const appliedIds = new Set<string>();
+      const catchUp = JSON.parse(
+        (await readThreadResource(savedCursorAfterA)).result!.contents[0].text,
+      ) as { cursor: string; gapDetected: boolean; events: Array<{ id: string; body: string }> };
+      assert.equal(catchUp.gapDetected, false);
+      assert.deepEqual(
+        catchUp.events.map((e) => e.id),
+        [evB.id],
+      );
+      for (const e of catchUp.events) appliedIds.add(e.id);
+      assert.equal(appliedIds.size, 1);
+
+      // Step 5: Cursor predates retained history -> explicit gapDetected + snapshotRequired (no silent truncation)
+      await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'Event X1' });
+      await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'Event X2' });
+      const gapRead = JSON.parse(
+        (await readThreadResource(savedCursorAfterA)).result!.contents[0].text,
+      ) as {
+        gapDetected: boolean;
+        snapshotRequired: boolean;
+        oldestRetainedSeq: number;
+        events: Array<{ body: string }>;
+      };
+      assert.equal(gapRead.gapDetected, true);
+      assert.equal(gapRead.snapshotRequired, true);
+      assert.equal(gapRead.oldestRetainedSeq, 3);
+      assert.deepEqual(
+        gapRead.events.map((e) => e.body),
+        ['Event X1', 'Event X2'],
+      );
+
+      // Step 6: Lose membership then receive event C -> NO C payload or thread update to former member
+      rt.updateThreadParticipants(thr.id, [{ prismId: agentId.prismId, kind: 'agent', label: 'Agent Only' }]);
+      const notifCountBeforeC = notifications.filter(
+        (n) => n.method === 'notifications/resources/updated' && n.params.uri === uri,
+      ).length;
+      await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'Secret Event C' });
+      const notifCountAfterC = notifications.filter(
+        (n) => n.method === 'notifications/resources/updated' && n.params.uri === uri,
+      ).length;
+      assert.equal(notifCountAfterC, notifCountBeforeC);
+
+      const deniedRead = await readThreadResource();
+      assert.equal(deniedRead.error?.code, -32003);
+      assert.equal(deniedRead.result, undefined);
+      rt.dispose();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
