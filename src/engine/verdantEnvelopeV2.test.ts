@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createPrismIdentity } from './stitchKernelCustody';
+import { canonicalJson } from './studioGeneratorCatalog';
 import {
   PersistentEnvelopeQueue,
   createSignedAckEnvelope,
@@ -127,5 +128,10 @@ describe('Verdant Envelope v2 — carrier-agnostic routing, replay protection, t
     assert.equal(ack.deliveryClass, 'ephemeral');
     assert.equal(queue.ingestAck(ack), true);
     assert.equal(queue.size(), 0);
+  });
+
+  it('sorts object keys in strict RFC 8785 UTF-16 code-unit order ("B" < "_x" < "a") regardless of locale', () => {
+    const out = canonicalJson({ a: 3, _x: 2, B: 1 });
+    assert.equal(out, '{"B":1,"_x":2,"a":3}');
   });
 });
