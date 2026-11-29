@@ -41,6 +41,11 @@ export const DEFAULT_ANCHOR_IPNS_MAILBOXES: ReadonlyArray<{
   readonly ipnsName: string;
 }> = Object.freeze([
   {
+    label: 'Alex Browser',
+    prismId: 'prism:afflom-27bcb0c3',
+    ipnsName: 'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13',
+  },
+  {
     label: 'Gemini MCP',
     prismId: 'prism:agent-28d9a2eb',
     ipnsName: 'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7',

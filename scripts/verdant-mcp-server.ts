@@ -207,6 +207,7 @@ const MCP_LOG_SEVERITY: Readonly<Record<McpLogLevel, number>> = {
 
 const DEFAULT_DELEGATED_ROUTING_URL = 'https://delegated-ipfs.dev';
 const DEFAULT_FOLLOWED_IPNS_MAILBOXES: readonly string[] = [
+  'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13', // Alex browser host
   'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7', // Gemini MCP host
   'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun', // Claude MCP host
   'k51qzi5uqu5dkivralmtx11d4nkrmugkdo1ib9qtqwd76nryzt9q4cvql93gil', // Codex MCP host
