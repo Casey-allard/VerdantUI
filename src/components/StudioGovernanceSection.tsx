@@ -1,18 +1,34 @@
 /**
- * In-App Real-Time Studio Conversation, Approvals, and Creators Panel
- * (`src/components/StudioGovernanceSection.tsx`)
+ * Identity Streams & Studio Configuration (`src/components/StudioGovernanceSection.tsx`)
  *
- * Strictly plain-language (`VUI-UX-JARGON-01`): subscribes to `VerdantLiveChannel`
- * (`DEC-024`) so approvals, creators, themes, and two-way messages update in real time
- * across all parts of VerdantUI without reloading.
+ * Strictly configuration-only (`DEC-025`): all threads, messages, and inline
+ * approvals live in the primary Messaging Platform (`MessagingWorkspace.tsx`).
+ * Settings holds only Identity Stream pairing (e.g. GitHub) and local Studio
+ * connection controls.
+ *
+ * Strictly plain-language (`VUI-UX-JARGON-01`).
  */
 
 import { useState, useSyncExternalStore, type FC, type FormEvent } from 'react';
-import { CheckCircle2, ExternalLink, Link2, RefreshCw, Send, Sparkles, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  ExternalLink,
+  Link2,
+  MessageSquare,
+  RefreshCw,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import { getVerdantLiveChannel } from '../engine/verdantLiveChannel';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 
-export const StudioGovernanceSection: FC = () => {
+interface StudioGovernanceSectionProps {
+  readonly onOpenMessages?: () => void;
+}
+
+export const StudioGovernanceSection: FC<StudioGovernanceSectionProps> = ({
+  onOpenMessages,
+}) => {
   const liveChannel = getVerdantLiveChannel();
   const snap = useSyncExternalStore(liveChannel.subscribe, liveChannel.getSnapshot);
   const stitchClient = getVerdantStitchSyncClient();
@@ -21,12 +37,8 @@ export const StudioGovernanceSection: FC = () => {
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [draftMessage, setDraftMessage] = useState('');
-  const [sending, setSending] = useState(false);
   const [streamHandle, setStreamHandle] = useState(stitchSnap.config?.handle ?? 'afflom');
   const [streamTopic, setStreamTopic] = useState(stitchSnap.config?.syncTopic ?? '');
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [stitchDraft, setStitchDraft] = useState('');
 
   const handleConnectStream = async (e: FormEvent) => {
     e.preventDefault();
@@ -34,7 +46,6 @@ export const StudioGovernanceSection: FC = () => {
     if (!raw) return;
     let syncTopic = raw;
     let handle = streamHandle.trim() || 'afflom';
-    // Accept either a raw sync code or pasted discovery JSON
     if (raw.startsWith('{')) {
       try {
         const parsed = JSON.parse(raw) as { syncTopic?: string; handle?: string };
@@ -52,56 +63,46 @@ export const StudioGovernanceSection: FC = () => {
     });
   };
 
-  const selectedThread =
-    stitchSnap.threads.find((t) => t.id === activeThreadId) ?? stitchSnap.threads[0] ?? null;
-  const selectedEvents = selectedThread ? stitchSnap.eventsByThread[selectedThread.id] ?? [] : [];
-
-  const handleSendStitchMessage = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedThread || !stitchDraft.trim()) return;
-    const res = await stitchClient.sendEvent({
-      threadId: selectedThread.id,
-      kind: 'message',
-      body: stitchDraft.trim(),
-    });
-    if (res.ok) setStitchDraft('');
-    else setStatusMessage(res.error ?? 'Could not send message.');
-  };
-
-  const handleApproveStitchProposal = async (threadId: string, proposalDigest: string, decision: 'grant' | 'reject') => {
-    await stitchClient.sendEvent({
-      threadId,
-      kind: 'approval',
-      body: decision === 'grant' ? 'Approved in browser' : 'Declined in browser',
-      data: { proposalDigest, decision },
-    });
-  };
-
   const identityStreamCard = (
-    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
+    <div
+      data-testid="identity-stream-settings-card"
+      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-            Identity Stream &amp; Live Threads
+            GitHub Identity Stream
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
             {stitchSnap.connected && stitchSnap.config
-              ? `Synced on GitHub (${stitchSnap.config.handle}) · ${stitchSnap.peers.length} linked device(s) · ${stitchSnap.threads.length} thread(s)`
-              : 'Connect your GitHub identity stream to sync threads and approve updates live from any browser.'}
+              ? `Synced as ${stitchSnap.config.handle} · ${stitchSnap.peers.length} linked device(s) · ${stitchSnap.threads.length} synced thread(s) in Messages`
+              : 'Connect your GitHub identity stream to sync contacts and threads across your devices.'}
           </div>
         </div>
-        {stitchSnap.connected && (
-          <button
-            type="button"
-            onClick={() => stitchClient.disconnect()}
-            className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            Disconnect
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {stitchSnap.connected && onOpenMessages && (
+            <button
+              type="button"
+              onClick={onOpenMessages}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+            >
+              <MessageSquare className="h-3 w-3" />
+              <span>Open Messages</span>
+            </button>
+          )}
+          {stitchSnap.connected && (
+            <button
+              type="button"
+              onClick={() => stitchClient.disconnect()}
+              className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Disconnect
+            </button>
+          )}
+        </div>
       </div>
 
-      {!stitchSnap.connected ? (
+      {!stitchSnap.connected && (
         <form onSubmit={(e) => void handleConnectStream(e)} className="mt-3 space-y-2">
           <div className="flex flex-wrap gap-2">
             <input
@@ -133,100 +134,6 @@ export const StudioGovernanceSection: FC = () => {
             </button>
           </div>
         </form>
-      ) : (
-        <div className="mt-3 space-y-2.5">
-          {stitchSnap.threads.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {stitchSnap.threads.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveThreadId(t.id)}
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                    selectedThread?.id === t.id
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
-                  }`}
-                >
-                  {t.title} ({t.cardinality})
-                </button>
-              ))}
-            </div>
-          )}
-
-          {selectedThread && (
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-[#141B26]">
-              <div className="max-h-48 space-y-1.5 overflow-y-auto">
-                {selectedEvents.map((ev) => {
-                  const isHuman = ev.senderKind === 'human';
-                  const propDigest = typeof ev.data?.proposalDigest === 'string' ? ev.data.proposalDigest : null;
-                  const alreadyDecided =
-                    propDigest !== null &&
-                    selectedEvents.some(
-                      (other) =>
-                        (other.kind === 'approval' || other.kind === 'frame-update') &&
-                        other.data?.proposalDigest === propDigest,
-                    );
-                  return (
-                    <div
-                      key={ev.id}
-                      className={`rounded-lg px-2.5 py-2 text-xs ${
-                        isHuman
-                          ? 'ml-6 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-100'
-                          : 'mr-6 bg-white text-slate-800 dark:bg-[#0F141C] dark:text-slate-200'
-                      }`}
-                    >
-                      <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-60">
-                        {isHuman ? 'You' : 'Helper'} · {ev.kind}
-                      </div>
-                      <div>{ev.body}</div>
-                      {ev.kind === 'proposal' && propDigest && !alreadyDecided && (
-                        <div className="mt-2 flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void handleApproveStitchProposal(selectedThread.id, propDigest, 'grant')}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleApproveStitchProposal(selectedThread.id, propDigest, 'reject')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-[#0F141C] dark:text-slate-200"
-                          >
-                            <XCircle className="h-3 w-3" />
-                            <span>Decline</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              <form onSubmit={(e) => void handleSendStitchMessage(e)} className="flex items-center gap-2">
-                <input
-                  id="stitch-thread-reply"
-                  name="stitch-thread-reply"
-                  type="text"
-                  value={stitchDraft}
-                  onChange={(e) => setStitchDraft(e.target.value)}
-                  placeholder="Reply in live thread…"
-                  aria-label="Reply in live thread"
-                  className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-100"
-                />
-                <button
-                  type="submit"
-                  disabled={!stitchDraft.trim()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  <Send className="h-3 w-3" />
-                  <span>Send</span>
-                </button>
-              </form>
-            </div>
-          )}
-        </div>
       )}
     </div>
   );
@@ -243,26 +150,11 @@ export const StudioGovernanceSection: FC = () => {
     setBusyId(null);
   };
 
-  const handleSendMessage = async (e: FormEvent) => {
-    e.preventDefault();
-    const text = draftMessage.trim();
-    if (!text || sending) return;
-    setSending(true);
-    setStatusMessage(null);
-    const res = await liveChannel.sendMessage(text);
-    if (!res.ok) {
-      setStatusMessage(res.error || 'Could not send message.');
-    } else {
-      setDraftMessage('');
-    }
-    setSending(false);
-  };
-
   if (!state) {
     return (
       <section className="space-y-2.5" data-testid="studio-governance-section">
         <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          Studio &amp; Approvals
+          Identity Streams
         </h3>
         {identityStreamCard}
       </section>
@@ -276,7 +168,7 @@ export const StudioGovernanceSection: FC = () => {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Studio &amp; Approvals
+            Identity Streams &amp; Studio
           </h3>
           <span
             data-testid="studio-live-status"
@@ -313,15 +205,14 @@ export const StudioGovernanceSection: FC = () => {
         </div>
       </div>
 
-      {/* Identity Stream & Live Threads */}
       {identityStreamCard}
 
-      {/* Overview & Local Studio Link */}
+      {/* Local Studio Connection */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-              Verdant Studio Connection
+              Local Studio Host
             </div>
             <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {state.generators.length} creators ready · {state.pendingProposals.length} pending approval
@@ -356,73 +247,12 @@ export const StudioGovernanceSection: FC = () => {
         )}
       </div>
 
-      {/* Real-Time Conversation Inside Verdant */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
-        <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-          Live Conversation ({state.coordination.length})
-        </div>
-        <div
-          data-testid="studio-live-messages"
-          className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1"
-        >
-          {state.coordination.length === 0 ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Send a message below to communicate directly inside Verdant in real time.
-            </p>
-          ) : (
-            state.coordination.slice(-15).map((note) => {
-              const isYou = note.from === state.maintainerPrismId;
-              return (
-                <div
-                  key={note.id}
-                  className={`rounded-xl px-3 py-2 text-xs ${
-                    isYou
-                      ? 'ml-6 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-100'
-                      : 'mr-6 bg-slate-50 text-slate-700 dark:bg-[#141B26] dark:text-slate-200'
-                  }`}
-                >
-                  <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-65">
-                    {isYou ? 'You' : 'Studio Helper'}
-                  </div>
-                  <div>{note.body}</div>
-                </div>
-              );
-            })
-          )}
-        </div>
-        <form onSubmit={(e) => void handleSendMessage(e)} className="mt-2.5 flex items-center gap-2">
-          <input
-            id="verdant-live-chat-input"
-            name="verdant-live-chat"
-            type="text"
-            value={draftMessage}
-            onChange={(e) => setDraftMessage(e.target.value)}
-            placeholder="Message your Studio helper in real time…"
-            aria-label="Message your Studio helper in real time"
-            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-100"
-          />
-          <button
-            type="submit"
-            disabled={sending || !draftMessage.trim()}
-            data-testid="studio-send-message-btn"
-            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            <Send className="h-3.5 w-3.5" />
-            <span>Send</span>
-          </button>
-        </form>
-      </div>
-
-      {/* Pending Approvals */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
-        <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-          Pending Approvals ({state.pendingProposals.length})
-        </div>
-        {state.pendingProposals.length === 0 ? (
-          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            Everything is up to date. New creator and design updates appear here automatically in real time.
-          </p>
-        ) : (
+      {/* Local Host Pending Approvals (when connected to local studio host) */}
+      {state.pendingProposals.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            Local Host Approvals ({state.pendingProposals.length})
+          </div>
           <div className="mt-2.5 space-y-2.5">
             {state.pendingProposals.map((proposal) => (
               <div
@@ -438,9 +268,6 @@ export const StudioGovernanceSection: FC = () => {
                     <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                       {proposal.summary}
                     </p>
-                    <div className="mt-1 font-mono text-[11px] text-slate-400">
-                      {proposal.kind === 'generator' ? 'New creator' : 'App update'} · {proposal.digest.slice(0, 20)}…
-                    </div>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -468,8 +295,8 @@ export const StudioGovernanceSection: FC = () => {
               </div>
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Available Creators */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">

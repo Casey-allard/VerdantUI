@@ -121,3 +121,8 @@
 
 - **Requirements:** `REQ-REALTIME-VERDANT-COMM`, `REQ-FRAME-LOADED-UI`, `REQ-ZERO-RELOAD-PARTS`
 - **Decision:** "Communication with VerdantUI must happen directly through Verdant in real time on the published site, and all parts of VerdantUI must receive real-time updates without reloading because VerdantUI is loaded dynamically through its Blank Frame rather than statically."
+
+## DEC-025 (2026-11-28)
+
+- **Requirements:** `REQ-MESSAGING-PLATFORM`, `REQ-AGENT-AS-CONTACT`, `REQ-UNIVERSAL-THREADS`
+- **Decision:** "VerdantUI implements a modern messaging platform as its primary interface (replacing the single-bot chat UI and moving threads out of Settings), supporting human-to-human, machine-to-machine, and machine-to-human threads across single-participant (1-way), 2-way, and N-way topologies, with the VerdantUI agent available as a contact that can be added to any thread."

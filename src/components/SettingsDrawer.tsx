@@ -11,9 +11,10 @@ import { Suspense, lazy, useState, type FC } from 'react';
 import { Moon, Sun, Trash2 } from 'lucide-react';
 import type { ContentStreamCatalogStore, StreamCatalogId } from '../engine/contentStreamCatalog';
 import { formatBytes } from '../engine/modelCatalog';
-import type {
-  PrismSurfaceMode,
-  SynthesizedPrismFrame,
+import {
+  VERDANT_HOME_PRISM_ID,
+  type PrismSurfaceMode,
+  type SynthesizedPrismFrame,
 } from '../engine/observerUiSynthesizer';
 import type { StreamingConsentState } from '../engine/workerClient';
 import { PrismSurfaceShell, type PrismSurfaceMessage } from './PrismSurfaceShell';
@@ -261,15 +262,17 @@ export const SettingsDrawer: FC<SettingsDrawerProps> = ({
           <DeviceSyncSection />
         </Suspense>
 
-        {/* Studio & Approvals */}
+        {/* Identity Streams & Studio */}
         <Suspense
           fallback={
             <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#0F141C] dark:text-slate-400">
-              Loading studio approvals…
+              Loading identity streams…
             </div>
           }
         >
-          <StudioGovernanceSection />
+          <StudioGovernanceSection
+            onOpenMessages={() => onSelectSystemPrism(VERDANT_HOME_PRISM_ID)}
+          />
         </Suspense>
 
         {/* Local Storage */}

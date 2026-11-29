@@ -25,10 +25,10 @@ import {
 } from '@assistant-ui/react';
 import { Menu, Moon, SlidersHorizontal, Sun } from 'lucide-react';
 import { AppInitializingScreen } from './components/AppInitializingScreen';
+import { MessagingWorkspace } from './components/MessagingWorkspace';
 import { PrismSurfaceShell } from './components/PrismSurfaceShell';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { ThreadSidebar } from './components/ThreadSidebar';
-import { ThreadView } from './components/ThreadView';
 import {
   deriveAppInitializationState,
   isVerdantUsableForConsent,
@@ -244,18 +244,6 @@ const SubscribedThreadSidebar: FC<
   );
   return <ThreadSidebar {...rest} headerSummary={headerSummary} />;
 });
-
-const SubscribedThreadView: FC<
-  Omit<ComponentProps<typeof ThreadView>, 'engineState'> & {
-    readonly workerClient: LlamaVTensorWorkerClient;
-  }
-> = ({ workerClient, ...rest }) => {
-  const engineState = useSyncExternalStore(
-    useCallback((cb) => workerClient.subscribeStore(cb), [workerClient]),
-    useCallback(() => workerClient.getState(), [workerClient]),
-  );
-  return <ThreadView {...rest} engineState={engineState} />;
-};
 
 const SubscribedStudioView: FC<
   Omit<ComponentProps<typeof VerdantStudioView>, 'engineState'> & {
@@ -481,6 +469,8 @@ export default function App() {
     return new URLSearchParams(window.location.search).get('debug') === '1';
   }, []);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [newThreadModalOpen, setNewThreadModalOpen] = useState(false);
+  const [contactsModalOpen, setContactsModalOpen] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(readInitialDarkMode);
   const [storesHydrated, setStoresHydrated] = useState(false);
 
@@ -748,44 +738,9 @@ export default function App() {
     void workerClient.retryLastLoad().catch(() => {});
   }, [workerClient]);
 
-  const handleDismissError = useCallback(() => {
-    workerClient.clearError();
-  }, [workerClient]);
-
   const handleToggleInspector = useCallback(() => {
     setActiveView((prev) => (prev.kind === 'settings' ? { kind: 'thread' } : { kind: 'settings' }));
   }, []);
-
-  const handleSpeculativeDraftChange = useCallback(
-    (
-      messages: Parameters<LlamaVTensorWorkerClient['scheduleSpeculativePrefill']>[0],
-      draft: string,
-      system?: string,
-      threadId?: string,
-    ) => {
-      workerClient.scheduleSpeculativePrefill(messages, draft, system, threadId);
-    },
-    [workerClient],
-  );
-
-  const handlePerceiveImage = useCallback(
-    (name: string, width: number, height: number, rgba: Uint8Array) =>
-      workerClient.perceiveImage(name, width, height, rgba),
-    [workerClient],
-  );
-
-  const handleClearPendingImage = useCallback(() => {
-    workerClient.clearPendingImageContext();
-  }, [workerClient]);
-
-  const handlePerceiveAudio = useCallback(
-    (pcm16k: Float32Array) => workerClient.perceiveAudio(pcm16k),
-    [workerClient],
-  );
-
-  const handleClearPendingAudio = useCallback(() => {
-    workerClient.clearPendingAudioContext();
-  }, [workerClient]);
 
   const handleClearCache = useCallback(async () => {
     await workerClient.clearModelCache();
@@ -950,14 +905,6 @@ export default function App() {
     setActiveView({ kind: 'prism', prismId, mode });
   }, []);
 
-  const handleOpenPrismApp = useCallback((prismId: string) => {
-    setActiveView({ kind: 'prism', prismId, mode: 'app' });
-  }, []);
-
-  const handleEditPrismStudio = useCallback((prismId: string) => {
-    setActiveView({ kind: 'prism', prismId, mode: 'studio' });
-  }, []);
-
   const handleDeletePrism = useCallback(
     (prismId: string) => {
       prismPool.evictPrism(prismId);
@@ -1097,6 +1044,8 @@ export default function App() {
             onOpenInspector={() => setActiveView({ kind: 'settings' })}
             activeView={activeView}
             onSelectThreadView={() => setActiveView({ kind: 'thread' })}
+            onOpenNewThread={() => setNewThreadModalOpen(true)}
+            onOpenContacts={() => setContactsModalOpen(true)}
             spaces={spacePrisms}
             galleryCounts={galleryCounts}
             onCreateSpace={handleCreateSpace}
@@ -1112,7 +1061,7 @@ export default function App() {
             data-busy-parts={busyBackgroundParts.length}
           >
             <div className="min-h-0 flex-1 overflow-hidden">
-            {/* Keep Home Thread mounted persistently so navigating to Galleries, Settings, or Prisms NEVER interrupts active streaming */}
+            {/* Keep Messaging Platform mounted persistently so navigating to Galleries, Settings, or Prisms NEVER interrupts active threads */}
             <div
               className={activeView.kind === 'thread' ? 'h-full w-full' : 'hidden'}
               inert={activeView.kind !== 'thread'}
@@ -1123,26 +1072,15 @@ export default function App() {
                 onChangeMode={setSurfaceMode}
                 onSelectChildPrism={handleSelectSystemPrism}
                 previewContent={
-                  <SubscribedThreadView
+                  <MessagingWorkspace
                     workerClient={workerClient}
-                    onCancelDownload={handleCancelDownload}
-                    onRetryLoad={handleRetryLoad}
-                    onDismissError={handleDismissError}
-                    onToggleInspector={handleToggleInspector}
-                    onOpenPrism={handleOpenPrismApp}
-                    onEditPrism={handleEditPrismStudio}
-                    getPrismById={(id) => prismStore.get(id)}
-                    spaces={spacePrisms}
-                    onAssignToSpace={handleAssignToSpace}
-                    observerBus={observerBus}
-                    bridgeRuntime={prismPool}
-                    darkMode={darkMode}
-                    publishedPrisms={visiblePublishedPrisms}
-                    onSpeculativeDraftChange={handleSpeculativeDraftChange}
-                    onPerceiveImage={handlePerceiveImage}
-                    onClearPendingImage={handleClearPendingImage}
-                    onPerceiveAudio={handlePerceiveAudio}
-                    onClearPendingAudio={handleClearPendingAudio}
+                    onOpenSettings={handleOpenStreamsSettings}
+                    newThreadModalOpen={newThreadModalOpen}
+                    onCloseNewThreadModal={() => setNewThreadModalOpen(false)}
+                    contactsModalOpen={contactsModalOpen}
+                    onCloseContactsModal={() => setContactsModalOpen(false)}
+                    onOpenNewThreadModal={() => setNewThreadModalOpen(true)}
+                    onOpenContactsModal={() => setContactsModalOpen(true)}
                   />
                 }
               />

@@ -1,12 +1,5 @@
-import { useRef, useState, type ChangeEvent, type FC } from 'react';
+import { useRef, useState, useSyncExternalStore, type ChangeEvent, type FC } from 'react';
 import {
-  ThreadListItemPrimitive,
-  ThreadListPrimitive,
-  useAuiState,
-} from '@assistant-ui/react';
-import {
-  Archive,
-  ArchiveRestore,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -20,6 +13,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Upload,
+  Users,
   Video,
   Wrench,
   X,
@@ -29,6 +23,7 @@ import {
   type GalleryMediaType,
 } from '../engine/contentGalleryStore';
 import type { VerdantPrismProject } from '../engine/prismStudio';
+import { getVerdantMessagingStore } from '../engine/verdantMessagingStore';
 import type { EngineState, HeaderEngineSummary } from '../engine/workerClient';
 
 interface ThreadSidebarProps {
@@ -45,6 +40,8 @@ interface ThreadSidebarProps {
     | { readonly kind: 'gallery'; readonly mediaType: GalleryMediaType }
     | { readonly kind: 'settings' };
   onSelectThreadView: () => void;
+  onOpenNewThread: () => void;
+  onOpenContacts: () => void;
   spaces: readonly VerdantPrismProject[];
   galleryCounts: Readonly<Record<GalleryMediaType, number>>;
   onCreateSpace: () => void;
@@ -53,46 +50,6 @@ interface ThreadSidebarProps {
   onSelectPrism: (prismId: string, mode: 'studio' | 'app') => void;
   onDeletePrism: (prismId: string) => void;
 }
-
-const ThreadListItem: FC = () => (
-  <ThreadListItemPrimitive.Root className="group flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-slate-700 hover:bg-slate-100 data-[active]:bg-slate-200/75 data-[active]:font-medium data-[active]:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:data-[active]:bg-slate-800 dark:data-[active]:text-white transition-colors">
-    <ThreadListItemPrimitive.Trigger className="flex-1 truncate py-1 text-left text-[13px] focus-visible:outline-2 focus-visible:outline-emerald-700">
-      <ThreadListItemPrimitive.Title fallback="New conversation" />
-    </ThreadListItemPrimitive.Trigger>
-    <ThreadListItemPrimitive.Archive
-      aria-label="Archive thread"
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 opacity-0 hover:bg-slate-200 hover:text-slate-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-slate-700 dark:hover:text-slate-200 transition-opacity"
-    >
-      <Archive className="h-3.5 w-3.5" />
-    </ThreadListItemPrimitive.Archive>
-    <ThreadListItemPrimitive.Delete
-      aria-label="Delete thread"
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 opacity-0 hover:bg-red-100 hover:text-red-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-300 transition-opacity"
-    >
-      <Trash2 className="h-3.5 w-3.5" />
-    </ThreadListItemPrimitive.Delete>
-  </ThreadListItemPrimitive.Root>
-);
-
-const ArchivedThreadListItem: FC = () => (
-  <ThreadListItemPrimitive.Root className="group flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800/70 transition-colors">
-    <ThreadListItemPrimitive.Trigger className="flex-1 truncate py-1 text-left text-[13px] focus-visible:outline-2 focus-visible:outline-emerald-700">
-      <ThreadListItemPrimitive.Title fallback="Archived conversation" />
-    </ThreadListItemPrimitive.Trigger>
-    <ThreadListItemPrimitive.Unarchive
-      aria-label="Restore archived thread"
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200 hover:text-slate-800 dark:hover:bg-slate-700 dark:hover:text-slate-100 transition-colors"
-    >
-      <ArchiveRestore className="h-3.5 w-3.5" />
-    </ThreadListItemPrimitive.Unarchive>
-    <ThreadListItemPrimitive.Delete
-      aria-label="Delete archived thread"
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-red-100 hover:text-red-700 dark:hover:bg-red-950/60 dark:hover:text-red-300 transition-colors"
-    >
-      <Trash2 className="h-3.5 w-3.5" />
-    </ThreadListItemPrimitive.Delete>
-  </ThreadListItemPrimitive.Root>
-);
 
 export const ThreadSidebar: FC<ThreadSidebarProps> = ({
   engineState,
@@ -104,6 +61,8 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
   onOpenInspector,
   activeView,
   onSelectThreadView,
+  onOpenNewThread,
+  onOpenContacts,
   spaces,
   galleryCounts,
   onCreateSpace,
@@ -112,7 +71,12 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
   onSelectPrism,
   onDeletePrism,
 }) => {
-  const [showArchived, setShowArchived] = useState(false);
+  const messagingStore = getVerdantMessagingStore();
+  const messagingSnap = useSyncExternalStore(
+    messagingStore.subscribe,
+    messagingStore.getSnapshot,
+  );
+
   const [threadsExpanded, setThreadsExpanded] = useState(true);
   const [spacesExpanded, setSpacesExpanded] = useState(true);
   const [galleriesExpanded, setGalleriesExpanded] = useState(true);
@@ -125,7 +89,7 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
       onCloseMobile();
     }
   };
-  const archivedCount = useAuiState((s) => s.threads.archivedThreadIds.length);
+
   const streamingConsent = headerSummary
     ? headerSummary.streamingConsent
     : (engineState?.streamingConsent ?? 'pending');
@@ -153,8 +117,9 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col divide-y divide-slate-200 overflow-hidden dark:divide-slate-800">
-        {/* Section 1: Threads */}
-        <ThreadListPrimitive.Root
+        {/* Section 1: Universal Messaging Threads (1-way, 2-way, N-way across H2H/H2M/M2M) */}
+        <section
+          aria-label="Messages"
           className={`flex flex-col overflow-hidden p-3 ${threadsExpanded ? 'min-h-0 flex-1' : 'shrink-0'}`}
         >
           <div className="mb-2 flex items-center justify-between">
@@ -169,67 +134,115 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
               ) : (
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               )}
-              <span>Threads</span>
+              <span>Messages</span>
+              {messagingSnap.totalPendingApprovals > 0 && (
+                <span className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white">
+                  {messagingSnap.totalPendingApprovals}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-contacts-btn"
+              onClick={() => {
+                onSelectThreadView();
+                onOpenContacts();
+                onCloseMobile();
+              }}
+              title="Open Contacts"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            >
+              <Users className="h-3 w-3" />
+              <span>{messagingSnap.contacts.length}</span>
             </button>
           </div>
 
-          <div
+          <button
+            type="button"
+            data-testid="sidebar-new-thread-btn"
             onClick={() => {
               onSelectThreadView();
+              onOpenNewThread();
               onCloseMobile();
             }}
+            className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-[#F8F9FA] px-3 text-xs font-semibold text-slate-900 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#141B26] dark:text-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
           >
-            <ThreadListPrimitive.New className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-[#F8F9FA] px-3 text-xs font-semibold text-slate-900 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#141B26] dark:text-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap">
-              <Plus className="h-3.5 w-3.5" />
-              <span>New Thread</span>
-            </ThreadListPrimitive.New>
-          </div>
+            <Plus className="h-3.5 w-3.5" />
+            <span>New Thread</span>
+          </button>
 
           {threadsExpanded && (
             <nav
               aria-label="Conversation threads"
-              onClick={() => {
-                onSelectThreadView();
-                onCloseMobile();
-              }}
               className="mt-2.5 flex-1 space-y-1 overflow-y-auto"
             >
-              <ThreadListPrimitive.Items components={{ ThreadListItem }} />
-
-              {archivedCount > 0 && (
-                <div className="mt-3 border-t border-slate-100 pt-2.5 dark:border-slate-800/80">
-                  <button
-                    type="button"
-                    aria-expanded={showArchived}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setShowArchived((prev) => !prev);
-                    }}
-                    className="flex w-full items-center justify-between rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+              {messagingSnap.threads.map((thread) => {
+                const isActive =
+                  activeView.kind === 'thread' && messagingSnap.activeThreadId === thread.id;
+                return (
+                  <div
+                    key={thread.id}
+                    data-testid={`sidebar-thread-${thread.id}`}
+                    className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                      isActive
+                        ? 'bg-emerald-50/90 text-emerald-950 dark:bg-emerald-950/50 dark:text-white'
+                        : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                    }`}
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      {showArchived ? (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      )}
-                      <span>Archived</span>
-                    </span>
-                    <span className="font-mono text-[11px] tabular-nums">{archivedCount}</span>
-                  </button>
-                  {showArchived && (
-                    <div className="mt-1 space-y-1">
-                      <ThreadListPrimitive.Items
-                        archived
-                        components={{ ThreadListItem: ArchivedThreadListItem }}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        messagingStore.selectThread(thread.id);
+                        onSelectThreadView();
+                        onCloseMobile();
+                      }}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium">
+                          {thread.source === 'stitch' && (
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                              aria-label="Live synced thread"
+                            />
+                          )}
+                          <span className="truncate">{thread.title}</span>
+                        </span>
+                        <span className="shrink-0 rounded bg-slate-200/70 px-1 py-0.2 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {thread.topology}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-1">
+                        <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {thread.lastPreview}
+                        </span>
+                        {thread.unreadPendingApprovals > 0 && (
+                          <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white">
+                            {thread.unreadPendingApprovals}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    {thread.source === 'local' && messagingSnap.threads.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`Delete thread ${thread.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          messagingStore.deleteThread(thread.id);
+                        }}
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 opacity-0 hover:bg-red-100 hover:text-red-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-300 transition-opacity"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </nav>
           )}
-        </ThreadListPrimitive.Root>
+        </section>
 
         {/* Section 2: Spaces (each Space is a Verdant Prism) */}
         <section
