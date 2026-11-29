@@ -59,7 +59,10 @@ import {
   type VerdantEnvelopeV2,
 } from '../src/engine/verdantEnvelopeV2';
 import {
+  createEd25519IpnsKeypair,
+  createSignedIpnsV2Record,
   decodeIdentityCidV1,
+  encodeIdentityCidV1,
   verifyAndDecodeIpnsV2Record,
 } from '../src/engine/verdantOpenTransport';
 import {
@@ -608,6 +611,7 @@ export class VerdantMcpRuntime {
   private readonly kernelCatalogPath: string;
   private readonly github: GitHubIdentityBridge;
   private readonly relay: StitchRelayBridge;
+  private readonly customRelayInjected: boolean;
   private readonly bus: ObserverStreamBus;
   private readonly holoHost: VerdantHoloHost;
   private readonly forgeProposalAssembler = new ForgeProposalAssembler();
@@ -647,10 +651,31 @@ export class VerdantMcpRuntime {
     this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
+    const peersFile = join(this.dataDir, 'ipns-peers.json');
+    if (existsSync(peersFile)) {
+      try {
+        const extra = JSON.parse(readFileSync(peersFile, 'utf8')) as
+          | readonly string[]
+          | { readonly peers?: readonly string[] };
+        const list = Array.isArray(extra)
+          ? extra
+          : extra && typeof extra === 'object' && 'peers' in extra && Array.isArray(extra.peers)
+            ? extra.peers
+            : [];
+        for (const name of list) {
+          if (typeof name === 'string' && /^k51[a-z0-9]+$/i.test(name.trim())) {
+            this.followedMailboxes.add(name.trim());
+          }
+        }
+      } catch {
+        // Ignore malformed optional peers file
+      }
+    }
     this.subscriptionPollIntervalMs = options.subscriptionPollIntervalMs ?? 0;
     this.maxRetainedThreadEvents = Math.max(1, options.maxRetainedThreadEvents ?? 1000);
     this.github = options.githubBridge ?? createGhCliBridge();
     const openMailboxUrl = (options.openMailboxUrl ?? process.env.VERDANT_OPEN_MAILBOX_URL ?? '').trim();
+    this.customRelayInjected = Boolean(options.relayBridge);
     if (options.relayBridge) {
       this.relay = options.relayBridge;
     } else if (openMailboxUrl) {
@@ -1177,6 +1202,104 @@ export class VerdantMcpRuntime {
     return record;
   }
 
+  private async publishThreadEventToPublicIpns(
+    id: PrismInstanceIdentity,
+    event: UniversalThreadEvent,
+  ): Promise<void> {
+    const keyPath = join(this.dataDir, 'ipns-mailbox-key.json');
+    if (!existsSync(keyPath)) return;
+    try {
+      const mbKey = JSON.parse(readFileSync(keyPath, 'utf8')) as {
+        readonly ipnsName: string;
+        readonly privateKeyJwk: JsonWebKey;
+      };
+      const headPath = join(this.dataDir, 'ipns-mailbox-head.json');
+      let prevState: {
+        readonly sequence: number;
+        readonly envelopeId: string;
+        readonly digest: string;
+        readonly envelopeJson: string;
+      } | null = null;
+      if (existsSync(headPath)) {
+        try {
+          prevState = JSON.parse(readFileSync(headPath, 'utf8'));
+        } catch {
+          prevState = null;
+        }
+      }
+      let prevField: Record<string, unknown> | undefined;
+      if (prevState?.envelopeJson && prevState.sequence > 0) {
+        const prevRaw = te.encode(prevState.envelopeJson);
+        const kpPrev = await createEd25519IpnsKeypair();
+        const prevRec = await createSignedIpnsV2Record({
+          privateKeyJwk: kpPrev.privateKeyJwk,
+          value: `/ipfs/${encodeIdentityCidV1(prevRaw)}`,
+          sequence: 1,
+          ttlMs: 60_000,
+          v2Only: true,
+        });
+        await this.fetchImpl(`${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(kpPrev.ipnsName)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
+          body: new Uint8Array(prevRec),
+        });
+        const prevSha = await sha256Hex(prevRaw);
+        prevField = {
+          seq: prevState.sequence,
+          id: prevState.envelopeId,
+          digest: prevState.digest,
+          sha256: prevSha,
+          parts: [{ ipns: kpPrev.ipnsName, bytes: prevRaw.byteLength, sha256: prevSha }],
+        };
+      }
+      const nextSeq = (prevState?.sequence ?? 0) + 1;
+      const env = await createSignedEnvelopeV2(id, {
+        destinationKeyId: this.streamState?.doc.syncTopic ?? event.threadId,
+        deliveryClass: 'persistent',
+        payloadKind: 'thread-event',
+        payload: {
+          ipnsMailbox: mbKey.ipnsName,
+          ...(prevField ? { prev: prevField } : {}),
+          relayPayload: { type: 'verdant/thread-event/1', event },
+        },
+      });
+      const envJson = JSON.stringify(env);
+      const rec = await createSignedIpnsV2Record({
+        privateKeyJwk: mbKey.privateKeyJwk,
+        value: `/ipfs/${encodeIdentityCidV1(te.encode(envJson))}`,
+        sequence: nextSeq,
+        ttlMs: 60_000,
+        v2Only: true,
+      });
+      const putRes = await this.fetchImpl(
+        `${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(mbKey.ipnsName)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
+          body: new Uint8Array(rec),
+        },
+      );
+      if (putRes.ok) {
+        writeFileSync(
+          headPath,
+          `${JSON.stringify(
+            {
+              ipnsName: mbKey.ipnsName,
+              sequence: nextSeq,
+              envelopeId: env.id,
+              digest: env.digest,
+              envelopeJson: envJson,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      }
+    } catch {
+      // Offline tolerance
+    }
+  }
+
   async sendThreadEvent(params: {
     readonly threadId: string;
     readonly kind: ThreadEventKind;
@@ -1214,14 +1337,22 @@ export class VerdantMcpRuntime {
     };
 
     this.appendThreadEvent(thread.id, event);
+    // PRIMARY: Publish verified thread event to public-IPFS IPNS V2 mailbox (zero ntfy dependency)
+    await this.publishThreadEventToPublicIpns(id, event);
     if (this.streamState?.doc.syncTopic) {
-      try {
-        await this.relay.publish(this.streamState.doc.syncTopic, {
-          type: 'verdant/thread-event/1',
-          event,
-        });
-      } catch {
-        // Offline tolerance
+      const relayUrl = this.streamState.doc.stitchRelay ?? '';
+      const isRetiredNtfy =
+        !this.customRelayInjected &&
+        /^https?:\/\/([^/]+\.)?ntfy\.sh(\/|$)/i.test(relayUrl.trim());
+      if (!isRetiredNtfy) {
+        try {
+          await this.relay.publish(this.streamState.doc.syncTopic, {
+            type: 'verdant/thread-event/1',
+            event,
+          });
+        } catch {
+          // Offline tolerance
+        }
       }
     }
     return event;

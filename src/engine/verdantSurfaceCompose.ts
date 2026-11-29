@@ -101,7 +101,10 @@ export function composeReviewFromHostInput(
   if (act !== 'request_review') {
     throw new Error('Explicit review intent required');
   }
-  const candidates = [...new Set(context.candidates)];
+  if (!Array.isArray(context.candidates)) {
+    throw new Error('Select a task candidate');
+  }
+  const candidates = [...new Set(context.candidates.filter((c) => typeof c === 'string' && c.length > 0))];
   const candidate = input.candidate ?? (candidates.length === 1 ? candidates[0] : undefined);
   if (!candidate || !candidates.includes(candidate)) {
     throw new Error('Select a task candidate');

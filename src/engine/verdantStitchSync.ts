@@ -526,7 +526,7 @@ export class VerdantStitchSyncClient {
     this.ipnsPollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void this.pollIpnsMailboxesNow();
-    }, 30_000);
+    }, 10_000);
   }
 
   async autoRestore(): Promise<void> {
@@ -730,18 +730,30 @@ export class VerdantStitchSyncClient {
   ): Promise<{ readonly ok: boolean; readonly error?: string }> {
     const tasks: Array<Promise<{ ok: boolean; err?: string }>> = [];
 
-    if (cfg.relayUrl) {
+    // 1. PRIMARY: Public-IPFS IPNS V2 mailbox publish (with automatic prev hash-chain archiving)
+    if (
+      payload.type === 'verdant/thread-event/1' ||
+      payload.type === 'verdant/thread-created/1' ||
+      payload.type === 'verdant/thread-updated/1'
+    ) {
+      if (!this.ipnsMailbox) {
+        this.ipnsMailbox = new VerdantIpnsMailboxClient({
+          routingUrl: cfg.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
+        });
+      }
       tasks.push(
-        fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
-          body: JSON.stringify(payload),
-        })
-          .then((res) => (res.ok ? { ok: true } : { ok: false, err: `Relay HTTP ${res.status}` }))
-          .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'Relay send failed' })),
+        this.ipnsMailbox
+          .publishEnvelope(id, {
+            destinationKeyId: cfg.syncTopic,
+            payloadKind: 'thread-event',
+            payload: { relayPayload: payload },
+          })
+          .then(() => ({ ok: true }))
+          .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'IPNS publish failed' })),
       );
     }
 
+    // 2. Open-protocol peer mailbox if explicitly configured
     if (cfg.openMailboxUrl) {
       tasks.push(
         createSignedEnvelopeV2(id, {
@@ -762,17 +774,19 @@ export class VerdantStitchSyncClient {
       );
     }
 
-    // Public-IPFS IPNS V2 mailbox publish (with automatic prev hash-chain archiving) beside ntfy
-    if (payload.type === 'verdant/thread-event/1' && this.ipnsMailbox) {
+    // 3. Legacy HTTP relay ONLY for non-ntfy custom endpoints (ntfy.sh is retired for chat)
+    const isRetiredNtfy =
+      typeof cfg.relayUrl === 'string' &&
+      /^https?:\/\/([^/]+\.)?ntfy\.sh(\/|$)/i.test(cfg.relayUrl.trim());
+    if (cfg.relayUrl && !isRetiredNtfy) {
       tasks.push(
-        this.ipnsMailbox
-          .publishEnvelope(id, {
-            destinationKeyId: cfg.syncTopic,
-            payloadKind: 'thread-event',
-            payload: { relayPayload: payload },
-          })
-          .then(() => ({ ok: true }))
-          .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'IPNS publish failed' })),
+        fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(payload),
+        })
+          .then((res) => (res.ok ? { ok: true } : { ok: false, err: `Relay HTTP ${res.status}` }))
+          .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'Relay send failed' })),
       );
     }
 

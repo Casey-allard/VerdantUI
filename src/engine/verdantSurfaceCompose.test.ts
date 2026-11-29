@@ -29,6 +29,13 @@ describe('verdantSurfaceCompose — Browser <-> MCP review parity & profile revi
     assert.throws(() => draft({ ...mcp, candidate: 'X' }), /Select/);
     // 6. Attempted approval through review composer is rejected
     assert.throws(() => draft({ ...mcp, act: 'approve' }), /intent/);
+    // 7. Bare string passed as candidates list is rejected (Codex evt-b9c24113dc50)
+    assert.throws(
+      () => composeReviewFromHostInput(profile, { ...context, candidates: 'C' as unknown as readonly string[] }, browser),
+      /Select/,
+    );
+    // 8. Empty candidate list is rejected
+    assert.throws(() => draft(browser, []), /Select/);
   });
 
   it('reproduces pinned historical profile revisions and fails explicitly when profile is missing (Codex evt-984e91bf6f88)', () => {

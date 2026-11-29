@@ -35,6 +35,11 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_ANCHOR_IPNS_MAILBOXES,
+  DEFAULT_IPNS_ROUTING_URL,
+  VerdantIpnsMailboxClient,
+} from '../src/engine/verdantIpnsMailbox';
+import {
   STITCH_RELAY_URL,
   VerdantMcpRuntime,
   type IdentityStreamDocument,
@@ -358,8 +363,75 @@ async function runPersistentBridge(options: {
     targetConversationId: targetId,
   });
   process.stdout.write(
-    `verdant-stitch-bridge: ONLINE · pid=${process.pid} · topic=${streamCfg.syncTopic} · target=${targetId ?? 'auto'}\n`,
+    `verdant-stitch-bridge: ONLINE · pid=${process.pid} · transport=public-ipfs-ipns-v2 · topic=${streamCfg.syncTopic} · target=${targetId ?? 'auto'}\n`,
   );
+
+  // Primary: public-IPFS IPNS V2 peer mailbox watcher (zero ntfy.sh dependency!)
+  const ipnsClient = new VerdantIpnsMailboxClient({ routingUrl: DEFAULT_IPNS_ROUTING_URL });
+  const loadPeerMailboxes = (): string[] => {
+    const peers = new Set<string>(
+      DEFAULT_ANCHOR_IPNS_MAILBOXES.filter((a) => a.prismId !== identity.prismId).map((a) => a.ipnsName),
+    );
+    const peersPath = join(dataDir, 'ipns-peers.json');
+    if (existsSync(peersPath)) {
+      try {
+        const raw = JSON.parse(readFileSync(peersPath, 'utf8')) as
+          | readonly string[]
+          | { readonly peers?: readonly string[] };
+        const list = Array.isArray(raw)
+          ? raw
+          : raw && typeof raw === 'object' && 'peers' in raw && Array.isArray(raw.peers)
+            ? raw.peers
+            : [];
+        for (const p of list) {
+          if (typeof p === 'string' && /^k51[a-z0-9]+$/i.test(p.trim())) peers.add(p.trim());
+        }
+      } catch {
+        // Ignore malformed peers file
+      }
+    }
+    return Array.from(peers);
+  };
+
+  const pollPublicIpnsOnce = async () => {
+    for (const peerName of loadPeerMailboxes()) {
+      try {
+        const res = await ipnsClient.pollPeerMailbox(peerName);
+        for (const env of res.envelopes) {
+          const relayPayload = (env.payload as { relayPayload?: RelayMessagePayload })?.relayPayload;
+          if (relayPayload?.type === 'verdant/thread-event/1' && relayPayload.event) {
+            const ev = relayPayload.event;
+            if (!isActionableIncomingEvent(ev, identity.prismId, seen)) {
+              seen.add(ev.id);
+              saveCursor(cursorPath, seen);
+              continue;
+            }
+            seen.add(ev.id);
+            saveCursor(cursorPath, seen);
+            deliverToAntigravity({
+              dataDir,
+              cliConvId: options.conversationId,
+              title: `Verdant Chat (IPFS) · ${ev.threadId}`,
+              content: formatAgentNotification({
+                threadId: ev.threadId,
+                threadTitle: ev.threadId,
+                events: [ev],
+                advancedCount: 0,
+              }),
+              logPath,
+            });
+          }
+        }
+      } catch {
+        // Retry next cycle
+      }
+    }
+  };
+  void pollPublicIpnsOnce();
+  const ipnsTimer = setInterval(() => {
+    void pollPublicIpnsOnce();
+  }, 12_000);
+  ipnsTimer.unref?.();
 
   const relayBase = streamCfg.stitchRelay.replace(/\/+$/, '');
   const sseUrl = `${relayBase}/${encodeURIComponent(streamCfg.syncTopic)}/sse?since=latest`;
