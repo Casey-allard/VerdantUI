@@ -26,6 +26,10 @@ const DeviceSyncSection = lazy(() =>
   import('./DeviceSyncSection').then((m) => ({ default: m.DeviceSyncSection })),
 );
 
+const StudioGovernanceSection = lazy(() =>
+  import('./StudioGovernanceSection').then((m) => ({ default: m.StudioGovernanceSection })),
+);
+
 interface SettingsDrawerProps {
   frame: SynthesizedPrismFrame;
   surfaceMode: PrismSurfaceMode;
@@ -255,6 +259,17 @@ export const SettingsDrawer: FC<SettingsDrawerProps> = ({
           }
         >
           <DeviceSyncSection />
+        </Suspense>
+
+        {/* Studio & Approvals */}
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#0F141C] dark:text-slate-400">
+              Loading studio approvals…
+            </div>
+          }
+        >
+          <StudioGovernanceSection />
         </Suspense>
 
         {/* Local Storage */}

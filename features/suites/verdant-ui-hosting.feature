@@ -93,3 +93,33 @@ Feature: verdant-ui-hosting
     Given VerdantUI.Kernel in app/src/VerdantUI/Kernel.lex.tex
     When prism-code check proves failed_checks_refused and forked_or_unverified_successor_refused
     Then failed verification checks are refused with "refused: kernel verification failed"
+
+  @VUI-STUDIO-API-01 @build @rejects
+  Scenario: Studio API generates Prisms only from admitted MediaType generators
+    Given VerdantUI.StudioApi in app/src/VerdantUI/StudioApi.lex.tex
+    When prism-code check proves unadmitted_generator_refused and admitted_generator_produces_prism
+    Then unadmitted generators are refused with "refused: generator not admitted"
+
+  @VUI-STUDIO-API-02 @build @rejects
+  Scenario: Proposing a new MediaType generator requires linked standing plus citation, schema, and probe
+    Given VerdantUI.StudioApi in app/src/VerdantUI/StudioApi.lex.tex
+    When prism-code check proves unlinked_agent_proposal_refused and generator_proposal_requires_citation_schema_and_probe
+    Then incomplete generator proposals are refused with "refused: proposal requires citation schema and probe"
+
+  @VUI-STUDIO-API-03 @build @rejects
+  Scenario: Promoting staged proposals requires maintainer grant, valid BLAKE3 digest, and passing checks
+    Given VerdantUI.StudioApi in app/src/VerdantUI/StudioApi.lex.tex
+    When prism-code check proves proposal_promotion_requires_maintainer_grant and proposal_promotion_requires_valid_digest_and_checks
+    Then non-maintainer promotion is refused with "refused: only maintainer grants promotion"
+
+  @VUI-STUDIO-API-04 @build @rejects
+  Scenario: Application composition refuses any unverified part
+    Given VerdantUI.StudioApi in app/src/VerdantUI/StudioApi.lex.tex
+    When prism-code check proves app_composition_refuses_unverified_part
+    Then unverified composed parts are refused with "refused: unverified composed part"
+
+  @VUI-CATALOG-PIN-01 @build @rejects
+  Scenario: verdant/catalog-pin/1 (VE-86) forbids unknown or carrier fields, stale/private kernels, and duplicate entries
+    Given VerdantUI.StudioApi in app/src/VerdantUI/StudioApi.lex.tex
+    When prism-code check proves catalog_pin_refuses_unknown_or_carrier_field, catalog_pin_requires_current_shared_kernel, and catalog_pin_refuses_duplicate_entry
+    Then unknown or carrier fields are refused with "refused: catalog pin forbids unknown or carrier fields"

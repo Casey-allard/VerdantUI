@@ -306,6 +306,51 @@ failure = "refused: kernel verification failed"
 negative = "VUI-KERNEL-03"
 
 [[id]]
+id = "VUI-STUDIO-API-01"
+level = "build"
+suite = "hosting"
+statement = "Verdant Studio API generates Prisms only from admitted MediaType generators whose verification probe passes"
+theorems = ["VerdantUI.StudioApi.unadmitted_generator_refused", "VerdantUI.StudioApi.admitted_generator_produces_prism"]
+failure = "refused: generator not admitted"
+negative = "VUI-STUDIO-API-01"
+
+[[id]]
+id = "VUI-STUDIO-API-02"
+level = "build"
+suite = "hosting"
+statement = "Proposing a new MediaType generator through the Studio API requires linked agent standing plus citation, JSON Schema, and verification probe"
+theorems = ["VerdantUI.StudioApi.unlinked_agent_proposal_refused", "VerdantUI.StudioApi.generator_proposal_requires_citation_schema_and_probe"]
+failure = "refused: proposal requires citation schema and probe"
+negative = "VUI-STUDIO-API-02"
+
+[[id]]
+id = "VUI-STUDIO-API-03"
+level = "build"
+suite = "hosting"
+statement = "Promoting any staged generator or composition proposal requires maintainer grant, valid BLAKE3 digest, and passing checks"
+theorems = ["VerdantUI.StudioApi.proposal_promotion_requires_maintainer_grant", "VerdantUI.StudioApi.proposal_promotion_requires_valid_digest_and_checks"]
+failure = "refused: only maintainer grants promotion"
+negative = "VUI-STUDIO-API-03"
+
+[[id]]
+id = "VUI-STUDIO-API-04"
+level = "build"
+suite = "hosting"
+statement = "VerdantUI application composition refuses any unverified part or empty composition"
+theorems = ["VerdantUI.StudioApi.app_composition_refuses_unverified_part"]
+failure = "refused: unverified composed part"
+negative = "VUI-STUDIO-API-04"
+
+[[id]]
+id = "VUI-CATALOG-PIN-01"
+level = "build"
+suite = "hosting"
+statement = "verdant/catalog-pin/1 (VE-86) forbids unknown or carrier/relay/URL fields, requires the current shared kernel kappa, and forbids duplicate or kernel entries"
+theorems = ["VerdantUI.StudioApi.catalog_pin_refuses_unknown_or_carrier_field", "VerdantUI.StudioApi.catalog_pin_requires_current_shared_kernel", "VerdantUI.StudioApi.catalog_pin_refuses_duplicate_entry"]
+failure = "refused: catalog pin forbids unknown or carrier fields"
+negative = "VUI-CATALOG-PIN-01"
+
+[[id]]
 id = "VUI-CLIENT-01"
 level = "open"
 suite = "verdant-ui"

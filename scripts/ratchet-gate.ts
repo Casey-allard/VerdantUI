@@ -29,6 +29,7 @@ export interface RatchetViolation {
     | 'silent-fallback'
     | 'prism-template-lock'
     | 'mirror-hosting-contract'
+    | 'studio-api-governance'
     | 'policy-config';
   readonly path: string;
   readonly line?: number;
@@ -46,6 +47,7 @@ export interface RatchetSnapshot {
   readonly viteConfigRaw: string;
   readonly coiSwRaw: string | null;
   readonly mcpToolsRaw: string | null;
+  readonly verdantHostRaw?: string | null;
   readonly rootFiles: readonly string[];
   readonly srcFiles: Readonly<Record<string, string>>;
 }
@@ -172,6 +174,7 @@ export function loadRatchetSnapshot(cwd = process.cwd()): RatchetSnapshot {
 
   const coiPath = join(root, 'public/coi-serviceworker.js');
   const mcpPath = join(root, 'surface/mcp-tools.json');
+  const hostPath = join(root, 'scripts/verdant-host.ts');
   return {
     policyToml: readReq('model/verdant-ratchet.toml'),
     idsTomlRaw: readReq('model/ids.toml'),
@@ -183,6 +186,7 @@ export function loadRatchetSnapshot(cwd = process.cwd()): RatchetSnapshot {
     viteConfigRaw: readReq('vite.config.ts'),
     coiSwRaw: existsSync(coiPath) ? readFileSync(coiPath, 'utf8') : null,
     mcpToolsRaw: existsSync(mcpPath) ? readFileSync(mcpPath, 'utf8') : null,
+    verdantHostRaw: existsSync(hostPath) ? readFileSync(hostPath, 'utf8') : null,
     rootFiles: readdirSync(root),
     srcFiles: collectSrcFiles(root),
   };
@@ -547,6 +551,26 @@ export function evaluateVerdantRatchet(snapshot: RatchetSnapshot): RatchetReport
     });
   }
 
+  // 15. Closed Verdant Studio API & VE-86 CatalogPin governance (`VUI-STUDIO-API-01`, `VUI-CATALOG-PIN-01`)
+  const hostCallsGithub = Boolean(
+    snapshot.verdantHostRaw && /https?:\/\/(?:api\.|raw\.)?github(?:usercontent)?\.com/i.test(snapshot.verdantHostRaw),
+  );
+  if (
+    !snapshot.idsTomlRaw.includes('id = "VUI-STUDIO-API-01"') ||
+    !snapshot.idsTomlRaw.includes('id = "VUI-CATALOG-PIN-01"') ||
+    !snapshot.mcpToolsRaw?.includes('"studio_propose_generator"') ||
+    !snapshot.mcpToolsRaw?.includes('"studio_decide_proposal"') ||
+    hostCallsGithub
+  ) {
+    violations.push({
+      category: 'studio-api-governance',
+      path: hostCallsGithub ? 'scripts/verdant-host.ts' : 'surface/mcp-tools.json',
+      detail: hostCallsGithub
+        ? 'scripts/verdant-host.ts must never make runtime GitHub API/URL calls — serve exclusively from local custody & Studio API'
+        : 'Closed Studio API governance requires VUI-STUDIO-API-01, VUI-CATALOG-PIN-01, studio_propose_generator, and studio_decide_proposal',
+    });
+  }
+
   return {
     ok: violations.length === 0,
     schema,
@@ -710,6 +734,14 @@ export function verifyPlantedDefects(cleanSnapshot: RatchetSnapshot): {
       mutate: (s) => ({
         ...s,
         coiSwRaw: (s.coiSwRaw ?? '').replace(/precache-manifest\.json/g, 'removed.json'),
+      }),
+    },
+    {
+      name: 'planted-github-call-in-verdant-host',
+      expectedCategory: 'studio-api-governance',
+      mutate: (s) => ({
+        ...s,
+        verdantHostRaw: `${s.verdantHostRaw ?? ''}\nconst leaked = "https://api.github.com/repos/afflom/VerdantUI";`,
       }),
     },
   ];

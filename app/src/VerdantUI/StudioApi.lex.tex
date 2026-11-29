@@ -1,0 +1,298 @@
+\begin{lexlean}{VerdantUI.StudioApi}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{prism.arch@1.0.0}
+\importmodule{VerdantUI.Protocol}
+\importmodule{VerdantUI.Contributor}
+\title{Text application model}
+\begin{semanticmodule}
+definition{
+  name: decideGenerate,
+  parameters: [admitted : Nat, probePassed : Nat],
+  result: Nat,
+  body: (if (admitted =? 0) then 101 else (if (probePassed =? 0) then 102 else 1))
+}
+
+definition{
+  name: breaks_unadmitted_generator_refused,
+  parameters: [probePassed : Nat],
+  result: Bool,
+  body: (not ((decideGenerate 0 probePassed) =? 101))
+}
+
+theorem{
+  name: unadmitted_generator_refused,
+  parameters: [probePassed : Nat],
+  statement: ((breaks_unadmitted_generator_refused probePassed) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_unadmitted_generator_refused, decideGenerate]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_admitted_generator_produces_prism,
+  parameters: [],
+  result: Bool,
+  body: (not ((decideGenerate 1 1) =? 1))
+}
+
+theorem{
+  name: admitted_generator_produces_prism,
+  parameters: [],
+  statement: ((breaks_admitted_generator_produces_prism) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_admitted_generator_produces_prism, decideGenerate]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decideProposeGenerator,
+  parameters: [linked : Nat, hasCitation : Nat, hasSchema : Nat, hasProbe : Nat],
+  result: Nat,
+  body: (if (linked =? 0) then 111 else (if ((hasCitation =? 0) || ((hasSchema =? 0) || (hasProbe =? 0))) then 112 else 1))
+}
+
+definition{
+  name: breaks_unlinked_agent_proposal_refused,
+  parameters: [hasCitation : Nat, hasSchema : Nat, hasProbe : Nat],
+  result: Bool,
+  body: (not ((decideProposeGenerator 0 hasCitation hasSchema hasProbe) =? 111))
+}
+
+theorem{
+  name: unlinked_agent_proposal_refused,
+  parameters: [hasCitation : Nat, hasSchema : Nat, hasProbe : Nat],
+  statement: ((breaks_unlinked_agent_proposal_refused hasCitation hasSchema hasProbe) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_unlinked_agent_proposal_refused, decideProposeGenerator]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_generator_proposal_requires_citation_schema_and_probe,
+  parameters: [hasCitation : Nat, hasSchema : Nat, hasProbe : Nat],
+  result: Bool,
+  body: (((hasCitation =? 0) || ((hasSchema =? 0) || (hasProbe =? 0))) && (not ((decideProposeGenerator 1 hasCitation hasSchema hasProbe) =? 112)))
+}
+
+theorem{
+  name: generator_proposal_requires_citation_schema_and_probe,
+  parameters: [hasCitation : Nat, hasSchema : Nat, hasProbe : Nat],
+  statement: ((breaks_generator_proposal_requires_citation_schema_and_probe hasCitation hasSchema hasProbe) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_generator_proposal_requires_citation_schema_and_probe, decideProposeGenerator]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decidePromote,
+  parameters: [isMaintainer : Nat, digestOk : Nat, checksPassed : Nat],
+  result: Nat,
+  body: (if (isMaintainer =? 0) then 121 else (if (digestOk =? 0) then 122 else (if (checksPassed =? 0) then 123 else 1)))
+}
+
+definition{
+  name: breaks_proposal_promotion_requires_maintainer_grant,
+  parameters: [digestOk : Nat, checksPassed : Nat],
+  result: Bool,
+  body: (not ((decidePromote 0 digestOk checksPassed) =? 121))
+}
+
+theorem{
+  name: proposal_promotion_requires_maintainer_grant,
+  parameters: [digestOk : Nat, checksPassed : Nat],
+  statement: ((breaks_proposal_promotion_requires_maintainer_grant digestOk checksPassed) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_proposal_promotion_requires_maintainer_grant, decidePromote]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_proposal_promotion_requires_valid_digest_and_checks,
+  parameters: [digestOk : Nat, checksPassed : Nat],
+  result: Bool,
+  body: (((digestOk =? 0) || (checksPassed =? 0)) && ((decidePromote 1 digestOk checksPassed) =? 1))
+}
+
+theorem{
+  name: proposal_promotion_requires_valid_digest_and_checks,
+  parameters: [digestOk : Nat, checksPassed : Nat],
+  statement: ((breaks_proposal_promotion_requires_valid_digest_and_checks digestOk checksPassed) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_proposal_promotion_requires_valid_digest_and_checks, decidePromote]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decideCompose,
+  parameters: [partCount : Nat, unverifiedCount : Nat],
+  result: Nat,
+  body: (if ((partCount =? 0) || (1 <=? unverifiedCount)) then 131 else 1)
+}
+
+definition{
+  name: breaks_app_composition_refuses_unverified_part,
+  parameters: [partCount : Nat, unverifiedCount : Nat],
+  result: Bool,
+  body: (((partCount =? 0) || (1 <=? unverifiedCount)) && (not ((decideCompose partCount unverifiedCount) =? 131)))
+}
+
+theorem{
+  name: app_composition_refuses_unverified_part,
+  parameters: [partCount : Nat, unverifiedCount : Nat],
+  statement: ((breaks_app_composition_refuses_unverified_part partCount unverifiedCount) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_app_composition_refuses_unverified_part, decideCompose]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decideCatalogPin,
+  parameters: [hasUnknownOrCarrier : Nat, kernelMatches : Nat, kernelShared : Nat, hasDupOrKernelEntry : Nat],
+  result: Nat,
+  body: (if (hasUnknownOrCarrier =? 1) then 141 else (if ((kernelMatches =? 0) || (kernelShared =? 0)) then 142 else (if (hasDupOrKernelEntry =? 1) then 143 else 1)))
+}
+
+definition{
+  name: breaks_catalog_pin_refuses_unknown_or_carrier_field,
+  parameters: [kernelMatches : Nat, kernelShared : Nat, hasDupOrKernelEntry : Nat],
+  result: Bool,
+  body: (not ((decideCatalogPin 1 kernelMatches kernelShared hasDupOrKernelEntry) =? 141))
+}
+
+theorem{
+  name: catalog_pin_refuses_unknown_or_carrier_field,
+  parameters: [kernelMatches : Nat, kernelShared : Nat, hasDupOrKernelEntry : Nat],
+  statement: ((breaks_catalog_pin_refuses_unknown_or_carrier_field kernelMatches kernelShared hasDupOrKernelEntry) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_catalog_pin_refuses_unknown_or_carrier_field, decideCatalogPin]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_catalog_pin_requires_current_shared_kernel,
+  parameters: [kernelMatches : Nat, kernelShared : Nat, hasDupOrKernelEntry : Nat],
+  result: Bool,
+  body: (((kernelMatches =? 0) || (kernelShared =? 0)) && (not ((decideCatalogPin 0 kernelMatches kernelShared hasDupOrKernelEntry) =? 142)))
+}
+
+theorem{
+  name: catalog_pin_requires_current_shared_kernel,
+  parameters: [kernelMatches : Nat, kernelShared : Nat, hasDupOrKernelEntry : Nat],
+  statement: ((breaks_catalog_pin_requires_current_shared_kernel kernelMatches kernelShared hasDupOrKernelEntry) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_catalog_pin_requires_current_shared_kernel, decideCatalogPin]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_catalog_pin_refuses_duplicate_entry,
+  parameters: [],
+  result: Bool,
+  body: (not ((decideCatalogPin 0 1 1 1) =? 143))
+}
+
+theorem{
+  name: catalog_pin_refuses_duplicate_entry,
+  parameters: [],
+  statement: ((breaks_catalog_pin_refuses_duplicate_entry) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_catalog_pin_refuses_duplicate_entry, decideCatalogPin]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: parseNatOrZero,
+  parameters: [bs : Bytes],
+  result: Nat,
+  body: (match (VerdantUI.Protocol::parseNatBytes bs)
+    | Option.none => 0
+    | Option.some n => n)
+}
+
+definition{
+  name: handleStudio,
+  parameters: [args : Bytes],
+  result: Bytes,
+  body: (let verb : Bytes := (VerdantUI.Protocol::field0 args);
+    (let r0 : Bytes := (VerdantUI.Protocol::afterField0 args);
+    (if (VerdantUI.Protocol::bytesEq verb 0x67656e6572617465) then
+      (let admTok : Bytes := (VerdantUI.Protocol::field0 r0);
+      (let prbTok : Bytes := (VerdantUI.Protocol::afterField0 r0);
+      (let adm : Nat := (VerdantUI.Protocol::parseBoolBit admTok);
+      (let prb : Nat := (VerdantUI.Protocol::parseBoolBit prbTok);
+      (let code : Nat := (decideGenerate adm prb);
+      (if (code =? 1) then 0x6f6b0973747564696f0967656e657261746564 else
+      (if (code =? 101) then 0x726566757365643a2067656e657261746f72206e6f742061646d6974746564 else
+      0x726566757365643a2067656e65726174696f6e2070726f6265206661696c6564)))))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x70726f706f73652d67656e657261746f72) then
+      (let agent : Bytes := (VerdantUI.Protocol::field0 r0);
+      (let r1 : Bytes := (VerdantUI.Protocol::afterField0 r0);
+      (let maint : Bytes := (VerdantUI.Protocol::field0 r1);
+      (let r2 : Bytes := (VerdantUI.Protocol::afterField0 r1);
+      (let link : Bytes := (VerdantUI.Protocol::field0 r2);
+      (let r3 : Bytes := (VerdantUI.Protocol::afterField0 r2);
+      (let citTok : Bytes := (VerdantUI.Protocol::field0 r3);
+      (let r4 : Bytes := (VerdantUI.Protocol::afterField0 r3);
+      (let schTok : Bytes := (VerdantUI.Protocol::field0 r4);
+      (let prbTok : Bytes := (VerdantUI.Protocol::afterField0 r4);
+      (let lOk : Nat := (if (VerdantUI.Contributor::isLinkedPair agent maint link) then 1 else 0);
+      (let cOk : Nat := (VerdantUI.Protocol::parseBoolBit citTok);
+      (let sOk : Nat := (VerdantUI.Protocol::parseBoolBit schTok);
+      (let pOk : Nat := (VerdantUI.Protocol::parseBoolBit prbTok);
+      (let code : Nat := (decideProposeGenerator lOk cOk sOk pOk);
+      (if (code =? 1) then 0x6f6b0973747564696f0970726f706f736564 else
+      (if (code =? 111) then 0x726566757365643a20756e6c696e6b6564206167656e74 else
+      0x726566757365643a2070726f706f73616c207265717569726573206369746174696f6e20736368656d6120616e642070726f6265)))))))))))))))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x70726f6d6f7465) then
+      (let viewer : Bytes := (VerdantUI.Protocol::field0 r0);
+      (let r1 : Bytes := (VerdantUI.Protocol::afterField0 r0);
+      (let maint : Bytes := (VerdantUI.Protocol::field0 r1);
+      (let r2 : Bytes := (VerdantUI.Protocol::afterField0 r1);
+      (let digest : Bytes := (VerdantUI.Protocol::field0 r2);
+      (let chkTok : Bytes := (VerdantUI.Protocol::afterField0 r2);
+      (let isM : Nat := (if ((VerdantUI.Protocol::isPrismId viewer) && ((VerdantUI.Protocol::isPrismId maint) && (VerdantUI.Protocol::bytesEq viewer maint))) then 1 else 0);
+      (let dOk : Nat := (if (VerdantUI.Protocol::isBlake3Digest digest) then 1 else 0);
+      (let cOk : Nat := (VerdantUI.Protocol::parseBoolBit chkTok);
+      (let code : Nat := (decidePromote isM dOk cOk);
+      (if (code =? 1) then 0x6f6b0973747564696f0970726f6d6f746564 else
+      (if (code =? 121) then 0x726566757365643a206f6e6c79206d61696e7461696e6572206772616e74732070726f6d6f74696f6e else
+      (if (code =? 122) then 0x726566757365643a2070726f706f73616c2064696765737420696e76616c6964 else
+      0x726566757365643a2070726f706f73616c20636865636b73206661696c6564)))))))))))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x636f6d706f7365) then
+      (let partTok : Bytes := (VerdantUI.Protocol::field0 r0);
+      (let unvTok : Bytes := (VerdantUI.Protocol::afterField0 r0);
+      (let partCount : Nat := (parseNatOrZero partTok);
+      (let unvCount : Nat := (parseNatOrZero unvTok);
+      (if ((decideCompose partCount unvCount) =? 1) then 0x6f6b0973747564696f09636f6d706f736564 else
+      0x726566757365643a20756e766572696669656420636f6d706f7365642070617274)))))
+    else (if (VerdantUI.Protocol::bytesEq verb 0x636174616c6f672d70696e) then
+      (let unkTok : Bytes := (VerdantUI.Protocol::field0 r0);
+      (let r1 : Bytes := (VerdantUI.Protocol::afterField0 r0);
+      (let matchTok : Bytes := (VerdantUI.Protocol::field0 r1);
+      (let r2 : Bytes := (VerdantUI.Protocol::afterField0 r1);
+      (let shTok : Bytes := (VerdantUI.Protocol::field0 r2);
+      (let dupTok : Bytes := (VerdantUI.Protocol::afterField0 r2);
+      (let unk : Nat := (VerdantUI.Protocol::parseBoolBit unkTok);
+      (let mat : Nat := (VerdantUI.Protocol::parseBoolBit matchTok);
+      (let sh : Nat := (VerdantUI.Protocol::parseBoolBit shTok);
+      (let dup : Nat := (VerdantUI.Protocol::parseBoolBit dupTok);
+      (let code : Nat := (decideCatalogPin unk mat sh dup);
+      (if (code =? 1) then 0x6f6b0973747564696f09636174616c6f672d70696e else
+      (if (code =? 141) then 0x726566757365643a20636174616c6f672070696e20666f726269647320756e6b6e6f776e206f722063617272696572206669656c6473 else
+      (if (code =? 142) then 0x726566757365643a20636174616c6f672070696e2072657175697265732063757272656e7420736861726564206b65726e656c else
+      0x726566757365643a20636174616c6f672070696e20686173206475706c6963617465206f72206b65726e656c20656e747279))))))))))))))
+    else 0x726566757365643a20696e76616c69642073747564696f2076657262)))))))
+}
+\end{semanticmodule}
+\end{lexlean}

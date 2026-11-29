@@ -22,9 +22,11 @@ import { fileURLToPath } from 'node:url';
 import { VERDANT_TENSOR_VERSION } from '../src/engine/verdantKernels';
 import { DISABLED_DEFAULT_GGML_PROVIDERS, VTENSOR_CONTRACT } from '../src/engine/vtensorProvider';
 import {
+  CATALOG_PIN_SPEC,
   KERNEL_PIN_SPEC,
   createSelfVerifiedKernelRecord,
   shardStch2KofN,
+  type CatalogPin,
   type ServicePrismPin,
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
@@ -269,11 +271,28 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
 
   const { kernelPin, servicePins } = await emitServiceAndKernelShards(distDir, repoUrl, liveUrl);
 
+  // VE-86: Strict `verdant/catalog-pin/1` carrying ZERO mirrors/relays/URLs (peer-only carriers `VE-83`)
+  const catalogPin: CatalogPin = {
+    spec: CATALOG_PIN_SPEC,
+    name: 'stitch://verdant/verdant-ui/catalog',
+    kernel: {
+      name: kernelPin.name,
+      capsuleKappa: kernelPin.capsuleKappa,
+      visibility: 'shared',
+    },
+    entries: Object.entries(servicePins).map(([, sp]) => ({
+      name: sp.name,
+      capsuleKappa: sp.capsuleKappa,
+      visibility: 'shared',
+    })),
+  };
+  writeFileSync(join(distDir, 'catalog-pin.json'), `${JSON.stringify(catalogPin, null, 2)}\n`);
+
   const appManifest = {
     schema: 'verdant-ui/pages-app/2',
     verdantUri: 'stitch://verdant/verdant-ui',
     name: 'VerdantUI',
-    version: pkg.version ?? '0.15.0',
+    version: pkg.version ?? '0.16.0',
     description: pkg.description ?? '',
     hostingModel: 'mirror-only',
     githubRole: 'mirror',
@@ -283,6 +302,7 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
     live: liveUrl,
     commit: commitSha,
     verdantPin: './verdant-pin.json',
+    catalogPin: './catalog-pin.json',
     servicePins: './generated/service-pins.json',
     precacheManifest: './precache-manifest.json',
     kernelKappa: kernelPin.capsuleKappa,

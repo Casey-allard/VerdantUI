@@ -111,3 +111,8 @@
 
 - **Requirements:** `REQ-SELF-RUNTIME`, `REQ-DISTRIBUTED-INSTANCES`, `REQ-VERDANT-BOOTSTRAP`, `REQ-OBSERVABILITY`
 - **Decision:** "Host VerdantUI in the same mirror-only distributed way as afflom/verdant-studio and afflom/verdant-engine (VE-80..VE-84) so GitHub is only a mirror and VerdantUI browsers, phones, and local hosts actively participate in bootstrapping Verdant with Lean-proved Instance/Contributor/Mirror/Relay governance, STCH2_RS 4-of-8 shards, OPFS custody, WebRTC verdant-kernel-v1 peer exchange, offline-first PWA precaching, and W3C OTLP/JSONL observability."
+
+## DEC-023 (2026-11-28)
+
+- **Requirements:** `REQ-STUDIO-API-ONLY`, `REQ-CATALOG-PIN-V1`, `REQ-SELF-EXTENDING-GENERATORS`
+- **Decision:** "All subsequent VerdantUI generation and management operates exclusively through the closed Verdant Studio API without GitHub interaction or general workspace programming; missing MediaType generators (such as design-tokens and ui-surface) are proposed, verified, and admitted through the Studio API itself, and VerdantUI emits strict verdant/catalog-pin/1 (VE-86) catalog pins with zero relay/mirror/URL fields."

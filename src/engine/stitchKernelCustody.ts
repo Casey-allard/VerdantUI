@@ -1384,3 +1384,156 @@ export async function verifyJournalBatch(
     };
   }
 }
+
+// ---------------------------------------------------------------------------
+// VE-86 Strict Catalog Pin (`verdant/catalog-pin/1` — zero carrier/relay/URL fields)
+// ---------------------------------------------------------------------------
+
+export const CATALOG_PIN_SPEC = 'verdant/catalog-pin/1';
+export const CATALOG_VISIBILITY_SHARED = 'shared';
+export const CATALOG_VISIBILITY_PRIVATE = 'private';
+
+const CATALOG_NAME_RE = /^stitch:\/\/verdant\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/;
+const CATALOG_REF_KEYS = new Set(['name', 'capsuleKappa', 'visibility']);
+const CATALOG_PIN_KEYS = new Set(['spec', 'name', 'kernel', 'entries']);
+
+export type CatalogVisibility = 'shared' | 'private';
+
+export interface CatalogReference {
+  readonly name: string;
+  readonly capsuleKappa: string;
+  readonly visibility: CatalogVisibility;
+}
+
+export interface CatalogPin {
+  readonly spec: typeof CATALOG_PIN_SPEC;
+  readonly name: string;
+  readonly kernel: CatalogReference;
+  readonly entries: readonly CatalogReference[];
+}
+
+function assertStrictKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  label: string,
+): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      throw new Error(
+        `refused: ${label} forbids unknown or carrier field "${key}" (${CATALOG_PIN_SPEC})`,
+      );
+    }
+  }
+}
+
+function parseCatalogReference(raw: unknown, label: string): CatalogReference {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`refused: ${label} must be an object`);
+  }
+  const rec = raw as Record<string, unknown>;
+  assertStrictKeys(rec, CATALOG_REF_KEYS, label);
+  const name = typeof rec.name === 'string' ? rec.name : '';
+  if (!CATALOG_NAME_RE.test(name)) {
+    throw new Error(`refused: ${label}.name must match stitch://verdant/<seg>(/<seg>)*`);
+  }
+  const capsuleKappa = typeof rec.capsuleKappa === 'string' ? rec.capsuleKappa : '';
+  if (!HEX64_RE.test(capsuleKappa) || capsuleKappa !== capsuleKappa.toLowerCase()) {
+    throw new Error(`refused: ${label}.capsuleKappa must be 64 lowercase hex characters`);
+  }
+  const visibility = rec.visibility;
+  if (visibility !== CATALOG_VISIBILITY_SHARED && visibility !== CATALOG_VISIBILITY_PRIVATE) {
+    throw new Error(`refused: ${label}.visibility must be "shared" or "private"`);
+  }
+  return { name, capsuleKappa, visibility };
+}
+
+/**
+ * Strict VE-86 parser for `verdant/catalog-pin/1` (`crates/verdant-core/src/catalog_pin.rs`).
+ * Enforces `deny_unknown_fields`: any relay, mirror, URL, or extra field is explicitly refused.
+ */
+export function parseCatalogPin(input: string | Record<string, unknown>): CatalogPin {
+  const parsed = (typeof input === 'string' ? JSON.parse(input) : input) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`refused: ${CATALOG_PIN_SPEC} document must be a JSON object`);
+  }
+  const rec = parsed as Record<string, unknown>;
+  assertStrictKeys(rec, CATALOG_PIN_KEYS, 'catalog pin');
+  if (rec.spec !== CATALOG_PIN_SPEC) {
+    throw new Error(`refused: expected spec "${CATALOG_PIN_SPEC}"`);
+  }
+  const name = typeof rec.name === 'string' ? rec.name : '';
+  if (!CATALOG_NAME_RE.test(name)) {
+    throw new Error('refused: catalog pin name must match stitch://verdant/<seg>(/<seg>)*');
+  }
+  const kernel = parseCatalogReference(rec.kernel, 'catalog pin kernel');
+  if (!Array.isArray(rec.entries)) {
+    throw new Error('refused: catalog pin entries must be an array');
+  }
+  const entries = rec.entries.map((entry, idx) =>
+    parseCatalogReference(entry, `catalog pin entries[${idx}]`),
+  );
+  return {
+    spec: CATALOG_PIN_SPEC,
+    name,
+    kernel,
+    entries,
+  };
+}
+
+export async function checkCatalogPin(
+  pin: CatalogPin,
+  expectedKernelKappa: string,
+  holoHost?: VerdantHoloHost | null,
+): Promise<{ readonly ok: true; readonly catalogKappa: string }> {
+  const kernelMatches = pin.kernel.capsuleKappa === expectedKernelKappa;
+  const kernelIsShared = pin.kernel.visibility === CATALOG_VISIBILITY_SHARED;
+  const seen = new Set<string>();
+  let hasDupOrKernelEntry = false;
+  for (const entry of pin.entries) {
+    if (entry.name === pin.kernel.name || seen.has(entry.name)) {
+      hasDupOrKernelEntry = true;
+      break;
+    }
+    seen.add(entry.name);
+  }
+
+  if (holoHost && holoHost.isVerified()) {
+    const gate = await holoHost.verifyCatalogPin({
+      hasUnknownOrCarrier: false,
+      kernelMatchesCurrent: kernelMatches,
+      kernelIsShared,
+      hasDupOrKernelEntry,
+    });
+    if (!gate.ok || gate.refused) {
+      throw new Error(gate.raw);
+    }
+  }
+
+  if (!kernelMatches) {
+    throw new Error(
+      `refused: catalog pin kernel kappa ${pin.kernel.capsuleKappa} != current kernel ${expectedKernelKappa}`,
+    );
+  }
+  if (!kernelIsShared) {
+    throw new Error('refused: catalog pin kernel visibility must be "shared"');
+  }
+  if (hasDupOrKernelEntry) {
+    throw new Error('refused: catalog pin contains duplicate entry or repeats kernel name');
+  }
+  const canonical: CatalogPin = {
+    spec: CATALOG_PIN_SPEC,
+    name: pin.name,
+    kernel: {
+      name: pin.kernel.name,
+      capsuleKappa: pin.kernel.capsuleKappa,
+      visibility: pin.kernel.visibility,
+    },
+    entries: pin.entries.map((e) => ({
+      name: e.name,
+      capsuleKappa: e.capsuleKappa,
+      visibility: e.visibility,
+    })),
+  };
+  const catalogKappa = await sha256Hex(te.encode(JSON.stringify(canonical)));
+  return { ok: true, catalogKappa };
+}

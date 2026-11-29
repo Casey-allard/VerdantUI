@@ -16,15 +16,18 @@
  *   4. Appends W3C OTLP/JSON Lines (`OTEL-SPEC-1.60.0-FILE-EXPORTER`) to `.verdant/telemetry.jsonl`.
  */
 
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
 import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 import {
   createPrismIdentity,
   parseKernelPin,
+  recoverStch2KofN,
   verifyJournalBatch,
   verifyKernelShard,
   type HostCarrierKind,
@@ -32,6 +35,13 @@ import {
   type SignedJournalBatch,
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
+import type {
+  GeneratorJsonSchema,
+  GeneratorProbeSpec,
+  GeneratorTemplateKind,
+  StudioCitation,
+} from '../src/engine/studioGeneratorCatalog';
+import { StudioApiStore } from './studioApiStore';
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -122,16 +132,96 @@ async function loadOrCreateHostIdentity(dataDir: string, carrier: HostCarrierKin
   if (existsSync(idPath)) {
     const parsed = JSON.parse(readFileSync(idPath, 'utf8')) as HostIdentityFile;
     if (parsed?.identity?.prismId?.startsWith('prism:')) {
-      return parsed;
+      const selfLink = `${parsed.identity.prismId}=${parsed.identity.prismId}`;
+      const links = parsed.linkedAgents.includes(selfLink)
+        ? parsed.linkedAgents
+        : [...parsed.linkedAgents, selfLink];
+      return { identity: parsed.identity, linkedAgents: links };
     }
   }
   const identity = await createPrismIdentity({ slug: 'maintainer', carrier });
   const record: HostIdentityFile = {
     identity,
-    linkedAgents: [`prism:agent=${identity.prismId}`],
+    linkedAgents: [`prism:agent=${identity.prismId}`, `${identity.prismId}=${identity.prismId}`],
   };
   writeFileSync(idPath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
   return record;
+}
+
+interface MountedEngineFile {
+  readonly mimeType: string;
+  readonly bytes: Buffer;
+}
+
+interface EngineCapsuleMount {
+  readonly capsuleKappa: string;
+  readonly version: string;
+  readonly defaultRoute: string;
+  readonly files: ReadonlyMap<string, MountedEngineFile>;
+}
+
+/**
+ * Unpacks a locally held `stitch://verdant/engine` `VDNT_HOLO_REL_V1` capsule from
+ * `.verdant/custody/<kappa>/shard-*.stch` in memory with per-file SHA-256 verification.
+ * Zero network or GitHub calls.
+ */
+async function tryMountEngineFromCustody(custodyDir: string): Promise<EngineCapsuleMount | null> {
+  if (!existsSync(custodyDir)) return null;
+  for (const entry of readdirSync(custodyDir).sort()) {
+    const dir = join(custodyDir, entry);
+    if (!statSync(dir).isDirectory()) continue;
+    const pFile = join(dir, 'pin.json');
+    if (!existsSync(pFile)) continue;
+    try {
+      const pin = parseKernelPin(readFileSync(pFile, 'utf8'));
+      if (pin.name !== 'stitch://verdant/engine') continue;
+      const shardFiles = readdirSync(dir)
+        .filter((f) => /^shard-\d+\.stch$/.test(f))
+        .sort()
+        .slice(0, pin.dataShardsK);
+      if (shardFiles.length < pin.dataShardsK) continue;
+      const rawShards = shardFiles.map((f) => new Uint8Array(readFileSync(join(dir, f))));
+      const recovered = await recoverStch2KofN(rawShards);
+      if (recovered.manifestRootHex !== pin.capsuleKappa) continue;
+      const buf = Buffer.from(recovered.capsuleBytes);
+      const magic = buf.subarray(0, 16).toString('utf8');
+      if (magic !== 'VDNT_HOLO_REL_V1') continue;
+      const manifestLen = buf.readUInt32LE(16);
+      const manifest = JSON.parse(buf.subarray(20, 20 + manifestLen).toString('utf8')) as {
+        spec?: string;
+        version?: string;
+        defaultRoute?: string;
+        compression?: string;
+        files?: Array<{ path: string; mimeType: string; byteLen: number; sha256Hex: string }>;
+      };
+      if (manifest.spec !== 'verdant/release-capsule/1' || !Array.isArray(manifest.files)) continue;
+      const rawPayload = buf.subarray(20 + manifestLen);
+      const payload = manifest.compression === 'gzip' ? gunzipSync(rawPayload) : rawPayload;
+      const files = new Map<string, MountedEngineFile>();
+      let cursor = 0;
+      for (const f of manifest.files) {
+        const slice = payload.subarray(cursor, cursor + f.byteLen);
+        cursor += f.byteLen;
+        const sha = createHash('sha256').update(slice).digest('hex');
+        if (sha !== f.sha256Hex) {
+          throw new Error(`refused: engine capsule file "${f.path}" SHA-256 mismatch`);
+        }
+        files.set(f.path.replace(/^\/+/, ''), {
+          mimeType: f.mimeType || 'application/octet-stream',
+          bytes: Buffer.from(slice),
+        });
+      }
+      return {
+        capsuleKappa: pin.capsuleKappa,
+        version: manifest.version ?? 'unknown',
+        defaultRoute: manifest.defaultRoute ?? 'studio/index.html',
+        files,
+      };
+    } catch {
+      // Try next custody entry if malformed
+    }
+  }
+  return null;
 }
 
 export async function startVerdantHost(options: VerdantHostOptions = {}): Promise<RunningVerdantHost> {
@@ -144,6 +234,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
   const telemetryPath = join(dataDir, 'telemetry.jsonl');
   const syncDir = join(dataDir, 'sync');
   const custodyDir = join(dataDir, 'custody');
+  const studioDir = join(dataDir, 'studio');
 
   if (!existsSync(distDir)) {
     throw new Error(`refused: dist directory not found (${distDir}); run \`npm run build:pages\` first`);
@@ -180,6 +271,17 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
 
   mkdirSync(syncDir, { recursive: true });
   mkdirSync(custodyDir, { recursive: true });
+  const studioStore = new StudioApiStore({
+    studioDir,
+    custodyDir,
+    maintainerPrismId: identity.prismId,
+  });
+  let engineMountCache: EngineCapsuleMount | null | undefined;
+  const getEngineMount = async (): Promise<EngineCapsuleMount | null> => {
+    if (engineMountCache !== undefined) return engineMountCache;
+    engineMountCache = await tryMountEngineFromCustody(custodyDir);
+    return engineMountCache;
+  };
 
   const scanCustodyInventory = (): Array<{
     readonly name: string;
@@ -272,6 +374,7 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
       span.end('ok');
       flushOtlpLine(identity.prismId);
       const custody = scanCustodyInventory();
+      const engineMount = await getEngineMount();
       sendJson(res, 200, {
         ok: true,
         verdantUri,
@@ -283,9 +386,69 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
         carriers,
         custodyPackages: custody.length,
         custodyShards: custody.reduce((sum, c) => sum + c.held.length, 0),
+        studioGenerators: studioStore.listGenerators().length,
+        studioPendingProposals: studioStore.listProposals().filter((p) => p.status === 'pending').length,
+        engineMounted: Boolean(engineMount),
+        engineVersion: engineMount?.version ?? null,
         githubRole: 'mirror',
         uptimeMs: Date.now() - startedAt,
       });
+      return;
+    }
+
+    // 1c. Read-Only Sovereign Verdant Studio State & Live Composed App (`GET /_verdant/studio/*`)
+    if (pathname === '/_verdant/studio/state' && method === 'GET') {
+      const engineMount = await getEngineMount();
+      sendJson(res, 200, {
+        ok: true,
+        ...studioStore.snapshot(),
+        engineMount: engineMount
+          ? {
+              mounted: true,
+              capsuleKappa: engineMount.capsuleKappa,
+              version: engineMount.version,
+              defaultUrl: `/_verdant/engine/${engineMount.defaultRoute}`,
+              fileCount: engineMount.files.size,
+            }
+          : { mounted: false },
+      });
+      return;
+    }
+    if (pathname === '/_verdant/studio/composed' && method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        composition: studioStore.getComposition(),
+      });
+      return;
+    }
+
+    // 1d. Local Custody Verdant Engine Studio Mount (`GET /_verdant/engine/*` — zero GitHub!)
+    if ((pathname === '/_verdant/engine' || pathname.startsWith('/_verdant/engine/')) && method === 'GET') {
+      const engineMount = await getEngineMount();
+      if (!engineMount) {
+        sendJson(res, 404, {
+          ok: false,
+          error: 'refused: stitch://verdant/engine capsule not held in local custody',
+        });
+        return;
+      }
+      const sub = pathname === '/_verdant/engine' || pathname === '/_verdant/engine/'
+        ? engineMount.defaultRoute
+        : pathname.slice('/_verdant/engine/'.length).replace(/^\/+/, '');
+      const safeSub = normalize(sub).replace(/^(\.\.(\/|\\|$))+/, '').split('\\').join('/');
+      const file =
+        engineMount.files.get(safeSub) ??
+        engineMount.files.get(`${safeSub.replace(/\/+$/, '')}/index.html`);
+      if (!file) {
+        sendJson(res, 404, { ok: false, error: `engine capsule asset not found: ${safeSub}` });
+        return;
+      }
+      setSecurityHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': file.mimeType,
+        'Cache-Control': 'public, max-age=3600',
+      });
+      res.end(file.bytes);
       return;
     }
 
@@ -473,9 +636,9 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
           const mirrorGate = await holoHost.verifyMirrorRelease(
             identity.prismId,
             identity.prismId,
-            15,
+            16,
             0,
-            '0.15.0',
+            '0.16.0',
           );
           resultPayload = {
             verdict: mirrorGate.raw,
@@ -499,6 +662,127 @@ export async function startVerdantHost(options: VerdantHostOptions = {}): Promis
             return;
           }
           resultPayload = { raw: dispatched.raw };
+        } else if (tool === 'studio_list_generators') {
+          resultPayload = { generators: studioStore.listGenerators() };
+        } else if (tool === 'studio_list_proposals') {
+          resultPayload = { proposals: studioStore.listProposals() };
+        } else if (tool === 'studio_record_decision') {
+          const args = (body.arguments ?? {}) as Record<string, unknown>;
+          const quote = String(args.quote ?? '').trim();
+          if (!quote) {
+            span.setAttributes({ 'error.type': 'refusal', 'mcp.tool': tool });
+            span.end('error', 'refused: decision quote required');
+            flushOtlpLine(actor);
+            sendJson(res, 200, mcpCallToolResult('refused: decision quote required'));
+            return;
+          }
+          const requirements = Array.isArray(args.requirements)
+            ? (args.requirements as unknown[]).map(String)
+            : [];
+          const decision = studioStore.recordDecision({ author: agent, quote, requirements });
+          resultPayload = { decision };
+        } else if (tool === 'studio_coordinate') {
+          const args = (body.arguments ?? {}) as Record<string, unknown>;
+          const coord = await studioStore.postCoordination(holoHost, {
+            agentPrismId: agent,
+            maintainerPrismId: maintainer,
+            link,
+            body: String(args.body ?? ''),
+            ...(args.proposalDigest ? { proposalDigest: String(args.proposalDigest) } : {}),
+          });
+          if (!coord.ok) {
+            span.setAttributes({ 'error.type': 'refusal', 'mcp.tool': tool });
+            span.end('error', coord.reason);
+            flushOtlpLine(actor);
+            sendJson(res, 200, mcpCallToolResult(coord.reason));
+            return;
+          }
+          resultPayload = { message: coord.message };
+        } else if (tool === 'studio_propose_generator') {
+          const args = (body.arguments ?? {}) as Record<string, unknown>;
+          const proposed = await studioStore.proposeGenerator(holoHost, {
+            agentPrismId: agent,
+            maintainerPrismId: maintainer,
+            link,
+            mediaType: String(args.mediaType ?? ''),
+            version: String(args.version ?? '1.0.0'),
+            title: String(args.title ?? ''),
+            description: String(args.description ?? ''),
+            templateKind: String(args.templateKind ?? 'declarative-json') as GeneratorTemplateKind,
+            citation: (args.citation ?? {}) as StudioCitation,
+            inputSchema: (args.inputSchema ?? {}) as GeneratorJsonSchema,
+            outputSchema: (args.outputSchema ?? {}) as GeneratorJsonSchema,
+            probeSpec: (args.probeSpec ?? {}) as GeneratorProbeSpec,
+            sampleInputs: (args.sampleInputs ?? {}) as Record<string, unknown>,
+          });
+          if (!proposed.ok) {
+            span.setAttributes({ 'error.type': 'refusal', 'mcp.tool': tool });
+            span.end('error', proposed.reason);
+            flushOtlpLine(actor);
+            sendJson(res, 200, mcpCallToolResult(proposed.reason));
+            return;
+          }
+          resultPayload = { proposal: proposed.proposal };
+        } else if (tool === 'studio_generate_prism') {
+          const args = (body.arguments ?? {}) as Record<string, unknown>;
+          const gen = await studioStore.generatePrism(holoHost, {
+            mediaType: String(args.mediaType ?? ''),
+            name: String(args.name ?? ''),
+            visibility: args.visibility === 'private' ? 'private' : 'shared',
+            citation: (args.citation ?? {}) as StudioCitation,
+            inputs: (args.inputs ?? {}) as Record<string, unknown>,
+          });
+          if (!gen.ok) {
+            span.setAttributes({ 'error.type': 'refusal', 'mcp.tool': tool });
+            span.end('error', gen.reason);
+            flushOtlpLine(actor);
+            sendJson(res, 200, mcpCallToolResult(gen.reason));
+            return;
+          }
+          resultPayload = { artifact: gen.artifact };
+        } else if (tool === 'studio_compose_app') {
+          const args = (body.arguments ?? {}) as Record<string, unknown>;
+          const partDigests = Array.isArray(args.partDigests)
+            ? (args.partDigests as unknown[]).map(String)
+            : [];
+          const comp = await studioStore.composeAppProposal(holoHost, {
+            agentPrismId: agent,
+            maintainerPrismId: maintainer,
+            link,
+            title: String(args.title ?? 'Compose VerdantUI'),
+            summary: String(args.summary ?? ''),
+            citation: (args.citation ?? {}) as StudioCitation,
+            partDigests,
+          });
+          if (!comp.ok) {
+            span.setAttributes({ 'error.type': 'refusal', 'mcp.tool': tool });
+            span.end('error', comp.reason);
+            flushOtlpLine(actor);
+            sendJson(res, 200, mcpCallToolResult(comp.reason));
+            return;
+          }
+          resultPayload = { proposal: comp.proposal };
+        } else if (tool === 'studio_decide_proposal') {
+          const args = (body.arguments ?? {}) as Record<string, unknown>;
+          const decision = args.decision === 'reject' ? 'reject' : 'grant';
+          const decided = await studioStore.decideProposal(holoHost, {
+            proposalId: String(args.proposalId ?? ''),
+            viewerPrismId: agent,
+            decision,
+            ...(args.note ? { note: String(args.note) } : {}),
+          });
+          if (!decided.ok) {
+            span.setAttributes({ 'error.type': 'refusal', 'mcp.tool': tool });
+            span.end('error', decided.reason);
+            flushOtlpLine(actor);
+            sendJson(res, 200, mcpCallToolResult(decided.reason));
+            return;
+          }
+          resultPayload = {
+            proposal: decided.proposal,
+            ...(decided.admittedGenerator ? { admittedGenerator: decided.admittedGenerator } : {}),
+            ...(decided.composition ? { composition: decided.composition } : {}),
+          };
         } else {
           resultPayload = { tool, admitted: true, instance: 'verdant-ui', actor };
         }

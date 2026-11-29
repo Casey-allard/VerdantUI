@@ -550,4 +550,79 @@ export class VerdantHoloHost {
     const { raw, refused } = await this.dispatchRaw(cmd);
     return { ok: !refused && raw === 'ok\tkernel\tadmitted', refused, raw };
   }
+
+  async verifyStudioGenerate(admitted: boolean, probePassed: boolean): Promise<HoloPartResult> {
+    const cmd = `verdant\tstudio\tgenerate\t${admitted ? '1' : '0'}\t${probePassed ? '1' : '0'}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === 'ok\tstudio\tgenerated', refused, raw };
+  }
+
+  async verifyStudioProposeGenerator(params: {
+    readonly agentPrismId: string;
+    readonly maintainerPrismId: string;
+    readonly link: string;
+    readonly hasCitation: boolean;
+    readonly hasSchema: boolean;
+    readonly hasProbe: boolean;
+  }): Promise<HoloPartResult> {
+    const b = (v: boolean) => (v ? '1' : '0');
+    const cmd = [
+      'verdant',
+      'studio',
+      'propose-generator',
+      params.agentPrismId,
+      params.maintainerPrismId,
+      params.link,
+      b(params.hasCitation),
+      b(params.hasSchema),
+      b(params.hasProbe),
+    ].join('\t');
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === 'ok\tstudio\tproposed', refused, raw };
+  }
+
+  async verifyStudioPromote(params: {
+    readonly viewerPrismId: string;
+    readonly maintainerPrismId: string;
+    readonly blake3Digest: string;
+    readonly checksPassed: boolean;
+  }): Promise<HoloPartResult> {
+    const cmd = [
+      'verdant',
+      'studio',
+      'promote',
+      params.viewerPrismId,
+      params.maintainerPrismId,
+      params.blake3Digest,
+      params.checksPassed ? '1' : '0',
+    ].join('\t');
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === 'ok\tstudio\tpromoted', refused, raw };
+  }
+
+  async verifyStudioCompose(partCount: number, unverifiedCount: number): Promise<HoloPartResult> {
+    const cmd = `verdant\tstudio\tcompose\t${Math.max(0, Math.floor(partCount))}\t${Math.max(0, Math.floor(unverifiedCount))}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === 'ok\tstudio\tcomposed', refused, raw };
+  }
+
+  async verifyCatalogPin(params: {
+    readonly hasUnknownOrCarrier: boolean;
+    readonly kernelMatchesCurrent: boolean;
+    readonly kernelIsShared: boolean;
+    readonly hasDupOrKernelEntry: boolean;
+  }): Promise<HoloPartResult> {
+    const b = (v: boolean) => (v ? '1' : '0');
+    const cmd = [
+      'verdant',
+      'studio',
+      'catalog-pin',
+      b(params.hasUnknownOrCarrier),
+      b(params.kernelMatchesCurrent),
+      b(params.kernelIsShared),
+      b(params.hasDupOrKernelEntry),
+    ].join('\t');
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === 'ok\tstudio\tcatalog-pin', refused, raw };
+  }
 }

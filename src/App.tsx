@@ -644,6 +644,26 @@ export default function App() {
         workerClient.cognitiveObserver.recordSensoryEvent(ev);
       }
     });
+    // Apply any approved Verdant Studio composed design tokens when served by a local Verdant host
+    void fetch('/_verdant/studio/composed', { cache: 'no-store' })
+      .then((res) => (res.ok && (res.headers.get('content-type') ?? '').includes('application/json') ? res.json() : null))
+      .then((data: { ok?: boolean; composition?: { version?: number; designTokens?: { themeName?: string; cssVars?: Record<string, string> } | null } | null } | null) => {
+        const cssVars = data?.composition?.designTokens?.cssVars;
+        if (!cssVars) return;
+        const root = document.documentElement;
+        for (const [k, v] of Object.entries(cssVars)) {
+          if (k.startsWith('--') && typeof v === 'string') root.style.setProperty(k, v);
+        }
+        if (data?.composition?.designTokens?.themeName) {
+          root.dataset.verdantTheme = data.composition.designTokens.themeName;
+        }
+        if (typeof data?.composition?.version === 'number') {
+          root.dataset.verdantRevision = String(data.composition.version);
+        }
+      })
+      .catch(() => {
+        // Static mirror hosting does not serve /_verdant/studio/composed; keep default theme.
+      });
     return () => {
       if (toastTimer) clearTimeout(toastTimer);
       unsubStore();

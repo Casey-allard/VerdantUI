@@ -69,6 +69,11 @@
     { "construct": "VUI-DESIGN-01", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
     { "construct": "VUI-KERNEL-01", "citation": { "kind": "std", "authorityId": "VERDANT-ENGINE" } },
     { "construct": "VUI-KERNEL-02", "citation": { "kind": "std", "authorityId": "VERDANT-ENGINE" } },
-    { "construct": "VUI-KERNEL-03", "citation": { "kind": "std", "authorityId": "W3C-PROV-O" } }
+    { "construct": "VUI-KERNEL-03", "citation": { "kind": "std", "authorityId": "W3C-PROV-O" } },
+    { "construct": "VUI-STUDIO-API-01", "citation": { "kind": "req", "decisionId": "DEC-023" } },
+    { "construct": "VUI-STUDIO-API-02", "citation": { "kind": "req", "decisionId": "DEC-023" } },
+    { "construct": "VUI-STUDIO-API-03", "citation": { "kind": "std", "authorityId": "VERDANT-STUDIO" } },
+    { "construct": "VUI-STUDIO-API-04", "citation": { "kind": "req", "decisionId": "DEC-023" } },
+    { "construct": "VUI-CATALOG-PIN-01", "citation": { "kind": "std", "authorityId": "VERDANT-ENGINE" } }
   ]
 }

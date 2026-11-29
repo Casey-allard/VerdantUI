@@ -5,11 +5,13 @@ import { describe, it } from 'node:test';
 import { ObserverStreamBus } from './observerStreamBus';
 import { VerdantHoloHost } from '../host/verdantHoloHost';
 import {
+  CATALOG_PIN_SPEC,
   KERNEL_CHUNK_BYTES,
   KERNEL_PIN_SPEC,
   STCH2_HEADER_BYTES,
   STCH2_MAGIC,
   attachKernelChannel,
+  checkCatalogPin,
   checkKeylessKernelRecord,
   createKernelCatalog,
   createKernelCustody,
@@ -17,6 +19,7 @@ import {
   createPrismIdentity,
   createSelfVerifiedKernelRecord,
   kernelShardByteLen,
+  parseCatalogPin,
   parseKernelPin,
   recoverStch2KofN,
   sha256Hex,
@@ -384,5 +387,56 @@ describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
       ).refused,
       true,
     );
+
+    // 7. VE-86 strict verdant/catalog-pin/1 (deny_unknown_fields, zero relay/mirror/URL fields)
+    const validCatalog = parseCatalogPin({
+      spec: CATALOG_PIN_SPEC,
+      name: 'stitch://verdant/verdant-ui/catalog',
+      kernel: {
+        name: 'stitch://verdant/verdant-ui',
+        capsuleKappa: gKappa,
+        visibility: 'shared',
+      },
+      entries: [
+        { name: 'stitch://verdant/verdant-ui/holo', capsuleKappa: v2Kappa, visibility: 'shared' },
+        { name: 'stitch://verdant/verdant-ui/notes', capsuleKappa: forkKappa, visibility: 'private' },
+      ],
+    });
+    const checkedCatalog = await checkCatalogPin(validCatalog, gKappa, holoHost);
+    assert.equal(checkedCatalog.ok, true);
+    assert.equal(checkedCatalog.catalogKappa.length, 64);
+
+    // Carrier/relay/mirror fields MUST be refused
+    assert.throws(
+      () =>
+        parseCatalogPin({
+          ...validCatalog,
+          mirrors: ['https://afflom.github.io/VerdantUI/'],
+        }),
+      /forbids unknown or carrier field "mirrors"/,
+    );
+    assert.throws(
+      () =>
+        parseCatalogPin({
+          ...validCatalog,
+          shardRelays: ['https://cdn.jsdelivr.net/gh/afflom/verdant-engine@main/'],
+        }),
+      /forbids unknown or carrier field "shardRelays"/,
+    );
+
+    // Stale kernel kappa refused
+    await assert.rejects(() => checkCatalogPin(validCatalog, v2Kappa, holoHost), /refused:/);
+    // Private kernel refused
+    const privateKernel = parseCatalogPin({
+      ...validCatalog,
+      kernel: { ...validCatalog.kernel, visibility: 'private' },
+    });
+    await assert.rejects(() => checkCatalogPin(privateKernel, gKappa, holoHost), /refused:/);
+    // Duplicate entry refused
+    const dupEntry = parseCatalogPin({
+      ...validCatalog,
+      entries: [validCatalog.entries[0], validCatalog.entries[0]],
+    });
+    await assert.rejects(() => checkCatalogPin(dupEntry, gKappa, holoHost), /refused:/);
   });
 });

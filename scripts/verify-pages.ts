@@ -23,8 +23,10 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import {
+  checkCatalogPin,
   checkKeylessKernelRecord,
   createKernelCatalog,
+  parseCatalogPin,
   parseKernelPin,
   recoverStch2KofN,
   type ServicePrismPin,
@@ -52,6 +54,7 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     'precache-manifest.json',
     'bootstrap-manifest.json',
     'verdant-pin.json',
+    'catalog-pin.json',
     'kernel/index.html',
     'generated/service-pins.json',
     'models/stories260K.gguf',
@@ -161,6 +164,13 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     if (rebuilt.manifestRootHex !== sp.capsuleKappa) {
       fail(`VE-84 service Prism "${part}" parity-only rebuild kappa mismatch`);
     }
+  }
+
+  // VE-86: Strict verdant/catalog-pin/1 check (zero unknown/relay/mirror/URL fields, matches current shared kernel)
+  const catalogPin = parseCatalogPin(readFileSync(join(distDir, 'catalog-pin.json'), 'utf8'));
+  const catalogCheck = await checkCatalogPin(catalogPin, kernelPin.capsuleKappa);
+  if (!catalogCheck.ok || catalogCheck.catalogKappa.length !== 64) {
+    fail('VE-86 catalog-pin.json check failed');
   }
 
   const assetsDir = join(distDir, 'assets');

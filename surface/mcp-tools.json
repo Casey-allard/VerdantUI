@@ -5,7 +5,7 @@
   },
   "server": {
     "name": "verdant-ui-observer",
-    "version": "0.15.0",
+    "version": "0.16.0",
     "authority": "app/.prism/build/verdant-ui.holo"
   },
   "tools": [
@@ -47,7 +47,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "description": "TAB-delimited command starting with verdant\\t<consent|grant|compartment|part|gui|observer|cells|telemetry|instance|contributor|mirror|relay>\\t..."
+            "description": "TAB-delimited command starting with verdant\\t<consent|grant|compartment|part|gui|observer|cells|telemetry|instance|contributor|mirror|relay|kernel|studio>\\t..."
           }
         },
         "required": ["command"],
@@ -202,6 +202,156 @@
       "annotations": {
         "readOnlyHint": true,
         "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_list_generators",
+      "description": "List all admitted MediaType generators in Verdant Studio's GeneratorCatalog (built-in and maintainer-admitted).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_propose_generator",
+      "description": "Propose a new MediaType generator (with citation, input/output JSON Schemas, declarative verification probe, and sample inputs) for maintainer approval through Verdant Studio.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mediaType": { "type": "string", "minLength": 2 },
+          "version": { "type": "string" },
+          "title": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 },
+          "templateKind": { "type": "string", "minLength": 1 },
+          "citation": { "type": "object" },
+          "inputSchema": { "type": "object" },
+          "outputSchema": { "type": "object" },
+          "probeSpec": { "type": "object" },
+          "sampleInputs": { "type": "object" }
+        },
+        "required": ["mediaType", "title", "description", "templateKind", "citation", "inputSchema", "outputSchema", "probeSpec", "sampleInputs"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_generate_prism",
+      "description": "Generate and probe-verify a content-addressed Prism artifact using an admitted MediaType generator from GeneratorCatalog.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mediaType": { "type": "string", "minLength": 2 },
+          "name": { "type": "string", "minLength": 1 },
+          "visibility": { "type": "string", "enum": ["shared", "private"] },
+          "citation": { "type": "object" },
+          "inputs": { "type": "object" }
+        },
+        "required": ["mediaType", "name", "citation", "inputs"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_compose_app",
+      "description": "Stage a verified VerdantUI app composition from generated Prism digests for maintainer approval and keyless VE-85/VE-86 promotion.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "minLength": 1 },
+          "summary": { "type": "string", "minLength": 1 },
+          "citation": { "type": "object" },
+          "partDigests": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["title", "summary", "citation", "partDigests"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_list_proposals",
+      "description": "List staged, granted, and rejected generator and app composition proposals with their BLAKE3 digests.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_decide_proposal",
+      "description": "Grant or reject a staged generator or composition proposal by ID or BLAKE3 digest (maintainer-only via VerdantUI.StudioApi).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "proposalId": { "type": "string", "minLength": 1 },
+          "decision": { "type": "string", "enum": ["grant", "reject"] },
+          "note": { "type": "string" }
+        },
+        "required": ["proposalId", "decision"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_coordinate",
+      "description": "Post a linked contributor coordination message to the VerdantUI maintainer thread.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "body": { "type": "string", "minLength": 1 },
+          "proposalDigest": { "type": "string" }
+        },
+        "required": ["body"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "studio_record_decision",
+      "description": "Record a dated owner decision in the sovereign .verdant/studio/ register for Req citations.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "quote": { "type": "string", "minLength": 1 },
+          "requirements": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["quote"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
         "openWorldHint": false
       }
     }
