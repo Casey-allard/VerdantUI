@@ -1075,6 +1075,10 @@ export default function App() {
                   <MessagingWorkspace
                     workerClient={workerClient}
                     onOpenSettings={handleOpenStreamsSettings}
+                    spaces={spacePrisms.map((sp) => ({ id: sp.id, name: sp.draft.name }))}
+                    onOpenSpace={(spaceId) =>
+                      setActiveView({ kind: 'prism', prismId: spaceId, mode: 'app' })
+                    }
                     newThreadModalOpen={newThreadModalOpen}
                     onCloseNewThreadModal={() => setNewThreadModalOpen(false)}
                     contactsModalOpen={contactsModalOpen}
@@ -1151,6 +1155,7 @@ export default function App() {
                   getStudioChatBridge={getStudioChatBridge}
                   rootPrism={rootPrism}
                   onSelectProject={handleSelectPrism}
+                  onOpenThread={() => setActiveView({ kind: 'thread' })}
                 />
               </Suspense>
             )}

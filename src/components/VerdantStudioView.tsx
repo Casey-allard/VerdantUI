@@ -27,12 +27,16 @@ import {
   Download,
   Globe,
   Loader2,
+  Lock,
+  MessageSquare,
+  MessageSquarePlus,
   Monitor,
   RotateCcw,
   Smartphone,
   Sparkles,
   Undo2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { formatMessagesForLlama, stripReasoningTags } from '../engine/assistantAdapter';
@@ -74,6 +78,10 @@ import {
 import { isInternalBootstrapModel } from '../engine/modelCatalog';
 import type { StudioChatBridge } from '../engine/studioChatBridge';
 import type { VerdantRootPrismRuntime } from '../engine/verdantRootPrism';
+import {
+  getVerdantMessagingStore,
+  type SpaceSharingScope,
+} from '../engine/verdantMessagingStore';
 import type { EngineState, LlamaVTensorWorkerClient } from '../engine/workerClient';
 import {
   PrismSandboxFrame,
@@ -101,6 +109,7 @@ interface VerdantStudioViewProps {
   getStudioChatBridge?: () => Promise<StudioChatBridge>;
   rootPrism?: VerdantRootPrismRuntime;
   onSelectProject: (prismId: string, mode: 'studio' | 'app') => void;
+  onOpenThread?: (threadId: string) => void;
 }
 
 const PIN_DISPLAY_LABELS: Readonly<Record<string, string>> = {
@@ -139,7 +148,13 @@ export const VerdantStudioView: FC<VerdantStudioViewProps> = ({
   getStudioChatBridge,
   rootPrism,
   onSelectProject,
+  onOpenThread,
 }) => {
+  const messagingStore = getVerdantMessagingStore();
+  const messagingSnap = useSyncExternalStore(
+    messagingStore.subscribe,
+    messagingStore.getSnapshot,
+  );
   const runtimePartTask = useSyncExternalStore(
     useCallback(
       (cb) => (rootPrism ? rootPrism.subscribePartTask(project.id, cb) : () => {}),
@@ -982,27 +997,174 @@ export const VerdantStudioView: FC<VerdantStudioViewProps> = ({
     </div>
   ) : null;
 
+  const isSpacePrism =
+    declaration?.concept.mediaType === 'space' ||
+    declaration?.view?.proceduralOrgan?.mediaType === 'space';
+  const spacePolicy = isSpacePrism ? messagingStore.getSpacePolicy(project.id) : null;
+  const eligibleSpaceContacts = isSpacePrism
+    ? messagingStore.getEligibleContactsForSpace(project.id)
+    : [];
+  const spaceThreads = isSpacePrism
+    ? messagingSnap.threads.filter((t) => t.spaceId === project.id)
+    : [];
+
+  const handleStartThreadInSpace = () => {
+    if (!spacePolicy) return;
+    const memberContacts = messagingSnap.contacts.filter((c) =>
+      spacePolicy.memberPrismIds.includes(c.prismId),
+    );
+    const created = messagingStore.createThread({
+      title: `${activeSnapshot.name} · Thread ${spaceThreads.length + 1}`,
+      participants: memberContacts.map((c) => ({
+        prismId: c.prismId,
+        name: c.name,
+        kind: c.kind,
+        ...(c.handle ? { handle: c.handle } : {}),
+      })),
+      spaceId: project.id,
+      syncToStitch: messagingSnap.stitchConnected && spacePolicy.scope !== 'private',
+    });
+    if (onOpenThread && created.id !== 'pending-stitch-thread') {
+      onOpenThread(created.id);
+    } else if (onOpenThread) {
+      onOpenThread(messagingStore.getSnapshot().activeThreadId);
+    }
+  };
+
+  const spaceSharedContextBar =
+    isSpacePrism && spacePolicy ? (
+      <div
+        data-testid="space-shared-context-bar"
+        className="shrink-0 border-b border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-[#0F141C]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              {spacePolicy.scope === 'private' ? (
+                <Lock className="h-3 w-3 text-slate-400" />
+              ) : (
+                <Users className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+              )}
+              <span>Sharing:</span>
+            </span>
+            {(
+              [
+                ['private', 'Private'],
+                ['first-degree', '1st-degree'],
+                ['second-degree', '2nd-degree'],
+              ] as readonly [SpaceSharingScope, string][]
+            ).map(([scopeKey, label]) => (
+              <button
+                key={scopeKey}
+                type="button"
+                data-testid={`space-scope-${scopeKey}`}
+                onClick={() => messagingStore.setSpaceScope(project.id, scopeKey)}
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  spacePolicy.scope === scopeKey
+                    ? 'bg-[#0F5132] text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            data-testid="new-space-thread-btn"
+            onClick={handleStartThreadInSpace}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+          >
+            <MessageSquarePlus className="h-3 w-3" />
+            <span>New Thread in Space</span>
+          </button>
+        </div>
+
+        {/* Eligible member chips when shared with 1st-degree or 2nd-degree contacts */}
+        {spacePolicy.scope !== 'private' && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Shared with ({spacePolicy.memberPrismIds.length}):
+            </span>
+            {eligibleSpaceContacts.length === 0 ? (
+              <span className="text-[11px] text-slate-400">
+                Add contacts in Messages to share this Space.
+              </span>
+            ) : (
+              eligibleSpaceContacts.map((c) => {
+                const included = spacePolicy.memberPrismIds.includes(c.prismId);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => messagingStore.toggleSpaceMember(project.id, c.prismId)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      included
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900 dark:border-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-400'
+                    }`}
+                  >
+                    <span>{included ? '✓' : '+'}</span>
+                    <span>{c.name}</span>
+                    <span className="opacity-65">{c.degree === 2 ? '2°' : '1°'}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Threads belonging to this Space */}
+        {spaceThreads.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+              <MessageSquare className="h-3 w-3" />
+              <span>Threads ({spaceThreads.length}):</span>
+            </span>
+            {spaceThreads.map((thr) => (
+              <button
+                key={thr.id}
+                type="button"
+                onClick={() => {
+                  messagingStore.selectThread(thr.id);
+                  onOpenThread?.(thr.id);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-700 hover:border-emerald-500 hover:text-emerald-800 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:text-emerald-300"
+              >
+                <span>{thr.title}</span>
+                <span className="text-[10px] opacity-65">{thr.topology}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : null;
+
   const previewContent =
     !isDeclarative || !readiness || readiness.readyToPreview ? (
-      <div className="flex h-full w-full justify-center overflow-hidden bg-[#F8F9FA] dark:bg-[#0B0F14]">
-        <div
-          className={`h-full transition-all ${
-            viewportMode === 'mobile'
-              ? 'my-3 h-[calc(100%-24px)] w-[390px] overflow-hidden rounded-2xl border border-slate-300 shadow-lg dark:border-slate-700'
-              : 'w-full'
-          }`}
-        >
-          <PrismSandboxFrame
-            prismId={project.id}
-            snapshot={activeSnapshot}
-            holoview={holoviewConfig}
-            darkMode={effectivePreviewDark}
-            bus={bus}
-            bridgeRuntime={bridgeRuntime}
-            reloadNonce={reloadNonce}
-            onRuntimeError={setRuntimeError}
-            className="h-full w-full border-0"
-          />
+      <div className="flex h-full w-full flex-col overflow-hidden bg-[#F8F9FA] dark:bg-[#0B0F14]">
+        {spaceSharedContextBar}
+        <div className="flex min-h-0 flex-1 justify-center overflow-hidden">
+          <div
+            className={`h-full transition-all ${
+              viewportMode === 'mobile'
+                ? 'my-3 h-[calc(100%-24px)] w-[390px] overflow-hidden rounded-2xl border border-slate-300 shadow-lg dark:border-slate-700'
+                : 'w-full'
+            }`}
+          >
+            <PrismSandboxFrame
+              prismId={project.id}
+              snapshot={activeSnapshot}
+              holoview={holoviewConfig}
+              darkMode={effectivePreviewDark}
+              bus={bus}
+              bridgeRuntime={bridgeRuntime}
+              reloadNonce={reloadNonce}
+              onRuntimeError={setRuntimeError}
+              className="h-full w-full border-0"
+            />
+          </div>
         </div>
       </div>
     ) : (

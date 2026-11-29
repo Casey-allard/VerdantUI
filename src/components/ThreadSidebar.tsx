@@ -269,7 +269,9 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
                           </div>
                           <div className="mt-0.5 flex items-center justify-between gap-1">
                             <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                              {thread.lastPreview}
+                              {thread.spaceId
+                                ? `${spaces.find((s) => s.id === thread.spaceId)?.draft.name ?? 'Space'} · ${thread.lastPreview}`
+                                : thread.lastPreview}
                             </span>
                             {badgeCount > 0 && (
                               <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white">
@@ -374,6 +376,14 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
                 spaces.map((p) => {
                   const isActive = activeView.kind === 'prism' && activeView.prismId === p.id;
                   const isPub = p.published !== null;
+                  const spPolicy = messagingSnap.spacePolicies[p.id];
+                  const spScopeBadge =
+                    spPolicy?.scope === 'first-degree'
+                      ? '1°'
+                      : spPolicy?.scope === 'second-degree'
+                        ? '2°'
+                        : null;
+                  const spThreadCount = messagingSnap.threads.filter((t) => t.spaceId === p.id).length;
                   return (
                     <div
                       key={p.id}
@@ -389,11 +399,21 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
                           onSelectPrism(p.id, isPub ? 'app' : 'studio');
                           onCloseMobile();
                         }}
-                        className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left text-[13px]"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[13px]"
                         title={p.draft.name}
                       >
                         <Layers className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
                         <span className="truncate">{p.draft.name}</span>
+                        {spScopeBadge && (
+                          <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            {spScopeBadge}
+                          </span>
+                        )}
+                        {spThreadCount > 0 && (
+                          <span className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums">
+                            {spThreadCount}
+                          </span>
+                        )}
                         {busyPartSet?.has(p.id) && (
                           <span
                             className="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"

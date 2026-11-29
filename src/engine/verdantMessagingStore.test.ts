@@ -116,6 +116,52 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     store.selectThread(selfThreadId);
     assert.equal(store.getSnapshot().threads.find((t) => t.id === selfThreadId)!.unreadCount, 0);
 
+    // DEC-026: Spaces as shared contexts with Private / 1st-degree / 2nd-degree scoping and multi-thread ownership
+    const spaceId = 'space-shared-lab';
+    const secondDeg = store.addContact({
+      name: 'Liam',
+      kind: 'human',
+      degree: 2,
+      introducedBy: 'Maya',
+    });
+
+    // Starts private -> refuses sharing
+    assert.equal(store.getSpacePolicy(spaceId).scope, 'private');
+    assert.equal(store.getEligibleContactsForSpace(spaceId).length, 0);
+    assert.throws(() => store.toggleSpaceMember(spaceId, maya.prismId), /private Space/i);
+
+    // 1st-degree allows Maya (1°) and Assistant (1°), refuses Liam (2°)
+    store.setSpaceScope(spaceId, 'first-degree');
+    assert.ok(store.getEligibleContactsForSpace(spaceId).some((c) => c.prismId === maya.prismId));
+    assert.equal(
+      store.getEligibleContactsForSpace(spaceId).some((c) => c.prismId === secondDeg.prismId),
+      false,
+    );
+    store.toggleSpaceMember(spaceId, maya.prismId);
+    assert.throws(() => store.toggleSpaceMember(spaceId, secondDeg.prismId), /outside this Space/i);
+
+    // 2nd-degree allows Liam (2°) too, and narrowing back to 1st-degree automatically prunes Liam
+    store.setSpaceScope(spaceId, 'second-degree');
+    store.toggleSpaceMember(spaceId, secondDeg.prismId);
+    assert.deepEqual(store.getSpacePolicy(spaceId).memberPrismIds, [maya.prismId, secondDeg.prismId]);
+    store.setSpaceScope(spaceId, 'first-degree');
+    assert.deepEqual(store.getSpacePolicy(spaceId).memberPrismIds, [maya.prismId]);
+
+    // Multiple threads can belong to the same Space
+    const tA = store.createThread({ title: 'Space Thread A', participants: [], spaceId });
+    const tB = store.createThread({
+      title: 'Space Thread B',
+      participants: [{ prismId: maya.prismId, name: maya.name, kind: 'human' }],
+      spaceId,
+    });
+    assert.equal(tA.spaceId, spaceId);
+    assert.equal(tB.spaceId, spaceId);
+    store.assignThreadToSpace(selfThreadId, spaceId);
+    assert.equal(
+      store.getSnapshot().threads.filter((t) => t.spaceId === spaceId).length,
+      3,
+    );
+
     store.dispose();
   });
 });

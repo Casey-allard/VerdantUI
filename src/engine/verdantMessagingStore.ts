@@ -27,12 +27,23 @@ import {
 export type MessagingTopology = '1-way' | '2-way' | 'n-way';
 export type ActorMatrix = 'Self' | 'H2H' | 'H2M' | 'M2M';
 export type ContactKind = 'human' | 'agent';
+export type ContactDegree = 1 | 2;
+export type SpaceSharingScope = 'private' | 'first-degree' | 'second-degree';
+
+export interface SpaceContextPolicy {
+  readonly spaceId: string;
+  readonly scope: SpaceSharingScope;
+  readonly memberPrismIds: readonly string[];
+  readonly updatedAt: string;
+}
 
 export interface MessagingContact {
   readonly id: string;
   readonly prismId: string;
   readonly name: string;
   readonly kind: ContactKind;
+  readonly degree?: ContactDegree;
+  readonly introducedBy?: string;
   readonly handle?: string;
   readonly tagline: string;
   readonly builtIn?: boolean;
@@ -83,6 +94,7 @@ export interface MessagingThread {
   readonly id: string;
   readonly title: string;
   readonly source: 'local' | 'stitch';
+  readonly spaceId?: string;
   readonly topology: MessagingTopology;
   readonly actorMatrix: ActorMatrix;
   readonly mlsEpoch: number;
@@ -102,6 +114,7 @@ export interface MessagingSnapshot {
   readonly activeThread: MessagingThread | null;
   readonly activeEvents: readonly MessagingEvent[];
   readonly reactionsByEventId: Readonly<Record<string, readonly ReactionSummary[]>>;
+  readonly spacePolicies: Readonly<Record<string, SpaceContextPolicy>>;
   readonly stitchConnected: boolean;
   readonly stitchHandle: string | null;
   readonly inviteUrl: string | null;
@@ -130,6 +143,7 @@ interface PersistedState {
   readonly localThreads: readonly {
     readonly id: string;
     readonly title: string;
+    readonly spaceId?: string;
     readonly mlsEpoch: number;
     readonly participants: readonly MessagingParticipant[];
     readonly createdAt: string;
@@ -138,6 +152,18 @@ interface PersistedState {
   readonly localEvents: Readonly<Record<string, readonly MessagingEvent[]>>;
   readonly activeThreadId: string | null;
   readonly lastReadAtByThread?: Readonly<Record<string, string>>;
+  readonly threadSpaceMap?: Readonly<Record<string, string>>;
+  readonly spacePolicies?: Readonly<Record<string, SpaceContextPolicy>>;
+}
+
+export function isContactEligibleForScope(
+  contact: Pick<MessagingContact, 'degree'>,
+  scope: SpaceSharingScope,
+): boolean {
+  if (scope === 'private') return false;
+  const deg = contact.degree ?? 1;
+  if (scope === 'first-degree') return deg === 1;
+  return deg === 1 || deg === 2;
 }
 
 export function deriveTopology(participantCount: number): MessagingTopology {
@@ -460,10 +486,12 @@ export class VerdantMessagingStore {
       rawEventsLookup.set(st.id, rawEvs);
       visibleEventsLookup.set(st.id, visibleEvs);
       const last = visibleEvs[visibleEvs.length - 1];
+      const mappedSpaceId = this.state.threadSpaceMap?.[st.id];
       threads.push({
         id: st.id,
         title: st.title,
         source: 'stitch',
+        ...(mappedSpaceId ? { spaceId: mappedSpaceId } : {}),
         topology: deriveTopology(participants.length),
         actorMatrix: deriveActorMatrix(participants),
         mlsEpoch: st.mlsEpoch,
@@ -483,10 +511,12 @@ export class VerdantMessagingStore {
       rawEventsLookup.set(lt.id, rawEvs);
       visibleEventsLookup.set(lt.id, visibleEvs);
       const last = visibleEvs[visibleEvs.length - 1];
+      const resolvedSpaceId = this.state.threadSpaceMap?.[lt.id] ?? lt.spaceId;
       threads.push({
         id: lt.id,
         title: lt.title,
         source: 'local',
+        ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
         topology: deriveTopology(lt.participants.length),
         actorMatrix: deriveActorMatrix(lt.participants),
         mlsEpoch: lt.mlsEpoch,
@@ -524,6 +554,7 @@ export class VerdantMessagingStore {
       activeThread,
       activeEvents,
       reactionsByEventId,
+      spacePolicies: this.state.spacePolicies ?? {},
       stitchConnected: this.stitchSnap?.connected ?? false,
       stitchHandle: this.stitchSnap?.config?.handle ?? null,
       inviteUrl,
@@ -569,6 +600,8 @@ export class VerdantMessagingStore {
   addContact(params: {
     readonly name: string;
     readonly kind: ContactKind;
+    readonly degree?: ContactDegree;
+    readonly introducedBy?: string;
     readonly handle?: string;
     readonly prismId?: string;
     readonly tagline?: string;
@@ -583,15 +616,24 @@ export class VerdantMessagingStore {
     const prismId = params.prismId?.trim().startsWith('prism:')
       ? params.prismId.trim()
       : `prism:${slug}-${Math.random().toString(16).slice(2, 8)}`;
+    const degree: ContactDegree = params.degree === 2 ? 2 : 1;
     const contact: MessagingContact = {
       id: `contact-${prismId}`,
       prismId,
       name: cleanName,
       kind: params.kind,
+      degree,
+      ...(params.introducedBy?.trim() ? { introducedBy: params.introducedBy.trim() } : {}),
       ...(params.handle?.trim() ? { handle: params.handle.trim() } : {}),
       tagline:
         params.tagline?.trim() ||
-        (params.kind === 'agent' ? 'Helper contact you can add to any thread.' : 'Person contact.'),
+        (params.kind === 'agent'
+          ? 'Helper contact you can add to any thread.'
+          : degree === 2
+            ? params.introducedBy?.trim()
+              ? `2nd-degree contact via ${params.introducedBy.trim()}.`
+              : '2nd-degree contact (contact of a contact).'
+            : '1st-degree direct contact.'),
       online: true,
     };
     this.state = {
@@ -606,11 +648,103 @@ export class VerdantMessagingStore {
     return contact;
   }
 
+  getSpacePolicy(spaceId: string): SpaceContextPolicy {
+    const existing = this.state.spacePolicies?.[spaceId];
+    if (existing) return existing;
+    return {
+      spaceId,
+      scope: 'private',
+      memberPrismIds: [],
+      updatedAt: new Date(0).toISOString(),
+    };
+  }
+
+  getEligibleContactsForSpace(spaceId: string): readonly MessagingContact[] {
+    const policy = this.getSpacePolicy(spaceId);
+    return this.snapshot.contacts.filter((c) => isContactEligibleForScope(c, policy.scope));
+  }
+
+  setSpaceScope(spaceId: string, scope: SpaceSharingScope): SpaceContextPolicy {
+    const existing = this.getSpacePolicy(spaceId);
+    const contactById = new Map(this.snapshot.contacts.map((c) => [c.prismId, c]));
+    // Enforce scope mechanically: drop any member who no longer qualifies under the narrower scope
+    const filteredMembers =
+      scope === 'private'
+        ? []
+        : existing.memberPrismIds.filter((pid) => {
+            const c = contactById.get(pid);
+            return c ? isContactEligibleForScope(c, scope) : scope === 'second-degree';
+          });
+    const next: SpaceContextPolicy = {
+      spaceId,
+      scope,
+      memberPrismIds: filteredMembers,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state = {
+      ...this.state,
+      spacePolicies: { ...(this.state.spacePolicies ?? {}), [spaceId]: next },
+    };
+    this.savePersisted();
+    this.recompute();
+    return next;
+  }
+
+  toggleSpaceMember(spaceId: string, contactPrismId: string): SpaceContextPolicy {
+    const existing = this.getSpacePolicy(spaceId);
+    if (existing.scope === 'private') {
+      throw new Error('refused: private Space cannot share with external contacts; change scope to 1st-degree or 2nd-degree first');
+    }
+    const contact = this.snapshot.contacts.find((c) => c.prismId === contactPrismId);
+    if (!contact) throw new Error(`refused: unknown contact ${contactPrismId}`);
+    if (!isContactEligibleForScope(contact, existing.scope)) {
+      throw new Error(
+        `refused: ${contact.name} is a ${contact.degree ?? 1}nd-degree contact and outside this Space's ${existing.scope} scope`,
+      );
+    }
+    const already = existing.memberPrismIds.includes(contactPrismId);
+    const nextMembers = already
+      ? existing.memberPrismIds.filter((id) => id !== contactPrismId)
+      : [...existing.memberPrismIds, contactPrismId];
+    const next: SpaceContextPolicy = {
+      ...existing,
+      memberPrismIds: nextMembers,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state = {
+      ...this.state,
+      spacePolicies: { ...(this.state.spacePolicies ?? {}), [spaceId]: next },
+    };
+    this.savePersisted();
+    this.recompute();
+    return next;
+  }
+
+  assignThreadToSpace(threadId: string, spaceId: string | null): void {
+    const nextMap = { ...(this.state.threadSpaceMap ?? {}) };
+    if (spaceId) {
+      nextMap[threadId] = spaceId;
+    } else {
+      delete nextMap[threadId];
+    }
+    const nextLocalThreads = this.state.localThreads.map((t) =>
+      t.id === threadId ? { ...t, spaceId: spaceId ?? undefined } : t,
+    );
+    this.state = {
+      ...this.state,
+      threadSpaceMap: nextMap,
+      localThreads: nextLocalThreads,
+    };
+    this.savePersisted();
+    this.recompute();
+  }
+
   createThread(params: {
     readonly title?: string;
     readonly participants: readonly MessagingParticipant[];
     readonly includeSelf?: boolean;
     readonly syncToStitch?: boolean;
+    readonly spaceId?: string;
   }): MessagingThread {
     const localUser = this.resolveLocalUser();
     const list: MessagingParticipant[] = [];
@@ -652,6 +786,9 @@ export class VerdantMessagingStore {
         .createThread({ title, participants: stitchParticipants })
         .then((res) => {
           if (res.ok && res.thread) {
+            if (params.spaceId) {
+              this.assignThreadToSpace(res.thread.id, params.spaceId);
+            }
             this.selectThread(res.thread.id);
           }
         });
@@ -660,6 +797,7 @@ export class VerdantMessagingStore {
         id: 'pending-stitch-thread',
         title,
         source: 'stitch',
+        ...(params.spaceId ? { spaceId: params.spaceId } : {}),
         topology,
         actorMatrix: deriveActorMatrix(list),
         mlsEpoch: 1,
@@ -679,6 +817,7 @@ export class VerdantMessagingStore {
         {
           id,
           title,
+          ...(params.spaceId ? { spaceId: params.spaceId } : {}),
           mlsEpoch: 1,
           participants: list,
           createdAt: now,
@@ -689,6 +828,9 @@ export class VerdantMessagingStore {
       localEvents: { ...this.state.localEvents, [id]: [] },
       activeThreadId: id,
       lastReadAtByThread: { ...(this.state.lastReadAtByThread ?? {}), [id]: now },
+      ...(params.spaceId
+        ? { threadSpaceMap: { ...(this.state.threadSpaceMap ?? {}), [id]: params.spaceId } }
+        : {}),
     };
     this.savePersisted();
     this.recompute();

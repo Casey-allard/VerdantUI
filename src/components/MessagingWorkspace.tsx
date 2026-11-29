@@ -32,6 +32,7 @@ import {
   CheckCircle2,
   CornerUpLeft,
   FileText,
+  Layers,
   Link2,
   MessageSquarePlus,
   Paperclip,
@@ -55,6 +56,7 @@ import {
   getVerdantMessagingStore,
   VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   type ActorMatrix,
+  type ContactDegree,
   type ContactKind,
   type MessagingAttachment,
   type MessagingContact,
@@ -68,6 +70,8 @@ import type { LlamaVTensorWorkerClient } from '../engine/workerClient';
 export interface MessagingWorkspaceProps {
   readonly workerClient: LlamaVTensorWorkerClient;
   readonly onOpenSettings: () => void;
+  readonly spaces?: readonly { readonly id: string; readonly name: string }[];
+  readonly onOpenSpace?: (spaceId: string) => void;
   readonly newThreadModalOpen: boolean;
   readonly onCloseNewThreadModal: () => void;
   readonly contactsModalOpen: boolean;
@@ -236,6 +240,8 @@ function toAssistantThreadMessages(events: readonly MessagingEvent[]): ThreadMes
 export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   workerClient,
   onOpenSettings,
+  spaces = [],
+  onOpenSpace,
   newThreadModalOpen,
   onCloseNewThreadModal,
   contactsModalOpen,
@@ -270,10 +276,12 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [selectedPrismIds, setSelectedPrismIds] = useState<string[]>([]);
   const [excludeSelf, setExcludeSelf] = useState(false);
   const [syncNewThread, setSyncNewThread] = useState(true);
+  const [newThreadSpaceId, setNewThreadSpaceId] = useState('');
 
   // Add Contact form state
   const [contactName, setContactName] = useState('');
   const [contactKind, setContactKind] = useState<ContactKind>('human');
+  const [contactDegree, setContactDegree] = useState<ContactDegree>(1);
   const [contactHandle, setContactHandle] = useState('');
 
   const activeThread: MessagingThread | null = snap.activeThread;
@@ -505,10 +513,12 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
       participants: picked,
       includeSelf,
       syncToStitch: snap.stitchConnected && syncNewThread,
+      ...(newThreadSpaceId ? { spaceId: newThreadSpaceId } : {}),
     });
     setNewTitle('');
     setSelectedPrismIds([]);
     setExcludeSelf(false);
+    setNewThreadSpaceId('');
     onCloseNewThreadModal();
   };
 
@@ -518,10 +528,12 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     const created = store.addContact({
       name: contactName.trim(),
       kind: contactKind,
+      degree: contactDegree,
       handle: contactHandle.trim() || undefined,
     });
     setContactName('');
     setContactHandle('');
+    setContactDegree(1);
     if (alsoAddToActive && activeThread) {
       store.addParticipantToThread(activeThread.id, created);
       setAddContactOpen(false);
@@ -653,6 +665,35 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     Live Sync
                   </span>
+                )}
+                {spaces.length > 0 && (
+                  <div className="inline-flex items-center gap-1">
+                    <Layers className="h-3 w-3 text-slate-400" />
+                    <select
+                      aria-label="Assign thread to Space"
+                      value={activeThread.spaceId ?? ''}
+                      onChange={(e) =>
+                        store.assignThreadToSpace(activeThread.id, e.target.value || null)
+                      }
+                      className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                    >
+                      <option value="">No Space</option>
+                      {spaces.map((sp) => (
+                        <option key={sp.id} value={sp.id}>
+                          {sp.name}
+                        </option>
+                      ))}
+                    </select>
+                    {activeThread.spaceId && onOpenSpace && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSpace(activeThread.spaceId!)}
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+                      >
+                        Open Space
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1387,6 +1428,30 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 </label>
               )}
 
+              {spaces.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="new-thread-space"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Space context (optional)
+                  </label>
+                  <select
+                    id="new-thread-space"
+                    value={newThreadSpaceId}
+                    onChange={(e) => setNewThreadSpaceId(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-100"
+                  >
+                    <option value="">Standalone thread (no Space)</option>
+                    {spaces.map((sp) => (
+                      <option key={sp.id} value={sp.id}>
+                        {sp.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {snap.stitchConnected && (
                 <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                   <input
@@ -1488,6 +1553,9 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                         <span className="rounded-full bg-white px-1.5 py-0.2 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
                           {c.kind === 'agent' ? 'Helper' : 'Human'}
                         </span>
+                        <span className="rounded-full bg-emerald-50 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                          {c.degree === 2 ? '2nd-degree' : '1st-degree'}
+                        </span>
                       </div>
                       <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                         {c.tagline}
@@ -1545,12 +1613,12 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                   className="w-32 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-100"
                 />
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setContactKind('human')}
-                    className={`rounded-lg px-3 py-1 text-xs font-medium ${
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                       contactKind === 'human'
                         ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                         : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
@@ -1561,13 +1629,21 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setContactKind('agent')}
-                    className={`rounded-lg px-3 py-1 text-xs font-medium ${
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                       contactKind === 'agent'
                         ? 'bg-emerald-600 text-white'
                         : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                     }`}
                   >
                     Helper
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setContactDegree((d) => (d === 1 ? 2 : 1))}
+                    title="Toggle 1st-degree (direct) or 2nd-degree (contact of a contact)"
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                  >
+                    {contactDegree === 1 ? '1st-degree' : '2nd-degree'}
                   </button>
                 </div>
                 <button

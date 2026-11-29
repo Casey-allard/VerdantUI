@@ -126,3 +126,8 @@
 
 - **Requirements:** `REQ-MESSAGING-PLATFORM`, `REQ-AGENT-AS-CONTACT`, `REQ-UNIVERSAL-THREADS`
 - **Decision:** "VerdantUI implements a modern messaging platform as its primary interface (replacing the single-bot chat UI and moving threads out of Settings), supporting human-to-human, machine-to-machine, and machine-to-human threads across single-participant (1-way), 2-way, and N-way topologies, with the VerdantUI agent available as a contact that can be added to any thread."
+
+## DEC-026 (2026-11-28)
+
+- **Requirements:** `REQ-SPACES-SHARED-CONTEXT`, `REQ-SPACE-CONTACT-DEGREES`, `REQ-SPACE-MULTI-THREAD`
+- **Decision:** "Spaces act as shared context containers that hold many messaging threads and arbitrary gallery content contributed by their members, scoped explicitly to Private (not shared), 1st-degree contacts (direct contacts), or 2nd-degree contacts (contacts and contacts-of-contacts)."
