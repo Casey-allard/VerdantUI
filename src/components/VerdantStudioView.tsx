@@ -1070,15 +1070,22 @@ export const VerdantStudioView: FC<VerdantStudioViewProps> = ({
             ))}
           </div>
 
-          <button
-            type="button"
-            data-testid="new-space-thread-btn"
-            onClick={handleStartThreadInSpace}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
-          >
-            <MessageSquarePlus className="h-3 w-3" />
-            <span>New Thread in Space</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400">
+              {spaceThreads.length} {spaceThreads.length === 1 ? 'thread' : 'threads'} ·{' '}
+              {(declaration?.concept.linkedPrismIds ?? []).length} shared{' '}
+              {(declaration?.concept.linkedPrismIds ?? []).length === 1 ? 'item' : 'items'}
+            </span>
+            <button
+              type="button"
+              data-testid="new-space-thread-btn"
+              onClick={handleStartThreadInSpace}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+            >
+              <MessageSquarePlus className="h-3 w-3" />
+              <span>New Thread in Space</span>
+            </button>
+          </div>
         </div>
 
         {/* Eligible member chips when shared with 1st-degree or 2nd-degree contacts */}

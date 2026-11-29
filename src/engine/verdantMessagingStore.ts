@@ -486,7 +486,8 @@ export class VerdantMessagingStore {
       rawEventsLookup.set(st.id, rawEvs);
       visibleEventsLookup.set(st.id, visibleEvs);
       const last = visibleEvs[visibleEvs.length - 1];
-      const mappedSpaceId = this.state.threadSpaceMap?.[st.id];
+      const mappedSpaceId =
+        this.stitchSnap?.threadSpaceMap[st.id] ?? this.state.threadSpaceMap?.[st.id];
       threads.push({
         id: st.id,
         title: st.title,
@@ -546,6 +547,16 @@ export class VerdantMessagingStore {
         ? getVerdantStitchSyncClient().getInviteUrl()
         : null;
 
+    const mergedSpacePolicies: Record<string, SpaceContextPolicy> = {
+      ...(this.state.spacePolicies ?? {}),
+    };
+    for (const [spId, sp] of Object.entries(this.stitchSnap?.spacePolicies ?? {})) {
+      const local = mergedSpacePolicies[spId];
+      if (!local || sp.updatedAt >= local.updatedAt) {
+        mergedSpacePolicies[spId] = sp;
+      }
+    }
+
     return {
       localUser,
       contacts,
@@ -554,7 +565,7 @@ export class VerdantMessagingStore {
       activeThread,
       activeEvents,
       reactionsByEventId,
-      spacePolicies: this.state.spacePolicies ?? {},
+      spacePolicies: mergedSpacePolicies,
       stitchConnected: this.stitchSnap?.connected ?? false,
       stitchHandle: this.stitchSnap?.config?.handle ?? null,
       inviteUrl,
@@ -649,8 +660,10 @@ export class VerdantMessagingStore {
   }
 
   getSpacePolicy(spaceId: string): SpaceContextPolicy {
-    const existing = this.state.spacePolicies?.[spaceId];
-    if (existing) return existing;
+    const remote = this.stitchSnap?.spacePolicies[spaceId];
+    const local = this.state.spacePolicies?.[spaceId];
+    if (remote && (!local || remote.updatedAt >= local.updatedAt)) return remote;
+    if (local) return local;
     return {
       spaceId,
       scope: 'private',
@@ -687,6 +700,9 @@ export class VerdantMessagingStore {
     };
     this.savePersisted();
     this.recompute();
+    if (this.stitchSnap?.connected) {
+      void getVerdantStitchSyncClient().publishSpacePolicy(next);
+    }
     return next;
   }
 
@@ -717,6 +733,9 @@ export class VerdantMessagingStore {
     };
     this.savePersisted();
     this.recompute();
+    if (this.stitchSnap?.connected) {
+      void getVerdantStitchSyncClient().publishSpacePolicy(next);
+    }
     return next;
   }
 
@@ -737,6 +756,9 @@ export class VerdantMessagingStore {
     };
     this.savePersisted();
     this.recompute();
+    if (this.stitchSnap?.connected) {
+      void getVerdantStitchSyncClient().publishThreadSpace(threadId, spaceId);
+    }
   }
 
   createThread(params: {

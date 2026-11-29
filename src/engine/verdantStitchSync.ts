@@ -60,6 +60,13 @@ export interface StitchStreamConfig {
   readonly relayUrl: string;
 }
 
+export interface StitchSpacePolicy {
+  readonly spaceId: string;
+  readonly scope: 'private' | 'first-degree' | 'second-degree';
+  readonly memberPrismIds: readonly string[];
+  readonly updatedAt: string;
+}
+
 export interface StitchSyncSnapshot {
   readonly connected: boolean;
   readonly connecting: boolean;
@@ -68,6 +75,8 @@ export interface StitchSyncSnapshot {
   readonly peers: readonly { readonly prismId: string; readonly role: string; readonly label: string }[];
   readonly threads: readonly StitchThread[];
   readonly eventsByThread: Readonly<Record<string, readonly StitchThreadEvent[]>>;
+  readonly spacePolicies: Readonly<Record<string, StitchSpacePolicy>>;
+  readonly threadSpaceMap: Readonly<Record<string, string>>;
   readonly lastFrameUpdate: StitchThreadEvent | null;
   readonly error: string | null;
 }
@@ -103,6 +112,8 @@ export class VerdantStitchSyncClient {
   private peersMap = new Map<string, { prismId: string; role: string; label: string }>();
   private threadsMap = new Map<string, StitchThread>();
   private eventsMap = new Map<string, StitchThreadEvent[]>();
+  private spacePoliciesMap = new Map<string, StitchSpacePolicy>();
+  private threadSpaceMap = new Map<string, string>();
   private started = false;
 
   private snapshot: StitchSyncSnapshot = {
@@ -113,6 +124,8 @@ export class VerdantStitchSyncClient {
     peers: [],
     threads: [],
     eventsByThread: {},
+    spacePolicies: {},
+    threadSpaceMap: {},
     lastFrameUpdate: null,
     error: null,
   };
@@ -132,6 +145,14 @@ export class VerdantStitchSyncClient {
     for (const [k, v] of this.eventsMap.entries()) {
       eventsObj[k] = [...v];
     }
+    const spacePoliciesObj: Record<string, StitchSpacePolicy> = {};
+    for (const [k, v] of this.spacePoliciesMap.entries()) {
+      spacePoliciesObj[k] = v;
+    }
+    const threadSpaceObj: Record<string, string> = {};
+    for (const [k, v] of this.threadSpaceMap.entries()) {
+      threadSpaceObj[k] = v;
+    }
     this.snapshot = {
       ...this.snapshot,
       ...patch,
@@ -140,6 +161,8 @@ export class VerdantStitchSyncClient {
         b.updatedAt.localeCompare(a.updatedAt),
       ),
       eventsByThread: eventsObj,
+      spacePolicies: spacePoliciesObj,
+      threadSpaceMap: threadSpaceObj,
     };
     for (const l of this.listeners) {
       try {
@@ -305,6 +328,9 @@ export class VerdantStitchSyncClient {
     readonly device?: { readonly prismId: string; readonly role: string; readonly label: string };
     readonly thread?: StitchThread;
     readonly event?: StitchThreadEvent;
+    readonly spacePolicy?: StitchSpacePolicy;
+    readonly threadId?: string;
+    readonly spaceId?: string | null;
   }): void {
     if (payload.type === 'verdant/identity-presence/1' && payload.device?.prismId) {
       this.peersMap.set(payload.device.prismId, {
@@ -312,6 +338,23 @@ export class VerdantStitchSyncClient {
         role: payload.device.role,
         label: payload.device.label,
       });
+      this.emit();
+      return;
+    }
+    if (payload.type === 'verdant/space-policy/1' && payload.spacePolicy?.spaceId) {
+      const existing = this.spacePoliciesMap.get(payload.spacePolicy.spaceId);
+      if (!existing || payload.spacePolicy.updatedAt >= existing.updatedAt) {
+        this.spacePoliciesMap.set(payload.spacePolicy.spaceId, payload.spacePolicy);
+        this.emit();
+      }
+      return;
+    }
+    if (payload.type === 'verdant/thread-space/1' && payload.threadId) {
+      if (payload.spaceId) {
+        this.threadSpaceMap.set(payload.threadId, payload.spaceId);
+      } else {
+        this.threadSpaceMap.delete(payload.threadId);
+      }
       this.emit();
       return;
     }
@@ -393,6 +436,36 @@ export class VerdantStitchSyncClient {
       return { ok: true, thread };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Thread creation failed.' };
+    }
+  }
+
+  async publishSpacePolicy(spacePolicy: StitchSpacePolicy): Promise<void> {
+    const cfg = this.snapshot.config;
+    if (!cfg) return;
+    try {
+      await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ type: 'verdant/space-policy/1', spacePolicy }),
+      });
+      this.ingestRelayMessage({ type: 'verdant/space-policy/1', spacePolicy });
+    } catch {
+      // Offline tolerance
+    }
+  }
+
+  async publishThreadSpace(threadId: string, spaceId: string | null): Promise<void> {
+    const cfg = this.snapshot.config;
+    if (!cfg) return;
+    try {
+      await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ type: 'verdant/thread-space/1', threadId, spaceId }),
+      });
+      this.ingestRelayMessage({ type: 'verdant/thread-space/1', threadId, spaceId });
+    } catch {
+      // Offline tolerance
     }
   }
 

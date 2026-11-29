@@ -16,14 +16,7 @@ import {
   type ComponentProps,
   type FC,
 } from 'react';
-import {
-  AssistantRuntimeProvider,
-  SimpleTextAttachmentAdapter,
-  useAui,
-  useLocalRuntime,
-  useRemoteThreadListRuntime,
-} from '@assistant-ui/react';
-import { Menu, Moon, SlidersHorizontal, Sun } from 'lucide-react';
+import { Menu, MessageSquare, Moon, SlidersHorizontal, Sun } from 'lucide-react';
 import { AppInitializingScreen } from './components/AppInitializingScreen';
 import { MessagingWorkspace } from './components/MessagingWorkspace';
 import { PrismSurfaceShell } from './components/PrismSurfaceShell';
@@ -33,7 +26,6 @@ import {
   deriveAppInitializationState,
   isVerdantUsableForConsent,
 } from './engine/appInitialization';
-import { createLlamaVTensorAdapter } from './engine/assistantAdapter';
 
 const VTensorInspector = lazy(() =>
   import('./components/VTensorInspector').then((m) => ({ default: m.VTensorInspector })),
@@ -44,18 +36,13 @@ const VerdantStudioView = lazy(() =>
 const GalleryView = lazy(() =>
   import('./components/GalleryView').then((m) => ({ default: m.GalleryView })),
 );
-import type { SamplingConfig } from './engine/llamaRuntime';
-import {
-  buildUnifiedVerdantModelContext,
-  createVerdantClientTools,
-} from './engine/cognitiveObserver';
+import { createVerdantClientTools } from './engine/cognitiveObserver';
 import {
   GALLERY_LABEL_BY_TYPE,
   type ContentArtifactRecord,
   type GalleryMediaType,
 } from './engine/contentGalleryStore';
 import type { ContentStreamCatalogStore } from './engine/contentStreamCatalog';
-import type { ImportedHarnessSpec } from './engine/harnessConfig';
 import { isInternalBootstrapModel } from './engine/modelCatalog';
 import {
   galleryPrismId,
@@ -63,14 +50,8 @@ import {
   VERDANT_SETTINGS_PRISM_ID,
   type PrismSurfaceMode,
 } from './engine/observerUiSynthesizer';
-import type { PrismHostPool } from './engine/prismHostPool';
-import type {
-  PublishedPrismSummary,
-  VerdantPrismProject,
-} from './engine/prismStudio';
-import type { StudioChatBridge } from './engine/studioChatBridge';
-import { createVTensorThreadListAdapter } from './engine/threadStorage';
-import type { UnifiedExpertRegistry } from './engine/unifiedModelBasis';
+import type { VerdantPrismProject } from './engine/prismStudio';
+import { getVerdantMessagingStore } from './engine/verdantMessagingStore';
 import { getVerdantRootPrismRuntime } from './engine/verdantRootPrism';
 import { getVerdantLiveChannel } from './engine/verdantLiveChannel';
 import type { LlamaVTensorWorkerClient } from './engine/workerClient';
@@ -282,90 +263,6 @@ function readInitialDarkMode(): boolean {
   }
 }
 
-/**
- * Registers the single unified VerdantUI model context (verified client tools, unified system
- * contract, and optional imported custom harness override) directly into `@assistant-ui/react`'s
- * standard `ModelContext` registry (`aui.modelContext.register`).
- */
-const VerdantModelContextBridge: FC<{
-  importedHarness: ImportedHarnessSpec | null;
-  sampling: SamplingConfig;
-  samplingCustomized: boolean;
-  workerClient: LlamaVTensorWorkerClient;
-  publishedPrisms: readonly PublishedPrismSummary[];
-  prismPool: PrismHostPool;
-  studioChatBridge: () => Promise<StudioChatBridge>;
-  expertRegistry: UnifiedExpertRegistry;
-  opaqueConstraintsNotice: string;
-}> = ({
-  importedHarness,
-  sampling,
-  samplingCustomized,
-  workerClient,
-  publishedPrisms,
-  prismPool,
-  studioChatBridge,
-  expertRegistry,
-  opaqueConstraintsNotice,
-}) => {
-  const aui = useAui();
-  const clientTools = useMemo(
-    () =>
-      createVerdantClientTools(
-        () => {
-          const s = workerClient.getState();
-          return {
-            model: s.model,
-            telemetry: s.telemetry,
-            opfsStorage: s.opfsStorage,
-            lastTokensPerSec: s.lastTokensPerSec,
-          };
-        },
-        {
-          prisms: publishedPrisms,
-          dispatchPrism: (prismId, payload, signal) =>
-            prismPool.dispatchPublishedPrism(prismId, payload, { signal }),
-        },
-        {
-          recallTurns: (q) =>
-            workerClient.cognitiveContext.recallTurns(workerClient.getActiveThreadId(), q),
-        },
-        () => workerClient.cognitiveObserver.possession.getActiveCompartmentId(),
-        studioChatBridge,
-        expertRegistry,
-      ),
-    [workerClient, publishedPrisms, prismPool, studioChatBridge, expertRegistry],
-  );
-
-  useEffect(() => {
-    workerClient.setActiveToolRegistry(clientTools);
-  }, [workerClient, clientTools]);
-
-  useEffect(() => {
-    const context = buildUnifiedVerdantModelContext(
-      clientTools,
-      importedHarness,
-      samplingCustomized
-        ? { temperature: sampling.temperature, topP: sampling.topP }
-        : undefined,
-      opaqueConstraintsNotice,
-    );
-    return aui.modelContext.register({
-      getModelContext: () => context,
-    });
-  }, [
-    aui,
-    clientTools,
-    importedHarness,
-    samplingCustomized,
-    sampling.temperature,
-    sampling.topP,
-    opaqueConstraintsNotice,
-  ]);
-
-  return null;
-};
-
 type ActiveWorkspaceView =
   | { readonly kind: 'thread' }
   | { readonly kind: 'prism'; readonly prismId: string; readonly mode: 'studio' | 'app' }
@@ -393,59 +290,6 @@ export default function App() {
     () => rootPrism.getStudioChatBridge(),
     [rootPrism],
   );
-  const modelAdapter = useMemo(
-    () =>
-      createLlamaVTensorAdapter(workerClient, {
-        bus: observerBus,
-        contentStreams,
-        expertRegistry,
-        getPublishedPrisms: () =>
-          workerClient.cognitiveObserver.getVisiblePublishedPrismsForSpace(
-            prismStore.listPublishedSummaries(),
-          ),
-        onOpenPrism: (prismId) => {
-          setActiveView({ kind: 'prism', prismId, mode: 'app' });
-        },
-        resolveOrCreatePrismForToolCall: async (toolName, args, meta) => {
-          const [{ resolveOrCreatePrismForToolCall }, bridge] = await Promise.all([
-            import('./engine/prismToolResolver'),
-            getStudioChatBridge(),
-          ]);
-          return resolveOrCreatePrismForToolCall({
-            toolName,
-            args,
-            latestUserText: meta.latestUserText,
-            activeSpace: workerClient.cognitiveObserver.possession.getActiveCompartmentId(),
-            store: prismStore,
-            pool: prismPool,
-            observer: workerClient.cognitiveObserver,
-            galleries: galleryStore,
-            registry: expertRegistry,
-            studioChatBridge: bridge,
-            signal: meta.signal,
-          });
-        },
-      }),
-    [workerClient, observerBus, contentStreams, prismStore, prismPool, galleryStore, expertRegistry, getStudioChatBridge],
-  );
-  const attachmentAdapter = useMemo(() => new SimpleTextAttachmentAdapter(), []);
-  const threadListAdapter = useMemo(() => createVTensorThreadListAdapter(), []);
-
-  const useThreadRuntime = useCallback(
-    () =>
-      useLocalRuntime(modelAdapter, {
-        maxSteps: 5,
-        adapters: {
-          attachments: attachmentAdapter,
-        },
-      }),
-    [modelAdapter, attachmentAdapter],
-  );
-
-  const runtime = useRemoteThreadListRuntime({
-    runtimeHook: useThreadRuntime,
-    adapter: threadListAdapter,
-  });
 
   const appShellSummary = useSyncExternalStore(
     useCallback((cb) => workerClient.subscribeAppShellSummary(cb), [workerClient]),
@@ -504,7 +348,7 @@ export default function App() {
   }, [workerClient, expertRegistry, galleryStore, prisms]);
 
   // Pure derived workspace views (zero store mutations during render)
-  const { opaqueConstraintsNotice, visiblePublishedPrisms, spacePrisms, galleryCounts } = useMemo(() => {
+  const { visiblePublishedPrisms, spacePrisms, galleryCounts } = useMemo(() => {
     const activeSpace = workerClient.cognitiveObserver.possession.getActiveCompartmentId();
     const spacesOnly = prisms.filter(
       (p) => (p.declaration?.view?.proceduralOrgan?.mediaType ?? p.declaration?.concept.mediaType) === 'space',
@@ -522,8 +366,6 @@ export default function App() {
       counts[rec.mediaType] += 1;
     }
     return {
-      opaqueConstraintsNotice:
-        workerClient.cognitiveObserver.getOpaqueConstraintsPromptForSpace(activeSpace),
       visiblePublishedPrisms: workerClient.cognitiveObserver.getVisiblePublishedPrismsForSpace(
         publishedPrisms,
         activeSpace,
@@ -951,54 +793,94 @@ export default function App() {
   const settingsActive = activeView.kind === 'settings';
   const liveChannel = getVerdantLiveChannel();
   const liveSnap = useSyncExternalStore(liveChannel.subscribe, liveChannel.getSnapshot);
+  const messagingStore = getVerdantMessagingStore();
+  const messagingSnap = useSyncExternalStore(
+    messagingStore.subscribe,
+    messagingStore.getSnapshot,
+  );
+  const messagingAttentionCount =
+    messagingSnap.totalUnread + messagingSnap.totalPendingApprovals;
   const liveSurfaceTitle = liveSnap.state?.composition?.surface?.title || 'VerdantUI';
 
-  return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <VerdantModelContextBridge
-        importedHarness={appShellSummary.importedHarness}
-        sampling={appShellSummary.sampling}
-        samplingCustomized={appShellSummary.samplingCustomized}
-        workerClient={workerClient}
-        publishedPrisms={visiblePublishedPrisms}
-        prismPool={prismPool}
-        studioChatBridge={getStudioChatBridge}
-        expertRegistry={expertRegistry}
-        opaqueConstraintsNotice={opaqueConstraintsNotice}
-      />
-      <div
-        data-root-prism-id={observerFrame.rootPrism.id}
-        data-synthesis-digest={observerFrame.synthesisDigest.slice(0, 12)}
-        style={observerFrame.directive.tokens as React.CSSProperties}
-        className="flex h-screen w-screen flex-col overflow-hidden bg-[#F8F9FA] text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100"
-      >
-        {/* Top Bar Contract: Single-line brand wordmark on left, concise workspace actions on right */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3.5 sm:px-5 dark:border-slate-800 dark:bg-[#0F141C]">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setMobileSidebarOpen(true)}
-              aria-label="Open conversation threads"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 lg:hidden dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView({ kind: 'thread' })}
-              data-testid="verdant-brand-title"
-              className="font-display text-[15px] font-bold tracking-tight text-slate-950 whitespace-nowrap truncate hover:opacity-80 dark:text-white"
-            >
-              {liveSurfaceTitle}
-            </button>
-          </div>
+  // Keep verified client tools registered directly on workerClient without legacy chat runtime wrapper
+  useEffect(() => {
+    const clientTools = createVerdantClientTools(
+      () => {
+        const s = workerClient.getState();
+        return {
+          model: s.model,
+          telemetry: s.telemetry,
+          opfsStorage: s.opfsStorage,
+          lastTokensPerSec: s.lastTokensPerSec,
+        };
+      },
+      {
+        prisms: visiblePublishedPrisms,
+        dispatchPrism: (prismId, payload, signal) =>
+          prismPool.dispatchPublishedPrism(prismId, payload, { signal }),
+      },
+      {
+        recallTurns: (q) =>
+          workerClient.cognitiveContext.recallTurns(workerClient.getActiveThreadId(), q),
+      },
+      () => workerClient.cognitiveObserver.possession.getActiveCompartmentId(),
+      getStudioChatBridge,
+      expertRegistry,
+    );
+    workerClient.setActiveToolRegistry(clientTools);
+  }, [workerClient, visiblePublishedPrisms, prismPool, getStudioChatBridge, expertRegistry]);
 
-          <div className="flex items-center gap-2 shrink-0">
-            <StreamsStatusPill
-              workerClient={workerClient}
-              contentStreams={contentStreams}
-              onOpenStreams={handleOpenStreamsSettings}
-            />
+  return (
+    <div
+      data-root-prism-id={observerFrame.rootPrism.id}
+      data-synthesis-digest={observerFrame.synthesisDigest.slice(0, 12)}
+      style={observerFrame.directive.tokens as React.CSSProperties}
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[#F8F9FA] text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100"
+    >
+      {/* Top Bar Contract: Single-line brand wordmark on left, concise workspace actions on right */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3.5 sm:px-5 dark:border-slate-800 dark:bg-[#0F141C]">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(true)}
+            aria-label="Open conversation threads"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 lg:hidden dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView({ kind: 'thread' })}
+            data-testid="verdant-brand-title"
+            className="font-display text-[15px] font-bold tracking-tight text-slate-950 whitespace-nowrap truncate hover:opacity-80 dark:text-white"
+          >
+            {liveSurfaceTitle}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {activeView.kind !== 'thread' && (
+            <button
+              type="button"
+              data-testid="header-messages-pill"
+              onClick={() => setActiveView({ kind: 'thread' })}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-700/30 bg-emerald-50 px-2.5 sm:px-3 text-xs font-medium text-emerald-950 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-200 dark:hover:bg-emerald-950/70 transition-colors whitespace-nowrap shrink-0"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>Messages</span>
+              {messagingAttentionCount > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white">
+                  {messagingAttentionCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          <StreamsStatusPill
+            workerClient={workerClient}
+            contentStreams={contentStreams}
+            onOpenStreams={handleOpenStreamsSettings}
+          />
 
             <button
               type="button"
@@ -1207,6 +1089,5 @@ export default function App() {
           </div>
         )}
       </div>
-    </AssistantRuntimeProvider>
   );
 }

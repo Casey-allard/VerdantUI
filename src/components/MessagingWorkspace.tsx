@@ -37,6 +37,7 @@ import {
   MessageSquarePlus,
   Paperclip,
   Pencil,
+  Search,
   Send,
   Sparkles,
   Square,
@@ -266,9 +267,12 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [renamingTitle, setRenamingTitle] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [threadSearchQuery, setThreadSearchQuery] = useState('');
   const [streamingThreadId, setStreamingThreadId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // New Thread modal state
@@ -297,7 +301,25 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   useEffect(() => {
     setRenamingTitle(false);
     setReplyingTo(null);
+    setThreadSearchOpen(false);
+    setThreadSearchQuery('');
   }, [activeThread?.id]);
+
+  useEffect(() => {
+    const ta = composerRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight, 144)}px`;
+  }, [draft]);
+
+  const normalizedMessageQuery = threadSearchQuery.trim().toLowerCase();
+  const visibleEvents = normalizedMessageQuery
+    ? activeEvents.filter(
+        (ev) =>
+          ev.body.toLowerCase().includes(normalizedMessageQuery) ||
+          ev.senderName.toLowerCase().includes(normalizedMessageQuery),
+      )
+    : activeEvents;
 
   const hasLocalAssistant = Boolean(
     activeThread?.participants.some((p) => p.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID),
@@ -848,6 +870,25 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="toggle-thread-search-btn"
+                onClick={() => {
+                  setThreadSearchOpen((prev) => {
+                    if (prev) setThreadSearchQuery('');
+                    return !prev;
+                  });
+                }}
+                aria-label="Search messages in thread"
+                title="Search in thread"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border text-xs transition-colors ${
+                  threadSearchOpen
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
               {snap.inviteUrl && (
                 <button
                   type="button"
@@ -889,6 +930,37 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               </button>
             </div>
           </div>
+
+          {threadSearchOpen && (
+            <div className="mt-2.5 flex items-center gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
+              <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <input
+                type="search"
+                autoFocus
+                value={threadSearchQuery}
+                onChange={(e) => setThreadSearchQuery(e.target.value)}
+                placeholder="Filter messages in this thread…"
+                aria-label="Filter messages in this thread"
+                className="flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+              />
+              {normalizedMessageQuery && (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {visibleEvents.length} of {activeEvents.length}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setThreadSearchQuery('');
+                  setThreadSearchOpen(false);
+                }}
+                aria-label="Close thread search"
+                className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </header>
       ) : null}
 
@@ -916,13 +988,15 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 <span>New Thread</span>
               </button>
             </div>
-          ) : activeEvents.length === 0 ? (
+          ) : visibleEvents.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 bg-white/60 p-6 text-center dark:border-slate-800 dark:bg-[#0F141C]/60">
               <div className="text-sm font-medium text-slate-800 dark:text-slate-100">
-                {activeThread.title}
+                {normalizedMessageQuery ? 'No matching messages' : activeThread.title}
               </div>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {activeThread.topology === '1-way'
+                {normalizedMessageQuery
+                  ? `No messages matched "${threadSearchQuery.trim()}".`
+                  : activeThread.topology === '1-way'
                   ? 'Private 1-way space. Add VerdantUI Assistant or any contact above whenever you want collaborators.'
                   : activeThread.actorMatrix === 'M2M'
                     ? 'Helper-to-Helper thread ready for automated messages and approvals.'
@@ -932,7 +1006,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               </p>
             </div>
           ) : (
-            activeEvents.map((ev) => {
+            visibleEvents.map((ev) => {
               const isYou =
                 ev.senderPrismId === snap.localUser.prismId || ev.senderName === 'You';
               const propDigest =
@@ -1256,6 +1330,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               />
               <div className="flex flex-1 flex-col rounded-2xl border border-slate-200 bg-[#F8F9FA] px-3 py-2 focus-within:border-emerald-600 focus-within:bg-white dark:border-slate-700 dark:bg-[#141B26] dark:focus-within:bg-[#0F141C]">
                 <textarea
+                  ref={composerRef}
                   id="verdant-messaging-composer"
                   name="message"
                   rows={1}

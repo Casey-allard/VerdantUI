@@ -185,14 +185,49 @@ async function watchForNextIncoming(cwd = process.cwd()): Promise<void> {
           let payload: {
             readonly type?: string;
             readonly event?: UniversalThreadEvent;
+            readonly thread?: {
+              readonly id: string;
+              readonly title: string;
+              readonly participants?: readonly { readonly prismId: string }[];
+            };
           } | null = null;
           try {
             payload = JSON.parse(frame.message) as {
               readonly type?: string;
               readonly event?: UniversalThreadEvent;
+              readonly thread?: {
+                readonly id: string;
+                readonly title: string;
+                readonly participants?: readonly { readonly prismId: string }[];
+              };
             };
           } catch {
             continue;
+          }
+
+          if (
+            payload?.type === 'verdant/thread-created/1' &&
+            payload.thread?.id &&
+            !seen.has(`thread:${payload.thread.id}`) &&
+            payload.thread.participants?.some((p) => p.prismId === identity.prismId)
+          ) {
+            await reader.cancel().catch(() => {});
+            const polled = await runtime.pollAndAdvance(payload.thread.id);
+            seen.add(`thread:${payload.thread.id}`);
+            saveCursor(cursorPath, seen);
+            process.stdout.write(
+              `${JSON.stringify(
+                {
+                  source: 'sse-thread-created',
+                  thread: payload.thread,
+                  advanced: polled.advanced,
+                  refused: polled.refused,
+                },
+                null,
+                2,
+              )}\n`,
+            );
+            return;
           }
 
           if (
