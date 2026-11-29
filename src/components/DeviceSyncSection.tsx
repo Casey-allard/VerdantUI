@@ -62,6 +62,10 @@ async function loadOrCreateDeviceIdentity(): Promise<PrismInstanceIdentity> {
 export const DeviceSyncSection: React.FC = () => {
   const [identity, setIdentity] = useState<PrismInstanceIdentity | null>(null);
   const [copied, setCopied] = useState(false);
+  const [mailboxAddress, setMailboxAddress] = useState<string | null>(null);
+  const [mailboxCopied, setMailboxCopied] = useState(false);
+  const [publicAnchorsConnected, setPublicAnchorsConnected] = useState(false);
+  const [publicAnchorCount, setPublicAnchorCount] = useState(3);
   const [offlineReady, setOfflineReady] = useState(false);
   const [inventory, setInventory] = useState<readonly KernelInventoryEntry[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -90,6 +94,24 @@ export const DeviceSyncSection: React.FC = () => {
       })
       .catch(() => {});
 
+    const stitch = getVerdantStitchSyncClient();
+    void stitch
+      .ensureLocalIpnsName()
+      .then((addr) => {
+        if (active) setMailboxAddress(addr);
+      })
+      .catch(() => {});
+    const syncSnap = stitch.getSnapshot();
+    setPublicAnchorsConnected(syncSnap.ipnsConnected);
+    setPublicAnchorCount(syncSnap.ipnsPeerMailboxes.length);
+    const unsubStitch = stitch.subscribe(() => {
+      if (!active) return;
+      const s = stitch.getSnapshot();
+      if (s.localIpnsName) setMailboxAddress(s.localIpnsName);
+      setPublicAnchorsConnected(s.ipnsConnected);
+      setPublicAnchorCount(s.ipnsPeerMailboxes.length);
+    });
+
     const checkOffline = async () => {
       try {
         const controlled = Boolean(navigator.serviceWorker?.controller);
@@ -115,6 +137,7 @@ export const DeviceSyncSection: React.FC = () => {
     return () => {
       active = false;
       unsub();
+      unsubStitch();
     };
   }, []);
 
@@ -228,6 +251,17 @@ export const DeviceSyncSection: React.FC = () => {
       setStatusMessage('This site is now linked to your portable identity with its own local device key.');
     } catch {
       setStatusMessage('Could not complete linking — check the approval reply.');
+    }
+  };
+
+  const handleCopyMailboxAddress = async () => {
+    if (!mailboxAddress) return;
+    try {
+      await navigator.clipboard.writeText(mailboxAddress);
+      setMailboxCopied(true);
+      setTimeout(() => setMailboxCopied(false), 1800);
+    } catch {
+      setStatusMessage('Could not copy mailbox address automatically.');
     }
   };
 
@@ -427,6 +461,37 @@ export const DeviceSyncSection: React.FC = () => {
           >
             {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
             <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800/80">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+              <span>Your Public Mailbox Address</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  publicAnchorsConnected
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {publicAnchorsConnected
+                  ? `Connected (${publicAnchorCount} peers)`
+                  : `Checking ${publicAnchorCount} peers…`}
+              </span>
+            </div>
+            <div className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+              {mailboxAddress ?? 'Preparing…'}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={!mailboxAddress}
+            onClick={() => void handleCopyMailboxAddress()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {mailboxCopied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{mailboxCopied ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
 

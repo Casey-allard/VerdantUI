@@ -16,6 +16,11 @@
 import { createPrismIdentity, type PrismInstanceIdentity } from './stitchKernelCustody';
 import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
 import { createSignedEnvelopeV2, verifyEnvelopeV2, type VerdantEnvelopeV2 } from './verdantEnvelopeV2';
+import {
+  DEFAULT_ANCHOR_IPNS_MAILBOXES,
+  DEFAULT_IPNS_ROUTING_URL,
+  VerdantIpnsMailboxClient,
+} from './verdantIpnsMailbox';
 
 export type StitchThreadCardinality = 'self' | 'dyadic' | 'multi-party';
 export type StitchEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
@@ -61,6 +66,10 @@ export interface StitchStreamConfig {
   readonly relayUrl: string;
   /** Optional open-protocol 443 mailbox (`verdant-open-peer` / `verdant/envelope/2`) running beside `relayUrl`. */
   readonly openMailboxUrl?: string;
+  /** Public-IPFS Delegated Routing V1 endpoint (default `https://delegated-ipfs.dev`). */
+  readonly ipnsRoutingUrl?: string;
+  /** Peer `k51…` public-IPFS IPNS V2 mailboxes to poll & catch up via `prev` chains. */
+  readonly ipnsPeerMailboxes?: readonly string[];
 }
 
 export interface StitchSpacePolicy {
@@ -102,6 +111,9 @@ export interface StitchSyncSnapshot {
   readonly connecting: boolean;
   readonly config: StitchStreamConfig | null;
   readonly localPrismId: string | null;
+  readonly localIpnsName: string | null;
+  readonly ipnsConnected: boolean;
+  readonly ipnsPeerMailboxes: readonly string[];
   readonly peers: readonly { readonly prismId: string; readonly role: string; readonly label: string }[];
   readonly threads: readonly StitchThread[];
   readonly eventsByThread: Readonly<Record<string, readonly StitchThreadEvent[]>>;
@@ -299,6 +311,8 @@ export class VerdantStitchSyncClient {
   private kernelSignalListeners = new Set<(sig: StitchKernelSignal) => void>();
   private es: EventSource | null = null;
   private openEs: EventSource | null = null;
+  private ipnsMailbox: VerdantIpnsMailboxClient | null = null;
+  private ipnsPollTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
@@ -325,6 +339,9 @@ export class VerdantStitchSyncClient {
     connecting: false,
     config: null,
     localPrismId: null,
+    localIpnsName: null,
+    ipnsConnected: false,
+    ipnsPeerMailboxes: DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.ipnsName),
     peers: [],
     threads: [],
     eventsByThread: {},
@@ -435,9 +452,64 @@ export class VerdantStitchSyncClient {
     return created;
   }
 
+  async ensureLocalIpnsName(routingUrl = DEFAULT_IPNS_ROUTING_URL): Promise<string> {
+    if (!this.ipnsMailbox) {
+      this.ipnsMailbox = new VerdantIpnsMailboxClient({ routingUrl });
+    }
+    const st = await this.ipnsMailbox.ensureMailboxState();
+    if (this.snapshot.localIpnsName !== st.keypair.ipnsName) {
+      this.emit({ localIpnsName: st.keypair.ipnsName });
+    }
+    return st.keypair.ipnsName;
+  }
+
+  async pollIpnsMailboxesNow(): Promise<number> {
+    const routingUrl = this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL;
+    if (!this.ipnsMailbox) {
+      this.ipnsMailbox = new VerdantIpnsMailboxClient({ routingUrl });
+    }
+    const peers =
+      this.activeConfig?.ipnsPeerMailboxes && this.activeConfig.ipnsPeerMailboxes.length > 0
+        ? this.activeConfig.ipnsPeerMailboxes
+        : DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.ipnsName);
+    let ingested = 0;
+    let anyOk = false;
+    for (const peerName of peers) {
+      try {
+        const res = await this.ipnsMailbox.pollPeerMailbox(peerName);
+        if (res.headSeq > 0) anyOk = true;
+        for (const env of res.envelopes) {
+          const relayPayload = (env.payload as { relayPayload?: StitchRelayPayload })?.relayPayload;
+          if (relayPayload && typeof relayPayload === 'object') {
+            await this.ingestRelayMessage(relayPayload);
+            ingested += 1;
+          }
+        }
+      } catch {
+        // Offline tolerance
+      }
+    }
+    if (anyOk && !this.snapshot.ipnsConnected) {
+      this.emit({ ipnsConnected: true, ipnsPeerMailboxes: peers });
+    }
+    return ingested;
+  }
+
+  private startIpnsPolling(): void {
+    if (this.ipnsPollTimer || typeof window === 'undefined') return;
+    void this.ensureLocalIpnsName(this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL)
+      .then(() => this.pollIpnsMailboxesNow())
+      .catch(() => {});
+    this.ipnsPollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void this.pollIpnsMailboxesNow();
+    }, 30_000);
+  }
+
   async autoRestore(): Promise<void> {
     if (this.started || typeof window === 'undefined') return;
     this.started = true;
+    this.startIpnsPolling();
 
     // 1. Check URL hash params (`#sync=prism-sync-...&handle=afflom&mailbox=https://...`) for 1-click pairing
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -514,6 +586,7 @@ export class VerdantStitchSyncClient {
     });
 
     this.bindLifecycleListeners();
+    this.startIpnsPolling();
     this.openEventStream(normalized, id, true);
   }
 
@@ -526,6 +599,10 @@ export class VerdantStitchSyncClient {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;
     }
+    if (this.ipnsPollTimer) {
+      clearInterval(this.ipnsPollTimer);
+      this.ipnsPollTimer = null;
+    }
   }
 
   private bindLifecycleListeners(): void {
@@ -535,6 +612,7 @@ export class VerdantStitchSyncClient {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       if (!this.activeConfig || !this.activeIdentity) return;
       void this.pollCatchUp();
+      void this.pollIpnsMailboxesNow();
       const stale = this.lastSseActivityMs > 0 && Date.now() - this.lastSseActivityMs > 50_000;
       if (!this.es || this.es.readyState === EventSource.CLOSED || stale) {
         this.openEventStream(this.activeConfig, this.activeIdentity, false);
@@ -661,6 +739,20 @@ export class VerdantStitchSyncClient {
       );
     }
 
+    // Public-IPFS IPNS V2 mailbox publish (with automatic prev hash-chain archiving) beside ntfy
+    if (payload.type === 'verdant/thread-event/1' && this.ipnsMailbox) {
+      tasks.push(
+        this.ipnsMailbox
+          .publishEnvelope(id, {
+            destinationKeyId: cfg.syncTopic,
+            payloadKind: 'thread-event',
+            payload: { relayPayload: payload },
+          })
+          .then(() => ({ ok: true }))
+          .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'IPNS publish failed' })),
+      );
+    }
+
     if (tasks.length === 0) return { ok: false, error: 'No transport configured.' };
     const results = await Promise.all(tasks);
     if (results.some((r) => r.ok)) return { ok: true };
@@ -772,6 +864,7 @@ export class VerdantStitchSyncClient {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       if (Date.now() - this.lastSseActivityMs > 65_000 && this.activeConfig && this.activeIdentity) {
         void this.pollCatchUp();
+      void this.pollIpnsMailboxesNow();
         this.openEventStream(this.activeConfig, this.activeIdentity, false);
       }
     }, 20_000);

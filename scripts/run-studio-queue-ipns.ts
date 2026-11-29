@@ -23,12 +23,23 @@ import { computeCidV1Raw } from '../src/engine/verdantOpenTransport';
 import { findHeadlessChromiumBinary } from './verdant-webrtc-seeder';
 
 const ROOT = resolve('/home/alex/Desktop/VerdantUI');
-const QUEUE_DIR = join(ROOT, '.verdant/forge/queue-seq3');
+const argVal = (flag: string, fallback: string): string =>
+  process.argv.find((a) => a.startsWith(`${flag}=`))?.slice(flag.length + 1) ?? fallback;
+const QUEUE_DIR = resolve(ROOT, argVal('--queue-dir', '.verdant/forge/queue-seq3'));
 const CUSTODY_DIR = join(ROOT, '.verdant/custody');
 const AUTH_CUSTODY_DIR = join(ROOT, '.verdant/forge/authorities-custody');
 const PROVER_DIR = join(ROOT, '.verdant/forge/prover');
 const WASM_PATH = join(ROOT, '.verdant/forge/verdant-vcs.wasm');
-const START_KAPPA = '9d8df990ea2dbc4b7347f0d449c60b7017cdc081716f2fa31349383b79622ba2';
+const START_KAPPA = argVal('--start-kappa', '9d8df990ea2dbc4b7347f0d449c60b7017cdc081716f2fa31349383b79622ba2');
+const JOB_LABELS = argVal('--jobs', 'main-2,main-3,main-4')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const EXTRA_READ_COMMIT = argVal('--read-commit', '');
+const EXTRA_READ_PATHS = argVal('--read-paths', '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 const AUTHOR = 'Claude <prism:claude-c401e749>';
 
 const STUDIO_LEXLEAN_PIN = 'blake3:4f302c18e02a46b0d015c57bd389a0754b301ec876aa7a637f786c4562274ecb';
@@ -62,7 +73,7 @@ async function main(): Promise<void> {
   const startPinPath = join(CUSTODY_DIR, START_KAPPA, 'pin.json');
   const startPin = JSON.parse(readFileSync(startPinPath, 'utf8'));
 
-  const jobs = ['main-2', 'main-3', 'main-4'].map((label) => ({
+  const jobs = JOB_LABELS.map((label) => ({
     label,
     spec: JSON.parse(readFileSync(join(QUEUE_DIR, `${label}.json`), 'utf8')),
   }));
@@ -87,7 +98,7 @@ async function main(): Promise<void> {
   const treeMods = new Map<string, Uint8Array>();
   const job4ExportDir = join(QUEUE_DIR, 'job4-export');
   mkdirSync(job4ExportDir, { recursive: true });
-  const job4Manifest: Array<{ path: string; bytes: number; sha256: string; cid: string }> = [];
+  const job4Manifest: Array<{ path: string; bytes: number; sha256: string; blob: string; cid: string }> = [];
 
   const MIME: Record<string, string> = {
     '.mjs': 'application/javascript; charset=utf-8',
@@ -456,21 +467,28 @@ try {
     }
   }
 
-  // Job 4: Export requested paths + full list.json from final head curCommit
-  await logStage('job4-read:' + curCommit.slice(0, 8));
-  const allPaths = vcsList(curCommit, '');
-  await fetch('/job4-put?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent('list.json'), {
-    method: 'POST',
-    body: te.encode(JSON.stringify(allPaths, null, 2) + '\\n'),
-  });
-  const wantedPaths = [
-    'app/src/Studio/PrismGeneration.lex.tex',
-    'app/src/Studio/Gui/Brand.lex.tex',
-    'model/ids.toml',
-    ...allPaths.filter((p) => p.startsWith('app/src/Studio/Generator/Typeface/')),
-  ];
+  // Job 4 / extra reads
+  const EXTRA_READ_COMMIT = ${JSON.stringify(EXTRA_READ_COMMIT)};
+  const EXTRA_READ_PATHS = ${JSON.stringify(EXTRA_READ_PATHS)};
+  const readCommit = EXTRA_READ_COMMIT || curCommit;
+  await logStage('job4-read:' + readCommit.slice(0, 8));
+  const wantedPaths = EXTRA_READ_PATHS.length > 0
+    ? EXTRA_READ_PATHS
+    : (() => {
+        const allPaths = vcsList(readCommit, '');
+        void fetch('/job4-put?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent('list.json'), {
+          method: 'POST',
+          body: te.encode(JSON.stringify(allPaths, null, 2) + '\\n'),
+        });
+        return [
+          'app/src/Studio/PrismGeneration.lex.tex',
+          'app/src/Studio/Gui/Brand.lex.tex',
+          'model/ids.toml',
+          ...allPaths.filter((p) => p.startsWith('app/src/Studio/Generator/Typeface/')),
+        ];
+      })();
   for (const wp of wantedPaths) {
-    const b = vcsRead(curCommit, wp);
+    const b = vcsRead(readCommit, wp);
     if (!b) continue;
     await fetch('/job4-put?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent(wp), {
       method: 'POST',
@@ -613,6 +631,7 @@ try {
         path: relPath,
         bytes: bytes.byteLength,
         sha256: sha256Hex(bytes),
+        blob: gitBlobSha1Hex(bytes),
         cid,
       });
       res.writeHead(200).end('ok');
@@ -657,10 +676,11 @@ try {
 
   try {
     const out = (await donePromise) as Record<string, unknown>;
+    const blobsPath = join(QUEUE_DIR, 'job5-blobs-9c0ce879.json');
     const fullReport = {
       ...out,
       job4Manifest,
-      job5BlobsAt9c0ce879: JSON.parse(readFileSync(join(QUEUE_DIR, 'job5-blobs-9c0ce879.json'), 'utf8')),
+      ...(existsSync(blobsPath) ? { job5BlobsAt9c0ce879: JSON.parse(readFileSync(blobsPath, 'utf8')) } : {}),
       totalSeconds: Math.round((Date.now() - startMs) / 1000),
     };
     writeFileSync(join(QUEUE_DIR, 'queue-1-results.json'), `${JSON.stringify(fullReport, null, 2)}\n`);
