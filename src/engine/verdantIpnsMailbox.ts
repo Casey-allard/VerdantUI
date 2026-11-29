@@ -144,7 +144,7 @@ async function fetchAndVerifyParts(
   const chunks: Uint8Array[] = [];
   for (const p of parts) {
     const res = await fetchImpl(`${base}/routing/v1/ipns/${encodeURIComponent(p.ipns)}`, {
-      headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+      headers: { Accept: 'application/vnd.ipfs.ipns-record' },
       cache: 'no-store',
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} fetching IPNS part ${p.ipns}`);
@@ -314,8 +314,12 @@ export class VerdantIpnsMailboxClient {
     const refused: string[] = [];
 
     const headUrl = `${this.routingUrl}/routing/v1/ipns/${encodeURIComponent(peerIpnsName)}`;
+    // IMPORTANT: Do NOT send a `Cache-Control` request header! `delegated-ipfs.dev` rejects
+    // `cache-control` in CORS preflight (204 without Access-Control-Allow-Origin), blocking
+    // browser GETs. `Accept` alone is CORS-safelisted (zero preflight) and `cache: 'no-store'`
+    // bypasses local browser HTTP cache without triggering CORS preflight.
     let res = await this.fetchImpl(headUrl, {
-      headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+      headers: { Accept: 'application/vnd.ipfs.ipns-record' },
       cache: 'no-store',
     });
     if (res.ok) {
@@ -326,7 +330,7 @@ export class VerdantIpnsMailboxClient {
       if (Number.isFinite(ageSec) && ageSec >= maxAgeSec) {
         await new Promise((resolve) => setTimeout(resolve, 900));
         const refreshed = await this.fetchImpl(headUrl, {
-          headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+          headers: { Accept: 'application/vnd.ipfs.ipns-record' },
           cache: 'no-store',
         });
         if (refreshed.ok) res = refreshed;

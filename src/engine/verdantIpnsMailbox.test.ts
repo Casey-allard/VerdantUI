@@ -12,6 +12,13 @@ describe('VerdantIpnsMailboxClient (browser + MCP public-IPFS IPNS V2 + prev cat
         return new Response('not found', { status: 404 });
       }
       const name = decodeURIComponent(url.pathname.slice('/routing/v1/ipns/'.length));
+      if (init?.method !== 'PUT') {
+        const headerKeys = Object.keys((init?.headers ?? {}) as Record<string, string>).map((k) =>
+          k.toLowerCase(),
+        );
+        // Regression guard: delegated-ipfs.dev rejects Cache-Control in CORS preflight!
+        assert.equal(headerKeys.includes('cache-control'), false);
+      }
       if (init?.method === 'PUT') {
         const bytes = new Uint8Array(init.body as ArrayBuffer);
         // Enforce real delegated-ipfs.dev 10 KiB IPNS record cap!
