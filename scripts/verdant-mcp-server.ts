@@ -419,24 +419,30 @@ export class VerdantMcpRuntime {
   }
 
   private holoPathToLoad: string | null = null;
+  private initPromise: Promise<PrismInstanceIdentity> | null = null;
 
   async ensureInitialized(): Promise<PrismInstanceIdentity> {
-    if (!this.holoReady && this.holoPathToLoad && existsSync(this.holoPathToLoad)) {
-      await this.holoHost.loadFromBytes(new Uint8Array(readFileSync(this.holoPathToLoad)));
-      this.holoReady = true;
+    if (this.identity && (!this.holoPathToLoad || this.holoReady)) return this.identity;
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        if (!this.holoReady && this.holoPathToLoad && existsSync(this.holoPathToLoad)) {
+          await this.holoHost.loadFromBytes(new Uint8Array(readFileSync(this.holoPathToLoad)));
+          this.holoReady = true;
+        }
+        if (existsSync(this.identityPath)) {
+          const parsed = JSON.parse(readFileSync(this.identityPath, 'utf8')) as PrismInstanceIdentity;
+          if (parsed?.prismId?.startsWith('prism:')) {
+            this.identity = parsed;
+            return parsed;
+          }
+        }
+        const created = await createPrismIdentity({ slug: 'agent', carrier: 'local' });
+        writeFileSync(this.identityPath, `${JSON.stringify(created, null, 2)}\n`);
+        this.identity = created;
+        return created;
+      })();
     }
-    if (this.identity) return this.identity;
-    if (existsSync(this.identityPath)) {
-      const parsed = JSON.parse(readFileSync(this.identityPath, 'utf8')) as PrismInstanceIdentity;
-      if (parsed?.prismId?.startsWith('prism:')) {
-        this.identity = parsed;
-        return parsed;
-      }
-    }
-    const created = await createPrismIdentity({ slug: 'agent', carrier: 'local' });
-    writeFileSync(this.identityPath, `${JSON.stringify(created, null, 2)}\n`);
-    this.identity = created;
-    return created;
+    return this.initPromise;
   }
 
   private flushOtlp(actorPrismId: string): void {
@@ -548,7 +554,12 @@ export class VerdantMcpRuntime {
 
     const priorDevices = Array.isArray(prevDoc?.devices) ? prevDoc.devices : [];
     const mergedDevices = [
-      ...priorDevices.filter((d) => d.deviceId !== id.serviceInstanceId && d.prismId !== id.prismId),
+      ...priorDevices.filter(
+        (d) =>
+          d.deviceId !== id.serviceInstanceId &&
+          d.prismId !== id.prismId &&
+          !(d.role === 'agent' && d.label === label),
+      ),
       selfRecord,
     ];
 
@@ -1177,6 +1188,7 @@ export class VerdantMcpRuntime {
 function runStdioServer(runtime: VerdantMcpRuntime): void {
   let buf = Buffer.alloc(0);
   let useContentLength = false;
+  let queue: Promise<void> = Promise.resolve();
 
   const writeResponse = (resp: Record<string, unknown>) => {
     const json = JSON.stringify(resp);
@@ -1188,18 +1200,20 @@ function runStdioServer(runtime: VerdantMcpRuntime): void {
     }
   };
 
-  const dispatchMessage = async (rawJson: string) => {
-    try {
-      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
-      const resp = await runtime.handleJsonRpc(parsed);
-      if (resp) writeResponse(resp);
-    } catch (err) {
-      writeResponse({
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
-      });
-    }
+  const dispatchMessage = (rawJson: string) => {
+    queue = queue.then(async () => {
+      try {
+        const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        const resp = await runtime.handleJsonRpc(parsed);
+        if (resp) writeResponse(resp);
+      } catch (err) {
+        writeResponse({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
+        });
+      }
+    });
   };
 
   process.stdin.on('data', (chunk: Buffer) => {
@@ -1227,9 +1241,13 @@ function runStdioServer(runtime: VerdantMcpRuntime): void {
         if (nl === -1) return;
         const line = buf.subarray(0, nl).toString('utf8').trim();
         buf = buf.subarray(nl + 1);
-        if (line) void dispatchMessage(line);
+        if (line) dispatchMessage(line);
       }
     }
+  });
+
+  process.stdin.on('end', () => {
+    void queue.finally(() => process.exit(0));
   });
 }
 
