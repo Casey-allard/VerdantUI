@@ -33,6 +33,14 @@ import {
   type SignedJournalBatch,
 } from '../engine/stitchKernelCustody';
 import {
+  loadMintedAgentRecords,
+  mintDelegatedAgentIdentity,
+  saveMintedAgentRecords,
+  type AgentGrantScope,
+  type MintedAgentBundle,
+  type MintedAgentPublicRecord,
+} from '../engine/verdantAgentIdentity';
+import {
   loadActiveGatewayUrl,
   loadGatewayEntries,
   normalizeGatewayUrl,
@@ -112,6 +120,14 @@ export const DeviceSyncSection: React.FC = () => {
   const [probingGateways, setProbingGateways] = useState(false);
   const [customGatewayUrl, setCustomGatewayUrl] = useState('');
   const [customGatewayKind, setCustomGatewayKind] = useState<GatewayKind>('trustless-gateway');
+  const [agentLabel, setAgentLabel] = useState('');
+  const [agentScopes, setAgentScopes] = useState<readonly AgentGrantScope[]>(['chat', 'propose-branch']);
+  const [mintedAgents, setMintedAgents] = useState<readonly MintedAgentPublicRecord[]>(() =>
+    loadMintedAgentRecords(),
+  );
+  const [freshAgentBundle, setFreshAgentBundle] = useState<MintedAgentBundle | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState<'identity' | 'mailbox' | null>(null);
+  const [mintingAgent, setMintingAgent] = useState(false);
   const custodyRef = useRef<KernelCustody | null>(null);
   const shardInputRef = useRef<HTMLInputElement | null>(null);
   const syncInputRef = useRef<HTMLInputElement | null>(null);
@@ -347,6 +363,61 @@ export const DeviceSyncSection: React.FC = () => {
     }
     getVerdantStitchSyncClient().refreshGatewayDiscovery();
     setStatusMessage(`Removed ${entry.label}.`);
+  };
+
+  const handleToggleAgentScope = (scope: AgentGrantScope) => {
+    setAgentScopes((prev) => {
+      if (prev.includes(scope)) {
+        const next = prev.filter((s) => s !== scope);
+        return next.length > 0 ? next : prev;
+      }
+      return [...prev, scope];
+    });
+  };
+
+  const handleCreateAgentIdentity = async () => {
+    if (!identity || mintingAgent) return;
+    setMintingAgent(true);
+    try {
+      const bundle = await mintDelegatedAgentIdentity({
+        delegatorIdentity: identity,
+        label: agentLabel.trim() || 'Cloud Agent',
+        scopes: agentScopes,
+      });
+      setFreshAgentBundle(bundle);
+      const updated = [bundle.publicRecord, ...mintedAgents];
+      setMintedAgents(updated);
+      saveMintedAgentRecords(updated);
+      setAgentLabel('');
+      setStatusMessage(
+        `Created revocable agent identity ${bundle.publicRecord.prismId}. Copy both secrets below — private keys are not saved in browser storage.`,
+      );
+    } catch {
+      setStatusMessage('Could not create an agent identity right now.');
+    } finally {
+      setMintingAgent(false);
+    }
+  };
+
+  const handleCopyAgentSecret = async (which: 'identity' | 'mailbox', value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedSecret(which);
+      setTimeout(() => setCopiedSecret(null), 1800);
+    } catch {
+      setStatusMessage('Could not copy automatically. Select the one-line value below.');
+    }
+  };
+
+  const handleRevokeAgent = (prismId: string) => {
+    const now = new Date().toISOString();
+    const updated = mintedAgents.map((a) => (a.prismId === prismId ? { ...a, revokedAt: now } : a));
+    setMintedAgents(updated);
+    saveMintedAgentRecords(updated);
+    if (freshAgentBundle?.publicRecord.prismId === prismId) {
+      setFreshAgentBundle(null);
+    }
+    setStatusMessage(`Marked agent ${prismId} as revoked.`);
   };
 
   const handleCopyMailboxAddress = async () => {
@@ -726,6 +797,179 @@ export const DeviceSyncSection: React.FC = () => {
               <span>Add</span>
             </button>
           </div>
+        </div>
+
+        <div className="space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800/80">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Agents</span>
+            </div>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            Create a revocable delegated identity and public mailbox for an assistant or cloud session.
+            Secrets are exported once as one-line environment values and are never stored in your browser.
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              value={agentLabel}
+              onChange={(e) => setAgentLabel(e.target.value)}
+              placeholder="Agent name (e.g. Claude, Codex)"
+              aria-label="Agent name"
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+            />
+            <button
+              type="button"
+              disabled={!identity || mintingAgent}
+              onClick={() => void handleCreateAgentIdentity()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{mintingAgent ? 'Creating…' : 'Create agent identity'}</span>
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={agentScopes.includes('chat')}
+                onChange={() => handleToggleAgentScope('chat')}
+              />
+              <span>Chat &amp; coordination</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={agentScopes.includes('propose-branch')}
+                onChange={() => handleToggleAgentScope('propose-branch')}
+              />
+              <span>Branch proposals</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={agentScopes.includes('read-custody')}
+                onChange={() => handleToggleAgentScope('read-custody')}
+              />
+              <span>Read shared packages</span>
+            </label>
+          </div>
+
+          {freshAgentBundle && (
+            <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/25">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-emerald-900 dark:text-emerald-200">
+                  New agent: {freshAgentBundle.publicRecord.label} ({freshAgentBundle.publicRecord.prismId})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFreshAgentBundle(null)}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                >
+                  Clear secrets
+                </button>
+              </div>
+              <div className="truncate font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                Mailbox: {freshAgentBundle.publicRecord.ipnsName}
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-200">
+                    VERDANT_AGENT_IDENTITY
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyAgentSecret('identity', freshAgentBundle.identityJsonLine)
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                  >
+                    {copiedSecret === 'identity' ? (
+                      <Check className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedSecret === 'identity' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  readOnly
+                  value={freshAgentBundle.identityJsonLine}
+                  aria-label="VERDANT_AGENT_IDENTITY one-line JSON"
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-200">
+                    VERDANT_AGENT_MAILBOX_KEY
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyAgentSecret('mailbox', freshAgentBundle.mailboxKeyJsonLine)
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                  >
+                    {copiedSecret === 'mailbox' ? (
+                      <Check className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedSecret === 'mailbox' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  readOnly
+                  value={freshAgentBundle.mailboxKeyJsonLine}
+                  aria-label="VERDANT_AGENT_MAILBOX_KEY one-line JSON"
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                />
+              </div>
+            </div>
+          )}
+
+          {mintedAgents.length > 0 && (
+            <ul className="space-y-1">
+              {mintedAgents.map((agent) => (
+                <li
+                  key={agent.prismId}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/60 px-2.5 py-1.5 text-[11px] dark:border-slate-800 dark:bg-[#141B26]/70"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                        {agent.label}
+                      </span>
+                      <span className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        {agent.prismId}
+                      </span>
+                      {agent.revokedAt && (
+                        <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[9px] font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                          Revoked
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                      {agent.ipnsName}
+                    </div>
+                  </div>
+                  {!agent.revokedAt && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeAgent(agent.prismId)}
+                      className="shrink-0 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-xs dark:border-slate-800/80">

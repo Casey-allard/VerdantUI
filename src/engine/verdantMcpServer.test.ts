@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -24,6 +24,7 @@ import {
   createEd25519IpnsKeypair,
   createSignedIpnsV2Record,
   encodeIdentityCidV1,
+  verifyAndDecodeIpnsV2Record,
 } from './verdantOpenTransport';
 import {
   checkCatalogPin,
@@ -839,6 +840,121 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         ),
       );
       rt.dispose();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('never leaks private syncTopic into public IPNS destinationKeyId AND discovers threads from peer IPNS mailboxes on an empty DATA_DIR', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-mcp-ipns-sync-'));
+    try {
+      const store = new Map<string, Uint8Array>();
+      const publishedEnvelopes: Array<{ destinationKeyId: string; payload: unknown }> = [];
+      const mockFetch: typeof fetch = async (input, init) => {
+        const url = String(input);
+        const m = /\/routing\/v1\/ipns\/([^/?]+)/.exec(url);
+        if (!m) return new Response('not found', { status: 404 });
+        const key = decodeURIComponent(m[1]);
+        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          const bytes =
+            init?.body instanceof Uint8Array
+              ? new Uint8Array(init.body)
+              : new Uint8Array(await new Response(init?.body).arrayBuffer());
+          store.set(key, bytes);
+          const dec = await verifyAndDecodeIpnsV2Record(key, bytes);
+          if (dec.ok && dec.embeddedBytes) {
+            publishedEnvelopes.push(JSON.parse(new TextDecoder().decode(dec.embeddedBytes)));
+          }
+          return new Response(null, { status: 200 });
+        }
+        const found = store.get(key);
+        if (!found) return new Response('not found', { status: 404 });
+        return new Response(new Uint8Array(found), {
+          status: 200,
+          headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
+        });
+      };
+
+      // Host A creates a thread & sends a message while having a private syncTopic in github-stream.json
+      const dirA = join(tmp, 'agent-a');
+      mkdirSync(dirA, { recursive: true });
+      const mbA = await createEd25519IpnsKeypair();
+      writeFileSync(
+        join(dirA, 'ipns-mailbox-key.json'),
+        JSON.stringify({ ...mbA, schema: 'verdant/ipns-mailbox-key/1' }),
+      );
+      writeFileSync(
+        join(dirA, 'github-stream.json'),
+        JSON.stringify({
+          gistId: 'g-1',
+          doc: {
+            schema: 'verdant/identity-stream/1',
+            handle: 'afflom',
+            syncTopic: 'TOP-SECRET-SYNC-TOPIC-DO-NOT-LEAK',
+            stitchRelay: 'https://ntfy.sh',
+            devices: [],
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+      );
+      const rtA = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: dirA,
+        custodyDir: join(tmp, 'custody-a'),
+        followedMailboxes: [mbA.ipnsName],
+        fetchImpl: mockFetch,
+      });
+      const idA = await rtA.ensureInitialized();
+      const thr = await rtA.createThread({
+        title: 'IPNS Discovered Thread',
+        cardinality: 'multi-party',
+        participants: [
+          { prismId: idA.prismId, kind: 'agent', label: 'Agent A' },
+          { prismId: 'prism:afflom-27bcb0c3', kind: 'human', label: 'Alex' },
+          { prismId: 'prism:claude-c401e749', kind: 'agent', label: 'Claude' },
+        ],
+      });
+      await rtA.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'message',
+        body: 'Hello over pure public IPNS',
+      });
+
+      // SECURITY ASSERTION: No published public IPNS envelope may ever contain the secret syncTopic!
+      assert.ok(publishedEnvelopes.length >= 2);
+      for (const env of publishedEnvelopes) {
+        assert.notEqual(env.destinationKeyId, 'TOP-SECRET-SYNC-TOPIC-DO-NOT-LEAK');
+        assert.equal(env.destinationKeyId, thr.id);
+      }
+
+      // Host B starts with a completely empty DATA_DIR (no threads/, no ntfy, no github-stream.json)
+      const dirB = join(tmp, 'agent-b');
+      const mbB = await createEd25519IpnsKeypair();
+      mkdirSync(dirB, { recursive: true });
+      writeFileSync(
+        join(dirB, 'ipns-mailbox-key.json'),
+        JSON.stringify({ ...mbB, schema: 'verdant/ipns-mailbox-key/1' }),
+      );
+      const rtB = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: dirB,
+        custodyDir: join(tmp, 'custody-b'),
+        followedMailboxes: [mbA.ipnsName],
+        fetchImpl: mockFetch,
+      });
+      // Host B calls sendThreadEvent directly on thr.id WITHOUT prior local threads/<id>.json!
+      const reply = await rtB.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'message',
+        body: 'Fresh cloud agent reply after IPNS discovery',
+      });
+      assert.equal(reply.threadId, thr.id);
+      const listRes = await rtB.callTool('verdant_thread_list', {});
+      const listed = JSON.parse(listRes.content[0].text) as { threads: Array<{ id: string }> };
+      assert.ok(listed.threads.some((t) => t.id === thr.id));
+
+      rtA.dispose();
+      rtB.dispose();
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

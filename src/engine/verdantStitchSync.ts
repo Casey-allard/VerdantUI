@@ -754,12 +754,17 @@ export class VerdantStitchSyncClient {
       if (!this.ipnsMailbox) {
         this.ipnsMailbox = new VerdantIpnsMailboxClient({
           routingUrl: cfg.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
+          readGateways: getDiscoveryIpnsGateways(),
         });
       }
+      // SECURITY: Never write the private syncTopic into a public IPNS record!
+      const publicDestinationId =
+        (payload.type === 'verdant/thread-event/1' ? payload.event?.threadId : payload.thread?.id) ??
+        'verdant-public';
       tasks.push(
         this.ipnsMailbox
           .publishEnvelope(id, {
-            destinationKeyId: cfg.syncTopic,
+            destinationKeyId: publicDestinationId,
             payloadKind: 'thread-event',
             payload: { relayPayload: payload },
           })

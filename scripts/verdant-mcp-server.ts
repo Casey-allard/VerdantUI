@@ -717,6 +717,33 @@ export class VerdantMcpRuntime {
           await this.holoHost.loadFromBytes(new Uint8Array(readFileSync(this.holoPathToLoad)));
           this.holoReady = true;
         }
+        // Bootstrap optional mailbox key from VERDANT_AGENT_MAILBOX_KEY env secret when file is absent
+        const mbKeyPath = join(this.dataDir, 'ipns-mailbox-key.json');
+        if (!existsSync(mbKeyPath) && process.env.VERDANT_AGENT_MAILBOX_KEY?.trim()) {
+          try {
+            const parsedMb = JSON.parse(process.env.VERDANT_AGENT_MAILBOX_KEY.trim()) as {
+              ipnsName?: string;
+              privateKeyJwk?: JsonWebKey;
+            };
+            if (parsedMb?.ipnsName?.startsWith('k51') && parsedMb.privateKeyJwk) {
+              writeFileSync(mbKeyPath, `${JSON.stringify(parsedMb, null, 2)}\n`);
+            }
+          } catch {
+            // Ignore malformed optional env secret
+          }
+        }
+        if (!existsSync(this.identityPath) && process.env.VERDANT_AGENT_IDENTITY?.trim()) {
+          try {
+            const envId = JSON.parse(process.env.VERDANT_AGENT_IDENTITY.trim()) as PrismInstanceIdentity;
+            if (envId?.prismId?.startsWith('prism:')) {
+              writeFileSync(this.identityPath, `${JSON.stringify(envId, null, 2)}\n`);
+              this.identity = envId;
+              return envId;
+            }
+          } catch {
+            // Fall through to normal identity creation
+          }
+        }
         if (existsSync(this.identityPath)) {
           const parsed = JSON.parse(readFileSync(this.identityPath, 'utf8')) as PrismInstanceIdentity;
           if (parsed?.prismId?.startsWith('prism:')) {
@@ -1189,6 +1216,10 @@ export class VerdantMcpRuntime {
     };
     writeFileSync(join(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}\n`);
     this.emitResourcesListChanged(`thread-created:${threadId}`);
+    await this.publishRelayPayloadToPublicIpns(id, threadId, {
+      type: 'verdant/thread-created/1',
+      thread: record,
+    });
 
     if (this.streamState?.doc.syncTopic) {
       try {
@@ -1203,9 +1234,10 @@ export class VerdantMcpRuntime {
     return record;
   }
 
-  private async publishThreadEventToPublicIpns(
+  private async publishRelayPayloadToPublicIpns(
     id: PrismInstanceIdentity,
-    event: UniversalThreadEvent,
+    destinationKeyId: string,
+    relayPayload: Readonly<Record<string, unknown>>,
   ): Promise<void> {
     const keyPath = join(this.dataDir, 'ipns-mailbox-key.json');
     if (!existsSync(keyPath)) return;
@@ -1254,14 +1286,15 @@ export class VerdantMcpRuntime {
         };
       }
       const nextSeq = (prevState?.sequence ?? 0) + 1;
+      // SECURITY: Never write private syncTopic into a public IPNS record — always use threadId or mailbox key id!
       const env = await createSignedEnvelopeV2(id, {
-        destinationKeyId: this.streamState?.doc.syncTopic ?? event.threadId,
+        destinationKeyId,
         deliveryClass: 'persistent',
         payloadKind: 'thread-event',
         payload: {
           ipnsMailbox: mbKey.ipnsName,
           ...(prevField ? { prev: prevField } : {}),
-          relayPayload: { type: 'verdant/thread-event/1', event },
+          relayPayload,
         },
       });
       const envJson = JSON.stringify(env);
@@ -1301,6 +1334,230 @@ export class VerdantMcpRuntime {
     }
   }
 
+  private async publishThreadEventToPublicIpns(
+    id: PrismInstanceIdentity,
+    event: UniversalThreadEvent,
+  ): Promise<void> {
+    await this.publishRelayPayloadToPublicIpns(id, event.threadId, {
+      type: 'verdant/thread-event/1',
+      event,
+    });
+  }
+
+  private readonly seenIpnsEnvelopeDigests = new Set<string>();
+
+  /**
+   * Discovers and ingests verified thread-created/updated records AND thread events directly
+   * from participants' public-IPFS IPNS V2 mailboxes (starting with Alex's k51...zc13), walking
+   * `prev` chains so fresh cloud agents with an empty DATA_DIR discover threads without ntfy.
+   */
+  async syncFromPublicIpnsMailboxes(options?: {
+    readonly maxPrevDepth?: number;
+  }): Promise<{
+    readonly ingested: number;
+    readonly refused: ReadonlyArray<{ readonly eventId: string; readonly reason: string }>;
+  }> {
+    const id = await this.ensureInitialized();
+    const maxPrevDepth = Math.max(0, options?.maxPrevDepth ?? 16);
+    const refused: Array<{ readonly eventId: string; readonly reason: string }> = [];
+    let ingested = 0;
+
+    // Always prioritize Alex's verified browser mailbox first, then all followed mailboxes
+    const mailboxes = Array.from(this.followedMailboxes);
+    const alexMb = 'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13';
+    const ordered = mailboxes.includes(alexMb)
+      ? [alexMb, ...mailboxes.filter((m) => m !== alexMb)]
+      : mailboxes;
+
+    const fetchVerifiedRecord = async (ipnsName: string) => {
+      const url = `${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
+      const res = await this.fetchImpl(url, {
+        headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const dec = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
+      if (!dec.ok || !dec.embeddedBytes) return null;
+      return dec;
+    };
+
+    const ingestRelayPayload = async (msg: {
+      readonly type?: string;
+      readonly thread?: UniversalThreadRecord;
+      readonly event?: UniversalThreadEvent;
+    }) => {
+      if (
+        (msg?.type === 'verdant/thread-created/1' || msg?.type === 'verdant/thread-updated/1') &&
+        msg.thread?.id
+      ) {
+        const p = join(this.threadsDir, `${msg.thread.id}.json`);
+        if (!existsSync(p)) {
+          writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+          this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
+          ingested += 1;
+        } else if (msg.type === 'verdant/thread-updated/1') {
+          try {
+            const cur = JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord;
+            if (
+              msg.thread.mlsEpoch > cur.mlsEpoch ||
+              (msg.thread.mlsEpoch === cur.mlsEpoch && msg.thread.updatedAt >= cur.updatedAt)
+            ) {
+              writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+              ingested += 1;
+            }
+          } catch {
+            writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+            ingested += 1;
+          }
+        }
+      } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
+        const thrPath = join(this.threadsDir, `${msg.event.threadId}.json`);
+        let threadRec = existsSync(thrPath)
+          ? (JSON.parse(readFileSync(thrPath, 'utf8')) as UniversalThreadRecord)
+          : undefined;
+        // Verify event signature/digest BEFORE materializing or appending!
+        const verdict = await verifyStitchThreadEvent({
+          event: msg.event,
+          thread: threadRec,
+          pinnedKeys: new Map(),
+        });
+        if (!verdict.ok) {
+          refused.push({
+            eventId: msg.event.id || 'unknown',
+            reason: verdict.reason ?? 'refused: IPNS thread event failed verification',
+          });
+          return;
+        }
+        if (!threadRec) {
+          const participants: ThreadParticipant[] = [
+            { prismId: msg.event.senderPrismId, kind: msg.event.senderKind, label: msg.event.senderPrismId },
+          ];
+          if (id.prismId !== msg.event.senderPrismId) {
+            participants.push({ prismId: id.prismId, kind: 'agent', label: id.prismId });
+          }
+          threadRec = {
+            schema: 'verdant/universal-thread/1',
+            id: msg.event.threadId,
+            title:
+              msg.event.threadId === 'thr-ef2ca26ed759'
+                ? 'Verdant Studio Coordination'
+                : msg.event.threadId === 'thr-b22e0dba1bf2'
+                  ? 'Forge bridge (machines)'
+                  : msg.event.threadId,
+            cardinality: 'multi-party',
+            mlsEpoch: Math.max(1, Number(msg.event.mlsEpoch) || 1),
+            participants,
+            createdAt: msg.event.at,
+            updatedAt: msg.event.at,
+          };
+          writeFileSync(thrPath, `${JSON.stringify(threadRec, null, 2)}\n`);
+          this.emitResourcesListChanged(`thread-discovered:${msg.event.threadId}`);
+        } else if (!threadRec.participants.some((pt) => pt.prismId === msg.event!.senderPrismId)) {
+          const next: UniversalThreadRecord = {
+            ...threadRec,
+            participants: [
+              ...threadRec.participants,
+              { prismId: msg.event.senderPrismId, kind: msg.event.senderKind, label: msg.event.senderPrismId },
+            ],
+            updatedAt: msg.event.at,
+          };
+          writeFileSync(thrPath, `${JSON.stringify(next, null, 2)}\n`);
+        }
+        const beforeCount = this.readThreadEvents(msg.event.threadId).length;
+        this.appendThreadEvent(msg.event.threadId, msg.event);
+        if (this.readThreadEvents(msg.event.threadId).length > beforeCount) {
+          ingested += 1;
+        }
+      }
+    };
+
+    for (const mb of ordered) {
+      try {
+        const head = await fetchVerifiedRecord(mb);
+        if (!head?.embeddedBytes) continue;
+        const collected: VerdantEnvelopeV2[] = [];
+        const parseAndVerifyEnv = async (raw: Uint8Array): Promise<VerdantEnvelopeV2 | null> => {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(new TextDecoder().decode(raw));
+          } catch {
+            return null;
+          }
+          const v = await verifyEnvelopeV2(parsed, { seenNonces: new Set() });
+          if (!v.ok) return null;
+          if (this.seenIpnsEnvelopeDigests.has(v.envelope.digest)) return null;
+          this.seenIpnsEnvelopeDigests.add(v.envelope.digest);
+          return v.envelope;
+        };
+
+        const headEnv = await parseAndVerifyEnv(head.embeddedBytes);
+        if (!headEnv) continue;
+        collected.push(headEnv);
+
+        // Walk `prev` chain to recover earlier thread-created / thread-event envelopes
+        let cursor = (headEnv.payload as {
+          prev?: {
+            readonly sha256?: string;
+            readonly digest?: string;
+            readonly parts?: ReadonlyArray<{ readonly ipns: string; readonly bytes: number; readonly sha256: string }>;
+          };
+        })?.prev;
+        let depth = 0;
+        while (cursor?.parts?.length && depth < maxPrevDepth) {
+          if (cursor.digest && this.seenIpnsEnvelopeDigests.has(cursor.digest)) break;
+          depth += 1;
+          try {
+            const chunks: Uint8Array[] = [];
+            let okParts = true;
+            for (const part of cursor.parts) {
+              const pDec = await fetchVerifiedRecord(part.ipns);
+              if (!pDec?.embeddedBytes) {
+                okParts = false;
+                break;
+              }
+              const pSha = await sha256Hex(pDec.embeddedBytes);
+              if (pDec.embeddedBytes.byteLength !== part.bytes || pSha !== part.sha256) {
+                okParts = false;
+                break;
+              }
+              chunks.push(pDec.embeddedBytes);
+            }
+            if (!okParts) break;
+            const whole = new Uint8Array(chunks.reduce((s, c) => s + c.byteLength, 0));
+            let off = 0;
+            for (const c of chunks) {
+              whole.set(c, off);
+              off += c.byteLength;
+            }
+            if (cursor.sha256 && (await sha256Hex(whole)) !== cursor.sha256) break;
+            const prevEnv = await parseAndVerifyEnv(whole);
+            if (!prevEnv) break;
+            collected.push(prevEnv);
+            cursor = (prevEnv.payload as { prev?: typeof cursor })?.prev;
+          } catch {
+            break;
+          }
+        }
+
+        // Apply oldest -> newest so thread-created runs before thread-events
+        collected.reverse();
+        for (const env of collected) {
+          const relayPayload = (env.payload as {
+            relayPayload?: { type?: string; thread?: UniversalThreadRecord; event?: UniversalThreadEvent };
+          })?.relayPayload;
+          if (relayPayload && typeof relayPayload === 'object') {
+            await ingestRelayPayload(relayPayload);
+          }
+        }
+      } catch {
+        // Offline tolerance per peer
+      }
+    }
+
+    return { ingested, refused };
+  }
+
   async sendThreadEvent(params: {
     readonly threadId: string;
     readonly kind: ThreadEventKind;
@@ -1309,7 +1566,12 @@ export class VerdantMcpRuntime {
     readonly senderOverride?: { readonly prismId: string; readonly kind: ActorKind };
   }): Promise<UniversalThreadEvent> {
     const id = await this.ensureInitialized();
-    const thread = this.readThread(params.threadId);
+    let thread = this.readThread(params.threadId);
+    if (!thread) {
+      // Discover threads from participants' public IPNS mailboxes before refusing unknown thread!
+      await this.syncFromPublicIpnsMailboxes();
+      thread = this.readThread(params.threadId);
+    }
     if (!thread) {
       throw new Error(`refused: unknown thread "${params.threadId}"`);
     }
@@ -1563,6 +1825,11 @@ export class VerdantMcpRuntime {
         }
       }
     }
+    // PRIMARY: Ingest thread-created/updated & verified thread events from participants' public IPNS mailboxes
+    const ipnsSync = await this.syncFromPublicIpnsMailboxes();
+    ingested += ipnsSync.ingested;
+    for (const r of ipnsSync.refused) pollRefused.push(r);
+
     if (this.streamState?.doc.syncTopic) {
       const items = await this.relay.poll(
         this.streamState.doc.syncTopic,
