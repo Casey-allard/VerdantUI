@@ -53,6 +53,11 @@ import {
   p256KeyThumbprint,
   verifyStitchThreadEvent,
 } from '../src/engine/verdantStitchSync';
+import {
+  ForgeProposalAssembler,
+  VerdantDiskForge,
+  type ForgePutSpec,
+} from './verdant-forge-bridge';
 
 export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
 export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
@@ -366,8 +371,83 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_forge_inspect',
     description:
-      'Inspect the live Verdant Engine frame pin (VE-85 keyless kernel kappa) and Verdant Studio closed MCP surface without opening a browser.',
+      'Inspect the live Verdant Engine frame pin (VE-85 keyless kernel kappa) and local peer-held custody without opening a browser.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'verdant_forge_tree',
+    description:
+      'List paths and head commit of a peer-held Verdant Git history capsule (e.g. stitch://verdant/studio 36349e19…) via verdant-vcs.wasm.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        capsuleKappa: { type: 'string', minLength: 64, maxLength: 64 },
+        branch: { type: 'string', description: 'Branch ref or commit SHA (default refs/heads/main)' },
+        prefix: { type: 'string', description: 'Optional path prefix filter' },
+      },
+      required: ['capsuleKappa'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_forge_read',
+    description:
+      'Read a file (with SHA-256 and optional line slice) from a peer-held Verdant Git history capsule via verdant-vcs.wasm.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        capsuleKappa: { type: 'string', minLength: 64, maxLength: 64 },
+        branch: { type: 'string', description: 'Branch ref or commit SHA (default refs/heads/main)' },
+        path: { type: 'string', minLength: 1 },
+        encoding: { type: 'string', enum: ['utf8', 'base64'] },
+        startLine: { type: 'integer', minimum: 1 },
+        endLine: { type: 'integer', minimum: 1 },
+      },
+      required: ['capsuleKappa', 'path'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_forge_write',
+    description:
+      'Perform a Studio-gated branching write (non-main refs/heads/<agent>/… only) against a peer-held capsule via verdant-vcs.wasm + studioGate (raised V8 stack), saving new shards into desktop custody and optionally posting a frame-update pin.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        capsuleKappa: { type: 'string', minLength: 64, maxLength: 64 },
+        branch: { type: 'string', minLength: 1 },
+        from: { type: 'string' },
+        puts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', minLength: 1 },
+              sha256: { type: 'string' },
+              bytes: { type: 'string' },
+              bytesBase64: { type: 'string' },
+              fromCapsule: {
+                type: 'object',
+                properties: {
+                  capsuleKappa: { type: 'string' },
+                  branch: { type: 'string' },
+                  path: { type: 'string' },
+                },
+                required: ['capsuleKappa', 'path'],
+              },
+            },
+            required: ['path'],
+          },
+        },
+        deletes: { type: 'array', items: { type: 'string' } },
+        message: { type: 'string', minLength: 1 },
+        author: { type: 'string' },
+        time: { type: 'integer' },
+        postFrameUpdateThreadId: { type: 'string' },
+      },
+      required: ['capsuleKappa', 'branch', 'message'],
+      additionalProperties: false,
+    },
   },
 ] as const;
 
@@ -384,6 +464,9 @@ export class VerdantMcpRuntime {
   private readonly relay: StitchRelayBridge;
   private readonly bus: ObserverStreamBus;
   private readonly holoHost: VerdantHoloHost;
+  private readonly forgeProposalAssembler = new ForgeProposalAssembler();
+  private diskForge: VerdantDiskForge | null = null;
+  private readonly processedForgeProposalsPath: string;
   private holoReady = false;
   private identity: PrismInstanceIdentity | null = null;
   private streamState: {
@@ -401,6 +484,7 @@ export class VerdantMcpRuntime {
     this.identityPath = join(this.dataDir, 'identity.json');
     this.streamStatePath = join(this.dataDir, 'github-stream.json');
     this.kernelCatalogPath = join(this.dataDir, 'kernel-catalog.json');
+    this.processedForgeProposalsPath = join(this.cwd, '.verdant', 'forge', 'processed-proposals.json');
     this.github = options.githubBridge ?? createGhCliBridge();
     this.relay = options.relayBridge ?? createNtfyStitchRelayBridge();
     this.bus = new ObserverStreamBus();
@@ -1024,6 +1108,11 @@ export class VerdantMcpRuntime {
           }
           this.appendThreadEvent(msg.event.threadId, msg.event);
           ingested += 1;
+
+          // Signed Stitch `proposal` forge-write intake (single-event or chunked > 4 KiB)
+          if (msg.event.kind === 'proposal') {
+            await this.maybeProcessForgeWriteProposal(msg.event);
+          }
         }
       }
       writeFileSync(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}\n`);
@@ -1038,6 +1127,95 @@ export class VerdantMcpRuntime {
       threads: this.readThreads(),
       ...(events ? { events } : {}),
     };
+  }
+
+  getDiskForge(): VerdantDiskForge {
+    if (!this.diskForge) {
+      this.diskForge = new VerdantDiskForge({
+        custodyDir: this.custodyDir,
+        wasmPath: join(this.cwd, '.verdant', 'forge', 'verdant-vcs.wasm'),
+      });
+    }
+    return this.diskForge;
+  }
+
+  private readProcessedForgeProposals(): Set<string> {
+    if (!existsSync(this.processedForgeProposalsPath)) return new Set();
+    try {
+      const arr = JSON.parse(readFileSync(this.processedForgeProposalsPath, 'utf8')) as string[];
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  private markProcessedForgeProposal(key: string): void {
+    const set = this.readProcessedForgeProposals();
+    set.add(key);
+    mkdirSync(join(this.cwd, '.verdant', 'forge'), { recursive: true });
+    writeFileSync(this.processedForgeProposalsPath, `${JSON.stringify(Array.from(set), null, 2)}\n`);
+  }
+
+  private async maybeProcessForgeWriteProposal(ev: UniversalThreadEvent): Promise<void> {
+    const key =
+      typeof ev.data?.forgeWriteId === 'string'
+        ? `${ev.senderPrismId}::${ev.data.forgeWriteId}`
+        : ev.id;
+    const processed = this.readProcessedForgeProposals();
+    if (processed.has(key)) return;
+
+    const assembled = this.forgeProposalAssembler.ingest(ev.senderPrismId, ev.data);
+    if (assembled.error) {
+      this.markProcessedForgeProposal(key);
+      await this.sendThreadEvent({
+        threadId: ev.threadId,
+        kind: 'message',
+        body: `Forge write proposal ${ev.id} refused: ${assembled.error}`,
+        data: { proposalEventId: ev.id, refused: assembled.error },
+      });
+      return;
+    }
+    if (!assembled.ready || !assembled.payload) return;
+
+    this.markProcessedForgeProposal(key);
+    const req = assembled.payload;
+    try {
+      const result = await this.getDiskForge().write({
+        ...req,
+        author: `${ev.senderPrismId} <${ev.senderPrismId}>`,
+      });
+      if (!result.ok || !result.pin) {
+        await this.sendThreadEvent({
+          threadId: ev.threadId,
+          kind: 'message',
+          body: `Forge write proposal ${ev.id} (${req.branch}) refused by gate — nothing committed: ${result.refused ?? JSON.stringify(result.gates)}`,
+          data: { proposalEventId: ev.id, branch: req.branch, refused: result.refused, gates: result.gates },
+        });
+        return;
+      }
+      await this.sendThreadEvent({
+        threadId: ev.threadId,
+        kind: 'frame-update',
+        body: `Forge write committed on ${req.branch} (commit ${result.commit?.slice(0, 8)}): new capsule ${result.pin.capsuleKappa} (${result.pin.name}, shards persisted in desktop custody).`,
+        data: {
+          proposalEventId: ev.id,
+          branch: req.branch,
+          commit: result.commit,
+          parentCapsuleKappa: result.parentCapsuleKappa,
+          kernelKappa: result.pin.capsuleKappa,
+          pin: result.pin,
+          gates: result.gates,
+        },
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      await this.sendThreadEvent({
+        threadId: ev.threadId,
+        kind: 'message',
+        body: `Forge write proposal ${ev.id} (${req.branch}) refused: ${reason}`,
+        data: { proposalEventId: ev.id, branch: req.branch, refused: reason },
+      });
+    }
   }
 
   getCustodyInventory() {
@@ -1154,11 +1332,6 @@ export class VerdantMcpRuntime {
           const framePin = await fetch('https://afflom.github.io/verdant-engine/frame/frame-pin.json')
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null);
-          const studioTools = await fetch(
-            'https://raw.githubusercontent.com/afflom/verdant-studio/main/surface/mcp-tools.json',
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
           out = {
             forgeUrl: 'https://afflom.github.io/verdant-engine/forge/',
             kernelUrl: 'https://afflom.github.io/verdant-engine/kernel/',
@@ -1169,11 +1342,91 @@ export class VerdantMcpRuntime {
                   capsuleByteLen: (framePin as { capsuleByteLen?: number }).capsuleByteLen,
                 }
               : null,
-            studioToolCount: Array.isArray((studioTools as { tools?: unknown[] } | null)?.tools)
-              ? (studioTools as { tools: unknown[] }).tools.length
-              : 0,
             custody: this.getCustodyInventory(),
           };
+          break;
+        }
+        case 'verdant_forge_tree': {
+          const capsuleKappa = String(args.capsuleKappa ?? '').trim().toLowerCase();
+          const branch = typeof args.branch === 'string' && args.branch ? args.branch : 'refs/heads/main';
+          const prefix = typeof args.prefix === 'string' ? args.prefix : '';
+          const res = await this.getDiskForge().tree(capsuleKappa, branch, prefix);
+          out = {
+            ...res,
+            totalPaths: res.paths.length,
+          };
+          break;
+        }
+        case 'verdant_forge_read': {
+          const capsuleKappa = String(args.capsuleKappa ?? '').trim().toLowerCase();
+          const branch = typeof args.branch === 'string' && args.branch ? args.branch : 'refs/heads/main';
+          const filePath = String(args.path ?? '');
+          const encoding = args.encoding === 'base64' ? 'base64' : 'utf8';
+          const found = await this.getDiskForge().read(capsuleKappa, branch, filePath);
+          if (!found) {
+            throw new Error(`refused: path "${filePath}" not found in ${capsuleKappa} (${branch})`);
+          }
+          let content =
+            encoding === 'base64'
+              ? Buffer.from(found.bytes).toString('base64')
+              : new TextDecoder().decode(found.bytes);
+          const startLine = typeof args.startLine === 'number' ? Math.max(1, Math.floor(args.startLine)) : undefined;
+          const endLine = typeof args.endLine === 'number' ? Math.max(1, Math.floor(args.endLine)) : undefined;
+          if (encoding === 'utf8' && (startLine !== undefined || endLine !== undefined)) {
+            const lines = content.split('\n');
+            content = lines.slice((startLine ?? 1) - 1, endLine ?? lines.length).join('\n');
+          }
+          out = {
+            capsuleKappa: found.capsuleKappa,
+            name: found.name,
+            branch: found.branch,
+            commit: found.commit,
+            path: found.path,
+            sha256: found.sha256,
+            byteLength: found.byteLength,
+            encoding,
+            content,
+          };
+          break;
+        }
+        case 'verdant_forge_write': {
+          const capsuleKappa = String(args.capsuleKappa ?? '').trim().toLowerCase();
+          const branch = String(args.branch ?? '').trim();
+          const from = typeof args.from === 'string' && args.from ? args.from : null;
+          const puts = Array.isArray(args.puts) ? (args.puts as ForgePutSpec[]) : [];
+          const deletes = Array.isArray(args.deletes) ? args.deletes.map(String) : [];
+          const message = String(args.message ?? '').trim();
+          const author =
+            typeof args.author === 'string' && args.author.trim()
+              ? args.author.trim()
+              : `${id.prismId} <${id.prismId}>`;
+          const time = typeof args.time === 'number' ? args.time : undefined;
+          const result = await this.getDiskForge().write({
+            capsuleKappa,
+            branch,
+            from,
+            puts,
+            deletes,
+            message,
+            author,
+            time,
+          });
+          if (result.ok && result.pin && typeof args.postFrameUpdateThreadId === 'string' && args.postFrameUpdateThreadId) {
+            await this.sendThreadEvent({
+              threadId: args.postFrameUpdateThreadId,
+              kind: 'frame-update',
+              body: `Forge write committed on ${branch} (commit ${result.commit?.slice(0, 8)}): new capsule ${result.pin.capsuleKappa} (${result.pin.name}).`,
+              data: {
+                branch,
+                commit: result.commit,
+                parentCapsuleKappa: result.parentCapsuleKappa,
+                kernelKappa: result.pin.capsuleKappa,
+                pin: result.pin,
+                gates: result.gates,
+              },
+            });
+          }
+          out = result;
           break;
         }
         default:

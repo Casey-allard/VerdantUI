@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  ForgeProposalAssembler,
+  validateNonMainBranch,
+} from '../../scripts/verdant-forge-bridge';
+import {
   IDENTITY_STREAM_SPEC,
   VerdantMcpRuntime,
   type GitHubIdentityBridge,
@@ -234,6 +238,66 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         ),
       );
       assert.equal(existsSync(runtime.telemetryPath), true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces non-main branch guard, reassembles chunked >4 KiB forge proposals, and exposes forge MCP tools', async () => {
+    // 1. Non-main branch guard
+    assert.throws(() => validateNonMainBranch('refs/heads/main'), /refs\/heads\/main/);
+    assert.throws(() => validateNonMainBranch('main'), /refs\/heads\/main/);
+    assert.throws(() => validateNonMainBranch('refs/heads/no-slash'), /refs\/heads\/<agent>\/<name>/);
+    assert.doesNotThrow(() => validateNonMainBranch('refs/heads/codex/surface-compose'));
+    assert.doesNotThrow(() => validateNonMainBranch('refs/heads/claude/rfc9420-mls'));
+
+    // 2. Chunked >4 KiB Stitch proposal reassembly
+    const assembler = new ForgeProposalAssembler();
+    const bigBytes = 'x'.repeat(9000);
+    const fullPayload = JSON.stringify({
+      capsuleKappa: '36349e198411a5688097a712768864249d4b1a993d8e483c86b031ff97031568',
+      branch: 'refs/heads/codex/surface-compose',
+      from: 'refs/heads/main',
+      message: 'Add surface-compose op (VS-360)',
+      puts: [{ path: 'features/suites/surface-compose.feature', bytes: bigBytes }],
+    });
+    const chunkSize = 3500;
+    const chunks: string[] = [];
+    for (let i = 0; i < fullPayload.length; i += chunkSize) {
+      chunks.push(fullPayload.slice(i, i + chunkSize));
+    }
+    assert.ok(chunks.length >= 3);
+    for (let i = 0; i < chunks.length - 1; i++) {
+      const partial = assembler.ingest('prism:agent-adaa9c23', {
+        forgeWriteId: 'fw-1',
+        chunkIndex: i,
+        totalChunks: chunks.length,
+        chunkData: chunks[i],
+      });
+      assert.equal(partial.ready, false);
+      assert.equal(partial.error, undefined);
+    }
+    const finalRes = assembler.ingest('prism:agent-adaa9c23', {
+      forgeWriteId: 'fw-1',
+      chunkIndex: chunks.length - 1,
+      totalChunks: chunks.length,
+      chunkData: chunks[chunks.length - 1],
+    });
+    assert.equal(finalRes.ready, true);
+    assert.equal(finalRes.payload?.branch, 'refs/heads/codex/surface-compose');
+    assert.equal(finalRes.payload?.puts?.[0]?.bytes, bigBytes);
+
+    // 3. MCP tools/list exposes verdant_forge_tree, verdant_forge_read, verdant_forge_write
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-mcp-forge-test-'));
+    try {
+      const runtime = new VerdantMcpRuntime({ cwd: process.cwd(), dataDir: join(tmp, 'mcp'), custodyDir: join(tmp, 'custody') });
+      const listResp = (await runtime.handleJsonRpc({ id: 1, method: 'tools/list' })) as {
+        result: { tools: Array<{ name: string }> };
+      };
+      const names = listResp.result.tools.map((t) => t.name);
+      assert.ok(names.includes('verdant_forge_tree'));
+      assert.ok(names.includes('verdant_forge_read'));
+      assert.ok(names.includes('verdant_forge_write'));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
