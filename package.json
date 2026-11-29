@@ -11,6 +11,8 @@
     "host": "tsx scripts/verdant-host.ts",
     "mcp": "tsx scripts/verdant-mcp-server.ts",
     "bridge": "tsx scripts/verdant-stitch-bridge.ts",
+    "webrtc:seed": "tsx scripts/verdant-webrtc-seeder.ts",
+    "webrtc:selftest": "tsx scripts/verdant-webrtc-seeder.ts --self-test",
     "mirror:check": "tsx scripts/mirror-publish.ts --dry-run",
     "mirror:push": "tsx scripts/mirror-publish.ts",
     "build": "vite build",
