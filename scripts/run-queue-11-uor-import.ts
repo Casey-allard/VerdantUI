@@ -19,8 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { asBytes, parseArchive, resolveArchive } from '../.verdant/forge/prover/src/archive.mjs';
-import { CORE_CONTRACT, compileGuest, instantiateGuest, runInstance } from '../.verdant/forge/prover/src/core.mjs';
+import { pathToFileURL } from 'node:url';
 
 const ROOT = resolve('/home/alex/Desktop/VerdantUI');
 const CUSTODY_DIR = join(ROOT, '.verdant/custody');
@@ -193,7 +192,24 @@ async function main(): Promise<void> {
     log(`Built Studio holo ${holoFile} (${holoBytes.byteLength} B)`);
   }
 
-  // 3. Load and verify Studio holo via prism-code Core-Wasm
+  // 3. Load and verify Studio holo via prism-code Core-Wasm (loaded dynamically from local .verdant prover)
+  const archiveMod = (await import(
+    pathToFileURL(join(ROOT, '.verdant/forge/prover/src/archive.mjs')).href
+  )) as {
+    asBytes: (b: Uint8Array) => Uint8Array;
+    parseArchive: (b: Uint8Array) => { kappa?: string; fingerprint?: string };
+    resolveArchive: (p: unknown) => { guest: { content: Uint8Array } };
+  };
+  const coreMod = (await import(
+    pathToFileURL(join(ROOT, '.verdant/forge/prover/src/core.mjs')).href
+  )) as {
+    CORE_CONTRACT: unknown;
+    compileGuest: (w: Uint8Array, opts: unknown, contract: unknown) => Promise<unknown>;
+    instantiateGuest: (m: unknown, imports: Record<string, unknown>) => unknown;
+    runInstance: (inst: unknown, input: Uint8Array) => Uint8Array;
+  };
+  const { asBytes, parseArchive, resolveArchive } = archiveMod;
+  const { CORE_CONTRACT, compileGuest, instantiateGuest, runInstance } = coreMod;
   const parsedArchive = parseArchive(asBytes(holoBytes));
   const resolved = resolveArchive(parsedArchive);
   const compiledModule = await compileGuest(resolved.guest.content, undefined, CORE_CONTRACT);
