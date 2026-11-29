@@ -79,11 +79,65 @@ export interface LiveUpdaterSnapshot {
   readonly lastError: string | null;
 }
 
+export type PeerRolloutState = 'staged' | 'healthy' | 'rolled-back' | 'refused';
+
+export interface PeerRolloutTarget {
+  readonly peer: string;
+  readonly attempt: string;
+  readonly pin: string;
+}
+
+export interface PeerRolloutReceipt {
+  readonly peer: string;
+  readonly attempt: string;
+  readonly pin: string;
+  readonly ordinal: number;
+  readonly state: PeerRolloutState;
+  readonly at: string;
+  readonly reason?: string;
+}
+
+/**
+ * Projects verified peer rollout observations for one `(peer, attempt, pin)`
+ * (matching Codex `evt-ca0b1a2f04b6` `peerRollout`), enforcing monotonic host ordinals
+ * so a stale replayed `healthy` receipt can never override a later `rolled-back` receipt.
+ */
+export function projectPeerRollout(
+  target: PeerRolloutTarget,
+  observations: ReadonlyArray<{
+    readonly peer: string;
+    readonly attempt: string;
+    readonly pin: string;
+    readonly ordinal: unknown;
+    readonly state: string;
+  }>,
+): 'awaiting-evidence' | 'unresolved' | PeerRolloutState {
+  if (![target.peer, target.attempt, target.pin].every((x) => typeof x === 'string' && x.length > 0)) {
+    throw new Error('Missing rollout identity');
+  }
+  const matching = observations.filter(
+    (o) => o.peer === target.peer && o.attempt === target.attempt && o.pin === target.pin,
+  );
+  if (matching.length === 0) return 'awaiting-evidence';
+  if (matching.some((o) => !Number.isSafeInteger(o.ordinal) || (o.ordinal as number) < 0)) {
+    return 'unresolved';
+  }
+  const latest = matching.reduce((n, o) => Math.max(n, o.ordinal as number), 0);
+  const states = new Set(matching.filter((o) => o.ordinal === latest).map((o) => o.state));
+  if (states.size !== 1) return 'unresolved';
+  const [state] = states;
+  return state === 'staged' || state === 'healthy' || state === 'rolled-back' || state === 'refused'
+    ? state
+    : 'unresolved';
+}
+
 export interface LiveUpdaterOptions {
   readonly container: HTMLElement;
   readonly initialModule: VerdantAppModule;
   readonly initialManifest?: LiveBundleManifest | null;
   readonly manifestUrl?: string;
+  readonly peerPrismId?: string;
+  readonly onRolloutReceipt?: (receipt: PeerRolloutReceipt) => void;
   readonly pollIntervalMs?: number;
   readonly typingIdleMs?: number;
   readonly healthWindowMs?: number;
@@ -102,6 +156,7 @@ interface PreparedUpdate {
   readonly module: VerdantAppModule;
   readonly commitStyles: () => void;
   readonly discardStyles: () => void;
+  readonly attemptId: string;
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
@@ -397,6 +452,11 @@ export class VerdantLiveUpdater {
   private readonly importModuleImpl: (resolvedUrl: string) => Promise<VerdantAppModule>;
   private readonly swapStylesheetsImpl?: LiveUpdaterOptions['swapStylesheetsImpl'];
   private readonly listeners = new Set<(snap: LiveUpdaterSnapshot) => void>();
+  private readonly peerPrismId: string;
+  private readonly onRolloutReceipt?: (receipt: PeerRolloutReceipt) => void;
+  private readonly rolloutReceipts: PeerRolloutReceipt[] = [];
+  private attemptCounter = 0;
+  private activeAttempt: { readonly attempt: string; readonly pin: string; ordinal: number } | null = null;
 
   private activeModule: VerdantAppModule;
   private activeHandle: MountedVerdantAppHandle | null = null;
@@ -418,6 +478,8 @@ export class VerdantLiveUpdater {
 
   constructor(options: LiveUpdaterOptions) {
     this.container = options.container;
+    this.peerPrismId = options.peerPrismId ?? 'browser';
+    this.onRolloutReceipt = options.onRolloutReceipt;
     this.activeModule = options.initialModule;
     this.currentManifest = options.initialManifest ?? null;
     this.manifestUrl = options.manifestUrl ?? DEFAULT_MANIFEST_URL;
@@ -455,6 +517,33 @@ export class VerdantLiveUpdater {
   }
 
   getSnapshot = (): LiveUpdaterSnapshot => this.snapshot;
+
+  getRolloutReceipts = (): readonly PeerRolloutReceipt[] => [...this.rolloutReceipts];
+
+  private emitRolloutReceipt(
+    attempt: string,
+    pin: string,
+    ordinal: number,
+    state: PeerRolloutState,
+    reason?: string,
+  ): PeerRolloutReceipt {
+    const receipt: PeerRolloutReceipt = {
+      peer: this.peerPrismId,
+      attempt,
+      pin,
+      ordinal,
+      state,
+      at: new Date().toISOString(),
+      ...(reason ? { reason } : {}),
+    };
+    this.rolloutReceipts.push(receipt);
+    try {
+      this.onRolloutReceipt?.(receipt);
+    } catch {
+      // Never let telemetry observer disrupt updates
+    }
+    return receipt;
+  }
 
   subscribe(listener: (snap: LiveUpdaterSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -532,6 +621,16 @@ export class VerdantLiveUpdater {
 
     this.currentManifest = prevManifest;
     this.mountModule(prevModule, prevManifest?.rev ?? null);
+    if (this.activeAttempt && this.activeAttempt.pin === failingRev) {
+      this.activeAttempt.ordinal += 1;
+      this.emitRolloutReceipt(
+        this.activeAttempt.attempt,
+        failingRev,
+        this.activeAttempt.ordinal,
+        'rolled-back',
+        error.message,
+      );
+    }
     this.setSnapshot({
       status: 'rolled-back',
       currentRev: prevManifest?.rev ?? null,
@@ -771,12 +870,16 @@ export class VerdantLiveUpdater {
         }
 
         this.prepared?.discardStyles();
+        const attemptId = String(++this.attemptCounter);
+        this.activeAttempt = { attempt: attemptId, pin: manifest.rev, ordinal: 0 };
         this.prepared = {
           manifest,
           module: mod,
           commitStyles,
           discardStyles,
+          attemptId,
         };
+        this.emitRolloutReceipt(attemptId, manifest.rev, 0, 'staged');
 
         // Notify sibling tabs so they update in lockstep without waiting for their poll timer
         try {
@@ -872,6 +975,10 @@ export class VerdantLiveUpdater {
         preservedWorker: preserveWorker,
         lastError: null,
       });
+      if (this.activeAttempt && this.activeAttempt.attempt === next.attemptId && this.activeAttempt.pin === next.manifest.rev) {
+        this.activeAttempt.ordinal += 1;
+        this.emitRolloutReceipt(next.attemptId, next.manifest.rev, this.activeAttempt.ordinal, 'healthy');
+      }
 
       // Trigger Service Worker delta precache quietly in the background for offline parity
       try {

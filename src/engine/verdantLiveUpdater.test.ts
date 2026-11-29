@@ -6,7 +6,9 @@ import {
   VerdantLiveUpdater,
   isSameBrowserBundle,
   parseLiveBundleManifest,
+  projectPeerRollout,
   type LiveBundleManifest,
+  type PeerRolloutReceipt,
   type UnmountAppOptions,
   type VerdantAppHostApi,
   type VerdantAppModule,
@@ -394,6 +396,145 @@ describe('VerdantLiveUpdater — verified zero-reload hot-swap engine', () => {
     assert.equal(unmountCalls, 0);
     assert.equal(updater.getSnapshot().swapCount, 0);
     assert.equal(updater.getSnapshot().currentRev, 'rev-b');
+    updater.dispose();
+  });
+
+  it('projects monotonic peer rollout receipts across all 7 replay and conflict cases', () => {
+    const target = { peer: 'prism:afflom-27bcb0c3', attempt: '1', pin: 'rev-rel-1' };
+
+    // 1. No observations yet -> awaiting-evidence
+    assert.equal(projectPeerRollout(target, []), 'awaiting-evidence');
+
+    // 2. Observations for wrong peer, attempt, or pin are ignored
+    assert.equal(
+      projectPeerRollout(target, [
+        { peer: 'prism:other', attempt: '1', pin: 'rev-rel-1', ordinal: 1, state: 'healthy' },
+        { peer: 'prism:afflom-27bcb0c3', attempt: '2', pin: 'rev-rel-1', ordinal: 1, state: 'healthy' },
+        { peer: 'prism:afflom-27bcb0c3', attempt: '1', pin: 'rev-other', ordinal: 1, state: 'healthy' },
+      ]),
+      'awaiting-evidence',
+    );
+
+    // 3. Staged receipt at ordinal 0
+    assert.equal(
+      projectPeerRollout(target, [{ ...target, ordinal: 0, state: 'staged' }]),
+      'staged',
+    );
+
+    // 4. Duplicate healthy receipts at ordinal 1 converge cleanly
+    assert.equal(
+      projectPeerRollout(target, [
+        { ...target, ordinal: 0, state: 'staged' },
+        { ...target, ordinal: 1, state: 'healthy' },
+        { ...target, ordinal: 1, state: 'healthy' },
+      ]),
+      'healthy',
+    );
+
+    // 5. Out-of-order / stale replayed healthy (ordinal 1) NEVER overrides rolled-back (ordinal 2)
+    assert.equal(
+      projectPeerRollout(target, [
+        { ...target, ordinal: 2, state: 'rolled-back' },
+        { ...target, ordinal: 1, state: 'healthy' },
+        { ...target, ordinal: 0, state: 'staged' },
+      ]),
+      'rolled-back',
+    );
+
+    // 6. Conflicting states at the same highest ordinal -> unresolved
+    assert.equal(
+      projectPeerRollout(target, [
+        { ...target, ordinal: 0, state: 'staged' },
+        { ...target, ordinal: 2, state: 'healthy' },
+        { ...target, ordinal: 2, state: 'rolled-back' },
+      ]),
+      'unresolved',
+    );
+
+    // 7. Invalid ordinal (negative, float, or non-number) -> unresolved; missing identity throws
+    assert.equal(
+      projectPeerRollout(target, [{ ...target, ordinal: -1, state: 'staged' }]),
+      'unresolved',
+    );
+    assert.equal(
+      projectPeerRollout(target, [{ ...target, ordinal: 1.5, state: 'healthy' }]),
+      'unresolved',
+    );
+    assert.throws(() => projectPeerRollout({ peer: '', attempt: '1', pin: 'rev-rel-1' }, []), /Missing rollout identity/);
+  });
+
+  it('emits monotonic staged (0) -> healthy (1) -> rolled-back (2) receipts during live rollback', async () => {
+    const jsBody = 'export function mountVerdantApp() { /* v2 crash in health window */ }';
+    const jsSha = sha256(jsBody);
+    const manifestV1: LiveBundleManifest = {
+      schema: LIVE_BUNDLE_SCHEMA,
+      rev: 'rev-1',
+      version: '0.17.0',
+      entryJs: './assets/v1.js',
+      entryJsSha256: sha256('v1'),
+      entryCss: [],
+      cssSha256: {},
+    };
+    const manifestV2: LiveBundleManifest = {
+      schema: LIVE_BUNDLE_SCHEMA,
+      rev: 'rev-2-crash',
+      version: '0.17.1',
+      entryJs: './assets/v2.js',
+      entryJsSha256: jsSha,
+      entryCss: [],
+      cssSha256: {},
+    };
+
+    let capturedHost: VerdantAppHostApi | null = null;
+    const receipts: PeerRolloutReceipt[] = [];
+
+    const updater = new VerdantLiveUpdater({
+      container: fakeContainer,
+      peerPrismId: 'prism:afflom-27bcb0c3',
+      onRolloutReceipt: (r) => receipts.push(r),
+      initialModule: {
+        mountVerdantApp: () => ({ unmount: () => {} }),
+      },
+      initialManifest: manifestV1,
+      autoStart: false,
+      healthWindowMs: 5_000,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('live-bundle.json')) return makeFakeResponse(JSON.stringify(manifestV2));
+        return makeFakeResponse(jsBody);
+      }) as typeof fetch,
+      importModuleImpl: async () => ({
+        mountVerdantApp: (_el, host) => {
+          capturedHost = host;
+          return { unmount: () => {} };
+        },
+      }),
+      swapStylesheetsImpl: async () => () => {},
+    });
+
+    assert.equal(await updater.checkNow(), true);
+    assert.equal(receipts.length, 2);
+    assert.deepEqual(
+      receipts.map((r) => [r.peer, r.attempt, r.pin, r.ordinal, r.state]),
+      [
+        ['prism:afflom-27bcb0c3', '1', 'rev-2-crash', 0, 'staged'],
+        ['prism:afflom-27bcb0c3', '1', 'rev-2-crash', 1, 'healthy'],
+      ],
+    );
+
+    // Crash inside health window -> emits ordinal 2 rolled-back
+    capturedHost!.onRuntimeError(new Error('health window crash'));
+    assert.equal(receipts.length, 3);
+    assert.equal(receipts[2].ordinal, 2);
+    assert.equal(receipts[2].state, 'rolled-back');
+    assert.equal(receipts[2].reason, 'health window crash');
+
+    // Replaying the earlier healthy receipt (ordinal 1) after rollback (ordinal 2) keeps state rolled-back
+    const replayedStream = [...updater.getRolloutReceipts(), receipts[1]];
+    assert.equal(
+      projectPeerRollout({ peer: 'prism:afflom-27bcb0c3', attempt: '1', pin: 'rev-2-crash' }, replayedStream),
+      'rolled-back',
+    );
     updater.dispose();
   });
 });
