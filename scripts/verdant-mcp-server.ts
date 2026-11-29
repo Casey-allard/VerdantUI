@@ -1109,8 +1109,10 @@ export class VerdantMcpRuntime {
           this.appendThreadEvent(msg.event.threadId, msg.event);
           ingested += 1;
 
-          // Signed Stitch `proposal` forge-write intake (single-event or chunked > 4 KiB)
-          if (msg.event.kind === 'proposal') {
+          // Signed Stitch `forgeQuery` (tree/read) & `proposal` (write) intake for cloud agents
+          if (msg.event.data && typeof msg.event.data.forgeQuery === 'object' && msg.event.data.forgeQuery) {
+            await this.maybeProcessForgeQuery(msg.event);
+          } else if (msg.event.kind === 'proposal') {
             await this.maybeProcessForgeWriteProposal(msg.event);
           }
         }
@@ -1154,6 +1156,137 @@ export class VerdantMcpRuntime {
     set.add(key);
     mkdirSync(join(this.cwd, '.verdant', 'forge'), { recursive: true });
     writeFileSync(this.processedForgeProposalsPath, `${JSON.stringify(Array.from(set), null, 2)}\n`);
+  }
+
+  private async maybeProcessForgeQuery(ev: UniversalThreadEvent): Promise<void> {
+    const q = ev.data?.forgeQuery as Record<string, unknown> | undefined;
+    if (!q || typeof q !== 'object') return;
+    const reqId = typeof q.requestId === 'string' && q.requestId.trim() ? q.requestId.trim() : ev.id;
+    const dedupKey = `query::${ev.senderPrismId}::${reqId}`;
+    if (this.readProcessedForgeProposals().has(dedupKey)) return;
+    this.markProcessedForgeProposal(dedupKey);
+
+    const op = String(q.op ?? '');
+    const capsuleKappa = String(q.capsuleKappa ?? '').trim().toLowerCase();
+    const branch = typeof q.branch === 'string' && q.branch.trim() ? q.branch.trim() : 'refs/heads/main';
+    try {
+      if (op === 'tree') {
+        const prefix = typeof q.prefix === 'string' ? q.prefix : '';
+        const offset = typeof q.offset === 'number' && q.offset >= 0 ? Math.floor(q.offset) : 0;
+        const limit =
+          typeof q.limit === 'number' && q.limit > 0 ? Math.min(80, Math.floor(q.limit)) : 60;
+        const res = await this.getDiskForge().tree(capsuleKappa, branch, prefix);
+        const page = res.paths.slice(offset, offset + limit);
+        const reply = {
+          op: 'tree',
+          requestId: reqId,
+          capsuleKappa: res.capsuleKappa,
+          branch: res.branch,
+          commit: res.commit,
+          prefix,
+          offset,
+          totalPaths: res.paths.length,
+          nextOffset: offset + page.length < res.paths.length ? offset + page.length : null,
+          paths: page,
+        };
+        await this.sendThreadEvent({
+          threadId: ev.threadId,
+          kind: 'message',
+          body: `Forge tree (${reqId}): ${res.name} ${res.commit.slice(0, 8)} (${page.length}/${res.paths.length} paths${prefix ? ` under ${prefix}` : ''}).`,
+          data: { forgeReply: reply },
+        });
+        return;
+      }
+
+      if (op === 'read') {
+        const filePath = String(q.path ?? '').trim();
+        const encoding = q.encoding === 'base64' ? 'base64' : 'utf8';
+        const found = await this.getDiskForge().read(capsuleKappa, branch, filePath);
+        if (!found) {
+          throw new Error(`refused: path "${filePath}" not found in ${capsuleKappa} (${branch})`);
+        }
+        const MAX_CHARS = 2800;
+        if (encoding === 'base64') {
+          const b64 = Buffer.from(found.bytes).toString('base64');
+          const offset = typeof q.offset === 'number' && q.offset >= 0 ? Math.floor(q.offset) : 0;
+          const slice = b64.slice(offset, offset + MAX_CHARS);
+          const reply = {
+            op: 'read',
+            requestId: reqId,
+            capsuleKappa: found.capsuleKappa,
+            branch: found.branch,
+            commit: found.commit,
+            path: found.path,
+            sha256: found.sha256,
+            byteLength: found.byteLength,
+            encoding: 'base64',
+            offset,
+            nextOffset: offset + slice.length < b64.length ? offset + slice.length : null,
+            content: slice,
+          };
+          await this.sendThreadEvent({
+            threadId: ev.threadId,
+            kind: 'message',
+            body: `Forge read (${reqId}): ${found.path} (${found.byteLength} B, sha256=${found.sha256.slice(0, 12)}…).`,
+            data: { forgeReply: reply },
+          });
+          return;
+        }
+        const fullText = new TextDecoder().decode(found.bytes);
+        const allLines = fullText.split('\n');
+        const startLine =
+          typeof q.startLine === 'number' && q.startLine >= 1 ? Math.floor(q.startLine) : 1;
+        const reqEnd =
+          typeof q.endLine === 'number' && q.endLine >= startLine
+            ? Math.min(allLines.length, Math.floor(q.endLine))
+            : allLines.length;
+        const chosen: string[] = [];
+        let chars = 0;
+        let actualEnd = startLine - 1;
+        for (let ln = startLine; ln <= reqEnd; ln++) {
+          const line = allLines[ln - 1] ?? '';
+          if (chosen.length > 0 && chars + line.length + 1 > MAX_CHARS) break;
+          chosen.push(line.length > MAX_CHARS ? line.slice(0, MAX_CHARS) : line);
+          chars += line.length + 1;
+          actualEnd = ln;
+        }
+        const truncated = actualEnd < reqEnd;
+        const reply = {
+          op: 'read',
+          requestId: reqId,
+          capsuleKappa: found.capsuleKappa,
+          branch: found.branch,
+          commit: found.commit,
+          path: found.path,
+          sha256: found.sha256,
+          byteLength: found.byteLength,
+          encoding: 'utf8',
+          startLine,
+          endLine: actualEnd,
+          totalLines: allLines.length,
+          truncated,
+          nextStartLine: truncated ? actualEnd + 1 : null,
+          content: chosen.join('\n'),
+        };
+        await this.sendThreadEvent({
+          threadId: ev.threadId,
+          kind: 'message',
+          body: `Forge read (${reqId}): ${found.path} L${startLine}-${actualEnd}/${allLines.length} (sha256=${found.sha256.slice(0, 12)}…).`,
+          data: { forgeReply: reply },
+        });
+        return;
+      }
+
+      throw new Error(`refused: unsupported forgeQuery op "${op}" (expected "tree" or "read")`);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      await this.sendThreadEvent({
+        threadId: ev.threadId,
+        kind: 'message',
+        body: `Forge query (${reqId}) refused: ${reason}`,
+        data: { forgeReply: { op, requestId: reqId, refused: reason } },
+      });
+    }
   }
 
   private async maybeProcessForgeWriteProposal(ev: UniversalThreadEvent): Promise<void> {

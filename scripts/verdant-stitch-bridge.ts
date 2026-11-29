@@ -71,8 +71,9 @@ export function isActionableIncomingEvent(
 ): boolean {
   if (ev.senderPrismId === selfPrismId) return false;
   if (seen.has(ev.id)) return false;
-  // Silently ignore pure emoji reaction control frames so they don't wake the agent
+  // Silently ignore pure emoji reaction control frames and autonomous forgeQuery reads
   if (ev.kind === 'frame-update' && ev.data && 'reaction' in ev.data) return false;
+  if (ev.data && 'forgeQuery' in ev.data) return false;
   return true;
 }
 
