@@ -485,7 +485,23 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.equal(init.result.capabilities.resources.listChanged, true);
       assert.ok(init.result.capabilities.logging);
 
-      // Default initialize (without explicit protocolVersion) negotiates MCP-SCHEMA-2026-07-28
+      // Echo every supported MCP lifecycle version verbatim; fall back to newest supported only when unknown/omitted
+      for (const ver of ['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']) {
+        const resVer = (await rt.handleJsonRpc({
+          jsonrpc: '2.0',
+          id: `init-${ver}`,
+          method: 'initialize',
+          params: { protocolVersion: ver },
+        })) as { result: { protocolVersion: string } };
+        assert.equal(resVer.result.protocolVersion, ver);
+      }
+      const initUnknown = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 'init-unknown',
+        method: 'initialize',
+        params: { protocolVersion: '2099-01-01' },
+      })) as { result: { protocolVersion: string } };
+      assert.equal(initUnknown.result.protocolVersion, '2026-07-28');
       const initDefault = (await rt.handleJsonRpc({
         jsonrpc: '2.0',
         id: 101,

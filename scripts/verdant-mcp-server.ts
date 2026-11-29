@@ -2241,12 +2241,12 @@ export class VerdantMcpRuntime {
     }
     if (method === 'initialize') {
       await this.ensureInitialized();
+      const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']);
       const requestedVersion =
-        typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion : '2026-07-28';
-      const protocolVersion =
-        requestedVersion === '2026-07-28' || requestedVersion === '2025-03-26'
-          ? requestedVersion
-          : '2026-07-28';
+        typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion.trim() : '';
+      const protocolVersion = SUPPORTED_VERSIONS.has(requestedVersion)
+        ? requestedVersion
+        : '2026-07-28';
       return {
         jsonrpc: '2.0',
         id,
