@@ -143,6 +143,67 @@ export interface MessagingSnapshot {
 
 export const VERDANT_LOCAL_ASSISTANT_PRISM_ID = 'prism:verdant-assistant';
 
+export interface ParticipantInboxThreadInput {
+  readonly id: string;
+  readonly title: string;
+  readonly participants: readonly { readonly prismId: string }[];
+}
+
+export interface ParticipantInboxMessageInput {
+  readonly id: string;
+  readonly threadId: string;
+  readonly sender: string;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * Participant-scoped inbox projection (matching Codex `evt-03be16e41af7` `joinedInbox`):
+ * projects already-verified inbound messages strictly onto the participant's current
+ * thread membership by stable `thread.id`, preventing departed threads or identical
+ * display titles from leaking across scopes.
+ */
+export function projectParticipantInbox<M extends ParticipantInboxMessageInput>(
+  participantId: string,
+  threads: readonly ParticipantInboxThreadInput[],
+  messages: readonly M[],
+  threadId?: string,
+): {
+  readonly threads: readonly { readonly id: string; readonly title: string }[];
+  readonly messages: readonly (M & { readonly thread: string })[];
+} {
+  if (threadId !== undefined && (typeof threadId !== 'string' || !threadId.length)) {
+    throw new TypeError('threadId must be a nonempty string');
+  }
+  const joined = new Map<string, { readonly id: string; readonly title: string }>();
+  for (const thread of threads) {
+    if (threadId !== undefined && threadId !== thread.id) continue;
+    if (thread.participants.some((member) => member.prismId === participantId)) {
+      joined.set(thread.id, { id: thread.id, title: thread.title });
+    }
+  }
+  const result: Array<M & { readonly thread: string }> = [];
+  for (const message of messages) {
+    const thread = joined.get(message.threadId);
+    if (thread && message.sender !== participantId) {
+      result.push({ ...message, thread: thread.title });
+    }
+  }
+  return { threads: [...joined.values()], messages: result };
+}
+
+function isLocalUserCurrentMember(
+  participants: readonly StitchParticipant[],
+  localUser: MessagingParticipant,
+): boolean {
+  return participants.some(
+    (p) =>
+      p.prismId === localUser.prismId ||
+      (Boolean(localUser.handle) &&
+        p.kind === 'human' &&
+        (p.githubHandle === localUser.handle || p.prismId === `prism:${localUser.handle}`)),
+  );
+}
+
 export const BUILTIN_CONTACTS: readonly MessagingContact[] = [
   {
     id: 'contact-verdant-assistant',
@@ -507,8 +568,9 @@ export class VerdantMessagingStore {
 
     const candidateActiveId = this.state.activeThreadId;
 
-    // 1. Live Stitch threads
+    // 1. Live Stitch threads — participant-scoped projection (only threads where localUser is a current member)
     for (const st of this.stitchSnap?.threads ?? []) {
+      if (!isLocalUserCurrentMember(st.participants, localUser)) continue;
       const participants: MessagingParticipant[] = st.participants.map((p) => ({
         prismId: p.prismId,
         name: p.label || (p.kind === 'agent' ? 'Verdant Agent' : p.prismId),

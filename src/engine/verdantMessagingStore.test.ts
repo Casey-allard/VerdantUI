@@ -265,4 +265,31 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
       false,
     );
   });
+
+  it('projects participant-scoped inbox by stable threadId and passes all 7 Codex evt-03be16e41af7 assertions', async () => {
+    const { projectParticipantInbox } = await import('./verdantMessagingStore');
+    const room = (id: string, ...people: string[]) => ({
+      id,
+      title: 'Project',
+      participants: people.map((prismId) => ({ prismId })),
+    });
+    const threads = [room('shared', 'A', 'B'), room('A-only', 'A'), room('B-only', 'B')];
+    const messages = [
+      { id: '1', threadId: 'shared', sender: 'B' },
+      { id: '2', threadId: 'A-only', sender: 'C' },
+      { id: '3', threadId: 'B-only', sender: 'C' },
+      { id: '4', threadId: 'shared', sender: 'A' },
+      { id: '5', threadId: 'departed', sender: 'C' },
+    ];
+    const ids = (person: string, scope?: string) =>
+      projectParticipantInbox(person, threads, messages, scope).messages.map((m) => m.id);
+
+    assert.deepEqual(ids('A'), ['1', '2']);
+    assert.deepEqual(ids('B'), ['3', '4']);
+    assert.deepEqual(ids('A', 'shared'), ['1']);
+    assert.deepEqual(ids('A', 'B-only'), []);
+    assert.deepEqual(ids('A', 'departed'), []);
+    assert.deepEqual(ids('C'), []);
+    assert.throws(() => ids('A', ''), TypeError);
+  });
 });
