@@ -755,6 +755,8 @@ export async function createSignedIpnsV2Record(opts: {
   readonly ttlMs?: number;
   readonly validityMs?: number;
   readonly nowMs?: number;
+  /** Emit a compact V2-only IPNS record (fields 8 & 9 only) so embedded identity-CIDs up to 4.8 KiB stay under the 10 KiB IPNS cap. */
+  readonly v2Only?: boolean;
 }): Promise<Uint8Array> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error('refused: WebCrypto SubtleCrypto unavailable');
@@ -793,6 +795,9 @@ export async function createSignedIpnsV2Record(opts: {
     ),
   );
 
+  if (opts.v2Only) {
+    return concatBytes([pbBytesField(8, sigBuf), pbBytesField(9, cborData)]);
+  }
   return concatBytes([
     pbBytesField(1, valueBuf),
     pbVarintField(3, 0),
@@ -814,9 +819,75 @@ export interface VerifiedIpnsV2Record {
   readonly embeddedBytes?: Uint8Array;
 }
 
+function decodeCborMap(bytes: Uint8Array): Record<string, unknown> {
+  let pos = 0;
+  const readLen = (additional: number): number => {
+    if (additional < 24) return additional;
+    if (additional === 24) return bytes[pos++];
+    if (additional === 25) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 2).getUint16(0, false);
+      pos += 2;
+      return v;
+    }
+    if (additional === 26) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 4).getUint32(0, false);
+      pos += 4;
+      return v;
+    }
+    if (additional === 27) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 8).getBigUint64(0, false);
+      pos += 8;
+      return Number(v);
+    }
+    throw new Error(`refused: unsupported CBOR length info ${additional}`);
+  };
+  const readVal = (): unknown => {
+    const hdr = bytes[pos++];
+    const major = hdr >>> 5;
+    const info = hdr & 0x1f;
+    if (major === 0) return readLen(info);
+    if (major === 1) return -1 - readLen(info);
+    if (major === 2) {
+      const len = readLen(info);
+      const slice = bytes.slice(pos, pos + len);
+      pos += len;
+      return slice;
+    }
+    if (major === 3) {
+      const len = readLen(info);
+      const text = new TextDecoder().decode(bytes.subarray(pos, pos + len));
+      pos += len;
+      return text;
+    }
+    if (major === 4) {
+      const len = readLen(info);
+      const arr: unknown[] = [];
+      for (let i = 0; i < len; i++) arr.push(readVal());
+      return arr;
+    }
+    if (major === 5) {
+      const len = readLen(info);
+      const obj: Record<string, unknown> = {};
+      for (let i = 0; i < len; i++) {
+        const k = String(readVal());
+        obj[k] = readVal();
+      }
+      return obj;
+    }
+    throw new Error(`refused: unsupported CBOR major type ${major}`);
+  };
+  const parsed = readVal();
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('refused: IPNS V2 CBOR data must be a map');
+  }
+  return parsed as Record<string, unknown>;
+}
+
 /**
- * Cryptographically verifies an IPNS V2 protobuf record against its `bafzaaj...` Ed25519 IPNS name
- * and decodes any embedded `/ipfs/bafkq...` identity-CIDv1 bytes.
+ * Cryptographically verifies an IPNS V2 protobuf record (including V2-only records where
+ * `Value`, `Sequence`, and `Validity` live solely inside CBOR `data` field 9) against its
+ * `k51...` / `bafzaaj...` Ed25519 IPNS name, and decodes any embedded `/ipfs/bafkq...`
+ * identity-CIDv1 bytes.
  */
 export async function verifyAndDecodeIpnsV2Record(
   ipnsName: string,
@@ -847,7 +918,6 @@ export async function verifyAndDecodeIpnsV2Record(
       const fieldNum = tag.value >>> 3;
       const wireType = tag.value & 0x07;
       if (wireType === 0) {
-        // varint (may exceed 32-bit, e.g. TTL in ns)
         let val = 0n;
         let shift = 0n;
         while (pos < recordBytes.byteLength) {
@@ -877,8 +947,8 @@ export async function verifyAndDecodeIpnsV2Record(
     return { ok: false, reason: 'malformed IPNS protobuf', ipnsName };
   }
 
-  if (!sigV2 || !cborData || !valueBytes) {
-    return { ok: false, reason: 'missing required IPNS V2 fields (value, signatureV2, data)', ipnsName };
+  if (!sigV2 || !cborData) {
+    return { ok: false, reason: 'missing required IPNS V2 fields (signatureV2, data)', ipnsName };
   }
 
   const pubKey = await subtle.importKey(
@@ -899,8 +969,37 @@ export async function verifyAndDecodeIpnsV2Record(
     return { ok: false, reason: 'IPNS V2 Ed25519 signature invalid', ipnsName };
   }
 
-  const value = new TextDecoder().decode(valueBytes);
-  const validity = validityBytes ? new TextDecoder().decode(validityBytes) : undefined;
+  // Decode CBOR `data` map (authoritative in V2 and required for V2-only records!)
+  let cborMap: Record<string, unknown>;
+  try {
+    cborMap = decodeCborMap(cborData);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : 'malformed IPNS V2 CBOR data', ipnsName };
+  }
+
+  const cborVal = cborMap.Value;
+  const effectiveValueBytes =
+    cborVal instanceof Uint8Array
+      ? cborVal
+      : typeof cborVal === 'string'
+        ? textEncoder.encode(cborVal)
+        : valueBytes;
+  if (!effectiveValueBytes) {
+    return { ok: false, reason: 'missing Value in IPNS V2 record', ipnsName };
+  }
+
+  const cborSeq = typeof cborMap.Sequence === 'number' ? cborMap.Sequence : seq;
+  const cborValidity = cborMap.Validity;
+  const validity =
+    cborValidity instanceof Uint8Array
+      ? new TextDecoder().decode(cborValidity)
+      : typeof cborValidity === 'string'
+        ? cborValidity
+        : validityBytes
+          ? new TextDecoder().decode(validityBytes)
+          : undefined;
+
+  const value = new TextDecoder().decode(effectiveValueBytes);
   let embeddedBytes: Uint8Array | undefined;
   if (value.startsWith('/ipfs/bafkq')) {
     try {
@@ -915,7 +1014,7 @@ export async function verifyAndDecodeIpnsV2Record(
     reason: 'ok',
     ipnsName,
     value,
-    sequence: seq,
+    sequence: cborSeq,
     validity,
     embeddedBytes,
   };
