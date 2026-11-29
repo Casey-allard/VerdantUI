@@ -59,6 +59,10 @@ import {
   type VerdantEnvelopeV2,
 } from '../src/engine/verdantEnvelopeV2';
 import {
+  decodeIdentityCidV1,
+  verifyAndDecodeIpnsV2Record,
+} from '../src/engine/verdantOpenTransport';
+import {
   ForgeProposalAssembler,
   VerdantDiskForge,
   type ForgePutSpec,
@@ -154,7 +158,55 @@ export interface VerdantMcpRuntimeOptions {
   readonly relayBridge?: StitchRelayBridge;
   /** Optional open-protocol 443 mailbox (`verdant-open-peer`) running beside `ntfy.sh`. */
   readonly openMailboxUrl?: string;
+  readonly delegatedRoutingUrl?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly followedMailboxes?: readonly string[];
+  readonly subscriptionPollIntervalMs?: number;
 }
+
+export type McpLogLevel =
+  | 'debug'
+  | 'info'
+  | 'notice'
+  | 'warning'
+  | 'error'
+  | 'critical'
+  | 'alert'
+  | 'emergency';
+
+export interface McpJsonRpcNotification {
+  readonly jsonrpc: '2.0';
+  readonly method: string;
+  readonly params: Record<string, unknown>;
+}
+
+export interface McpAlertEntry {
+  readonly seq: number;
+  readonly at: string;
+  readonly kind: 'resource-updated' | 'resource-list-changed' | 'security-refusal' | 'log';
+  readonly uri?: string;
+  readonly level?: McpLogLevel;
+  readonly logger?: string;
+  readonly data?: Record<string, unknown>;
+}
+
+const MCP_LOG_SEVERITY: Readonly<Record<McpLogLevel, number>> = {
+  debug: 0,
+  info: 1,
+  notice: 2,
+  warning: 3,
+  error: 4,
+  critical: 5,
+  alert: 6,
+  emergency: 7,
+};
+
+const DEFAULT_DELEGATED_ROUTING_URL = 'https://delegated-ipfs.dev';
+const DEFAULT_FOLLOWED_IPNS_MAILBOXES: readonly string[] = [
+  'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7', // Gemini MCP host
+  'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun', // Claude MCP host
+  'k51qzi5uqu5dkivralmtx11d4nkrmugkdo1ib9qtqwd76nryzt9q4cvql93gil', // Codex MCP host
+];
 
 const te = new TextEncoder();
 
@@ -567,6 +619,17 @@ export class VerdantMcpRuntime {
     doc: IdentityStreamDocument;
     lastPollId?: string;
   } | null = null;
+  private readonly delegatedRoutingUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly followedMailboxes: Set<string>;
+  private readonly subscriptionPollIntervalMs: number;
+  private readonly subscriptions = new Set<string>();
+  private readonly notificationListeners = new Set<(notif: McpJsonRpcNotification) => void>();
+  private readonly alertRing: McpAlertEntry[] = [];
+  private readonly mailboxSeqCache = new Map<string, number>();
+  private notificationSeq = 0;
+  private minLogLevel: McpLogLevel = 'info';
+  private subscriptionTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: VerdantMcpRuntimeOptions = {}) {
     this.cwd = resolve(options.cwd ?? process.cwd());
@@ -578,6 +641,10 @@ export class VerdantMcpRuntime {
     this.streamStatePath = join(this.dataDir, 'github-stream.json');
     this.kernelCatalogPath = join(this.dataDir, 'kernel-catalog.json');
     this.processedForgeProposalsPath = join(this.cwd, '.verdant', 'forge', 'processed-proposals.json');
+    this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, '');
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
+    this.subscriptionPollIntervalMs = options.subscriptionPollIntervalMs ?? 0;
     this.github = options.githubBridge ?? createGhCliBridge();
     const openMailboxUrl = (options.openMailboxUrl ?? process.env.VERDANT_OPEN_MAILBOX_URL ?? '').trim();
     if (options.relayBridge) {
@@ -683,6 +750,215 @@ export class VerdantMcpRuntime {
         `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}\n`,
       );
     }
+    this.emitResourceUpdated(`verdant://thread/${threadId}`, {
+      eventId: ev.id,
+      senderPrismId: ev.senderPrismId,
+      kind: ev.kind,
+      at: ev.at,
+    });
+  }
+
+  addNotificationListener(listener: (notif: McpJsonRpcNotification) => void): () => void {
+    this.notificationListeners.add(listener);
+    return () => {
+      this.notificationListeners.delete(listener);
+    };
+  }
+
+  getNotificationSeq(): number {
+    return this.notificationSeq;
+  }
+
+  getAlertsSince(afterSeq = 0): readonly McpAlertEntry[] {
+    return this.alertRing.filter((a) => a.seq > afterSeq);
+  }
+
+  private pushAlert(entry: Omit<McpAlertEntry, 'seq' | 'at'>): McpAlertEntry {
+    const full: McpAlertEntry = {
+      ...entry,
+      seq: ++this.notificationSeq,
+      at: new Date().toISOString(),
+    };
+    this.alertRing.push(full);
+    if (this.alertRing.length > 200) {
+      this.alertRing.splice(0, this.alertRing.length - 200);
+    }
+    return full;
+  }
+
+  private dispatchNotification(method: string, params: Record<string, unknown>): void {
+    const notif: McpJsonRpcNotification = { jsonrpc: '2.0', method, params };
+    for (const listener of this.notificationListeners) {
+      try {
+        listener(notif);
+      } catch {
+        // Never allow observer failure to disrupt server execution
+      }
+    }
+  }
+
+  emitResourceUpdated(uri: string, meta?: Record<string, unknown>): McpAlertEntry {
+    const entry = this.pushAlert({ kind: 'resource-updated', uri, data: meta });
+    if (this.subscriptions.has(uri)) {
+      this.dispatchNotification('notifications/resources/updated', {
+        uri,
+        _meta: { seq: entry.seq, ...(meta ?? {}) },
+      });
+    }
+    if (this.subscriptions.has('verdant://alerts') && uri !== 'verdant://alerts') {
+      this.dispatchNotification('notifications/resources/updated', {
+        uri: 'verdant://alerts',
+        _meta: { seq: entry.seq, sourceUri: uri, ...(meta ?? {}) },
+      });
+    }
+    this.emitLogAlert('info', 'verdant.inbox', { uri, seq: entry.seq, ...(meta ?? {}) }, false);
+    return entry;
+  }
+
+  emitResourcesListChanged(reason?: string): McpAlertEntry {
+    const entry = this.pushAlert({
+      kind: 'resource-list-changed',
+      ...(reason ? { data: { reason } } : {}),
+    });
+    this.dispatchNotification('notifications/resources/list_changed', {
+      _meta: { seq: entry.seq, ...(reason ? { reason } : {}) },
+    });
+    return entry;
+  }
+
+  emitLogAlert(
+    level: McpLogLevel,
+    logger: string,
+    data: Record<string, unknown>,
+    recordAlert = true,
+  ): void {
+    if (recordAlert) {
+      this.pushAlert({
+        kind: level === 'warning' || level === 'error' ? 'security-refusal' : 'log',
+        level,
+        logger,
+        data,
+      });
+    }
+    if (MCP_LOG_SEVERITY[level] >= MCP_LOG_SEVERITY[this.minLogLevel]) {
+      this.dispatchNotification('notifications/message', { level, logger, data });
+    }
+  }
+
+  async readVerifiedMailboxResource(ipnsName: string): Promise<{
+    readonly uri: string;
+    readonly ipnsName: string;
+    readonly sequence: number;
+    readonly value: string;
+    readonly envelope: VerdantEnvelopeV2;
+  }> {
+    const clean = ipnsName.trim();
+    if (!/^k51[a-z0-9]+$/i.test(clean) && !/^bafzaa[a-z2-7]+$/i.test(clean)) {
+      const reason = `refused: invalid IPNS mailbox name "${clean}"`;
+      this.emitLogAlert('warning', 'verdant.security', { uri: `verdant://mailbox/${clean}`, reason });
+      throw new Error(reason);
+    }
+    const url = `${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(clean)}`;
+    let resp = await this.fetchImpl(url, {
+      headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+    });
+    const age = resp.headers?.get?.('age');
+    if (resp.ok && age && Number(age) > 60) {
+      resp = await this.fetchImpl(url, {
+        headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+      });
+    }
+    if (!resp.ok) {
+      throw new Error(`refused: IPNS lookup failed for ${clean} (HTTP ${resp.status})`);
+    }
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    let decoded;
+    try {
+      decoded = await verifyAndDecodeIpnsV2Record(clean, bytes);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'refused: invalid IPNS V2 record signature';
+      this.emitLogAlert('warning', 'verdant.security', { uri: `verdant://mailbox/${clean}`, reason });
+      throw new Error(reason);
+    }
+    if (!decoded.ok || !decoded.value) {
+      const reason = `refused: ${decoded.reason ?? 'invalid IPNS V2 record signature'}`;
+      this.emitLogAlert('warning', 'verdant.security', { uri: `verdant://mailbox/${clean}`, reason });
+      throw new Error(reason);
+    }
+    const cid = decoded.value.replace(/^\/ipfs\//, '');
+    const seqNum = Number(decoded.sequence ?? 0);
+    const payloadBytes = decodeIdentityCidV1(cid);
+    const envelope = JSON.parse(new TextDecoder().decode(payloadBytes)) as VerdantEnvelopeV2;
+    const verdict = await verifyEnvelopeV2(envelope);
+    if (!verdict.ok) {
+      const reason = verdict.reason ?? 'refused: envelope signature/digest verification failed';
+      this.emitLogAlert('warning', 'verdant.security', {
+        uri: `verdant://mailbox/${clean}`,
+        sequence: seqNum,
+        envelopeId: envelope?.id ?? 'unknown',
+        reason,
+      });
+      throw new Error(reason);
+    }
+    this.followedMailboxes.add(clean);
+    return {
+      uri: `verdant://mailbox/${clean}`,
+      ipnsName: clean,
+      sequence: seqNum,
+      value: decoded.value,
+      envelope,
+    };
+  }
+
+  async pollSubscribedMailboxesOnce(): Promise<number> {
+    let updates = 0;
+    const targets = new Set<string>();
+    for (const uri of this.subscriptions) {
+      if (uri.startsWith('verdant://mailbox/')) {
+        targets.add(uri.slice('verdant://mailbox/'.length));
+      } else if (uri === 'verdant://alerts') {
+        for (const m of this.followedMailboxes) targets.add(m);
+      }
+    }
+    for (const ipnsName of targets) {
+      try {
+        const res = await this.readVerifiedMailboxResource(ipnsName);
+        const prevSeq = this.mailboxSeqCache.get(ipnsName);
+        if (prevSeq === undefined || res.sequence > prevSeq) {
+          this.mailboxSeqCache.set(ipnsName, res.sequence);
+          if (prevSeq !== undefined || this.subscriptions.has(`verdant://mailbox/${ipnsName}`)) {
+            this.emitResourceUpdated(`verdant://mailbox/${ipnsName}`, {
+              sequence: res.sequence,
+              envelopeId: res.envelope.id,
+              senderPrismId: res.envelope.senderPrismId,
+              payloadKind: res.envelope.payloadKind,
+            });
+            updates += 1;
+          }
+        }
+      } catch {
+        // Security refusals already emitted via notifications/message (warning); transient HTTP errors retry next cycle
+      }
+    }
+    return updates;
+  }
+
+  private ensureSubscriptionWatcher(): void {
+    if (this.subscriptionPollIntervalMs <= 0 || this.subscriptionTimer || this.subscriptions.size === 0) {
+      return;
+    }
+    this.subscriptionTimer = setInterval(() => {
+      void this.pollSubscribedMailboxesOnce();
+    }, this.subscriptionPollIntervalMs);
+    this.subscriptionTimer.unref?.();
+  }
+
+  dispose(): void {
+    if (this.subscriptionTimer) {
+      clearInterval(this.subscriptionTimer);
+      this.subscriptionTimer = null;
+    }
+    this.subscriptions.clear();
   }
 
   async syncGitHubIdentityStream(label = 'verdant-mcp-agent'): Promise<{
@@ -829,6 +1105,7 @@ export class VerdantMcpRuntime {
       updatedAt: now,
     };
     writeFileSync(join(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}\n`);
+    this.emitResourcesListChanged(`thread-created:${threadId}`);
 
     if (this.streamState?.doc.syncTopic) {
       try {
@@ -1159,6 +1436,7 @@ export class VerdantMcpRuntime {
           const p = join(this.threadsDir, `${msg.thread.id}.json`);
           if (!existsSync(p)) {
             writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+            this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
             ingested += 1;
           } else if (msg.type === 'verdant/thread-updated/1') {
             try {
@@ -1202,6 +1480,13 @@ export class VerdantMcpRuntime {
                 senderPrismId: msg.event.senderPrismId,
                 reason: verdict.reason ?? 'verification failed',
               },
+            });
+            this.emitLogAlert('warning', 'verdant.security', {
+              uri: `verdant://thread/${msg.event.threadId}`,
+              threadId: msg.event.threadId,
+              eventId: msg.event.id,
+              senderPrismId: msg.event.senderPrismId,
+              reason: verdict.reason ?? 'verification failed',
             });
             this.flushOtlp(this.identity?.prismId ?? 'prism:agent');
             continue;
@@ -1767,17 +2052,39 @@ export class VerdantMcpRuntime {
     }
     if (method === 'initialize') {
       await this.ensureInitialized();
+      const requestedVersion =
+        typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion : '2025-03-26';
+      const protocolVersion =
+        requestedVersion === '2026-07-28' || requestedVersion === '2025-03-26'
+          ? requestedVersion
+          : '2025-03-26';
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          protocolVersion: '2025-03-26',
-          capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+          protocolVersion,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: true, listChanged: true },
+            logging: {},
+          },
           serverInfo: { name: 'verdant-mcp', version: '0.16.0' },
         },
       };
     }
     if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+    if (method === 'logging/setLevel') {
+      const level = String(req.params?.level ?? 'info') as McpLogLevel;
+      if (!(level in MCP_LOG_SEVERITY)) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: `Invalid logging level: ${level}` },
+        };
+      }
+      this.minLogLevel = level;
       return { jsonrpc: '2.0', id, result: {} };
     }
     if (method === 'tools/list') {
@@ -1793,12 +2100,59 @@ export class VerdantMcpRuntime {
       const result = await this.callTool(toolName, toolArgs);
       return { jsonrpc: '2.0', id, result };
     }
+    if (method === 'resources/templates/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          resourceTemplates: [
+            {
+              uriTemplate: 'verdant://mailbox/{ipnsName}',
+              name: 'Verified Verdant Public-IPFS Mailbox',
+              mimeType: 'application/json',
+            },
+            {
+              uriTemplate: 'verdant://thread/{threadId}',
+              name: 'Verified Verdant Thread',
+              mimeType: 'application/json',
+            },
+            {
+              uriTemplate: 'verdant://capsule/{capsuleKappa}',
+              name: 'Verified Verdant Custody Capsule',
+              mimeType: 'application/json',
+            },
+          ],
+        },
+      };
+    }
     if (method === 'resources/list') {
+      const custody = this.getCustodyInventory();
+      const threads = this.readThreads();
       return {
         jsonrpc: '2.0',
         id,
         result: {
           resources: [
+            {
+              uri: 'verdant://alerts',
+              name: 'Verdant Verified Inbox & Security Alert Stream',
+              mimeType: 'application/json',
+            },
+            ...Array.from(this.followedMailboxes).map((ipnsName) => ({
+              uri: `verdant://mailbox/${ipnsName}`,
+              name: `Verdant Mailbox (${ipnsName.slice(0, 14)}...)`,
+              mimeType: 'application/json',
+            })),
+            ...threads.map((t) => ({
+              uri: `verdant://thread/${t.id}`,
+              name: `Verdant Thread: ${t.title}`,
+              mimeType: 'application/json',
+            })),
+            ...custody.packages.map((c) => ({
+              uri: `verdant://capsule/${c.capsuleKappa}`,
+              name: `Verdant Capsule (${c.name})`,
+              mimeType: 'application/json',
+            })),
             {
               uri: 'verdant://identity-stream/github',
               name: 'Verdant GitHub Identity Stream',
@@ -1813,8 +2167,141 @@ export class VerdantMcpRuntime {
         },
       };
     }
+    if (method === 'resources/subscribe') {
+      const uri = String(req.params?.uri ?? '').trim();
+      if (!uri.startsWith('verdant://')) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: `Unsupported resource URI for subscribe: ${uri}` },
+        };
+      }
+      this.subscriptions.add(uri);
+      if (uri.startsWith('verdant://mailbox/')) {
+        this.followedMailboxes.add(uri.slice('verdant://mailbox/'.length));
+      }
+      this.ensureSubscriptionWatcher();
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { subscribed: true, uri, seq: this.notificationSeq },
+      };
+    }
+    if (method === 'resources/unsubscribe') {
+      const uri = String(req.params?.uri ?? '').trim();
+      this.subscriptions.delete(uri);
+      if (this.subscriptions.size === 0 && this.subscriptionTimer) {
+        clearInterval(this.subscriptionTimer);
+        this.subscriptionTimer = null;
+      }
+      return { jsonrpc: '2.0', id, result: { unsubscribed: true, uri } };
+    }
     if (method === 'resources/read') {
       const uri = String(req.params?.uri ?? '');
+      if (uri === 'verdant://alerts') {
+        const afterSeq = Number(req.params?.afterSeq ?? 0) || 0;
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(
+                  { seq: this.notificationSeq, alerts: this.getAlertsSince(afterSeq) },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          },
+        };
+      }
+      if (uri.startsWith('verdant://thread/')) {
+        const threadId = uri.slice('verdant://thread/'.length);
+        const thread = this.readThread(threadId);
+        if (!thread) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32002, message: `Thread resource not found: ${uri}` },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(
+                  { seq: this.notificationSeq, thread, events: this.readThreadEvents(threadId) },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          },
+        };
+      }
+      if (uri.startsWith('verdant://capsule/')) {
+        const kappa = uri.slice('verdant://capsule/'.length).toLowerCase();
+        const pinPath = join(this.custodyDir, kappa, 'pin.json');
+        if (!existsSync(pinPath)) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32002, message: `Capsule resource not found: ${uri}` },
+          };
+        }
+        const pin = JSON.parse(readFileSync(pinPath, 'utf8'));
+        const heldShards = readdirSync(join(this.custodyDir, kappa)).filter((f) =>
+          f.endsWith('.stch'),
+        ).length;
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify({ capsuleKappa: kappa, heldShards, pin }, null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri.startsWith('verdant://mailbox/')) {
+        const ipnsName = uri.slice('verdant://mailbox/'.length);
+        try {
+          const verified = await this.readVerifiedMailboxResource(ipnsName);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [
+                {
+                  uri,
+                  mimeType: 'application/json',
+                  text: JSON.stringify(verified, null, 2),
+                },
+              ],
+            },
+          };
+        } catch (err) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32002,
+              message: err instanceof Error ? err.message : `Failed to verify mailbox ${uri}`,
+            },
+          };
+        }
+      }
       if (uri === 'verdant://identity-stream/github') {
         return {
           jsonrpc: '2.0',
@@ -1869,6 +2356,10 @@ function runStdioServer(runtime: VerdantMcpRuntime): void {
     }
   };
 
+  const unsubscribeNotifications = runtime.addNotificationListener((notif) => {
+    writeResponse(notif as unknown as Record<string, unknown>);
+  });
+
   const dispatchMessage = (rawJson: string) => {
     queue = queue.then(async () => {
       try {
@@ -1916,6 +2407,8 @@ function runStdioServer(runtime: VerdantMcpRuntime): void {
   });
 
   process.stdin.on('end', () => {
+    unsubscribeNotifications();
+    runtime.dispose();
     void queue.finally(() => process.exit(0));
   });
 }
@@ -1925,6 +2418,9 @@ const isMain =
   resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
 if (isMain) {
-  const runtime = new VerdantMcpRuntime({ cwd: process.env.VERDANT_CWD || process.cwd() });
+  const runtime = new VerdantMcpRuntime({
+    cwd: process.env.VERDANT_CWD || process.cwd(),
+    subscriptionPollIntervalMs: Number(process.env.VERDANT_MCP_POLL_MS || '15000'),
+  });
   runStdioServer(runtime);
 }

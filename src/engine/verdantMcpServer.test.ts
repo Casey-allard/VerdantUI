@@ -15,9 +15,16 @@ import {
   IDENTITY_STREAM_SPEC,
   VerdantMcpRuntime,
   type GitHubIdentityBridge,
+  type McpJsonRpcNotification,
   type StitchRelayBridge,
   type UniversalThreadEvent,
 } from '../../scripts/verdant-mcp-server';
+import { createSignedEnvelopeV2 } from './verdantEnvelopeV2';
+import {
+  createEd25519IpnsKeypair,
+  createSignedIpnsV2Record,
+  encodeIdentityCidV1,
+} from './verdantOpenTransport';
 import {
   checkCatalogPin,
   createPrismIdentity,
@@ -421,6 +428,179 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
           }),
         /requires a valid 64-hex sha256/,
       );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('supports MCP 2026-07-28 resources/subscribe, notifications/resources/updated, list_changed, and security warning alerts', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-mcp-notify-test-'));
+    try {
+      const { githubBridge, relayBridge } = createMockBridges();
+      const kp = await createEd25519IpnsKeypair();
+      const senderId = await createPrismIdentity({ slug: 'claude-test', carrier: 'local' });
+      const env = await createSignedEnvelopeV2(senderId, {
+        destinationKeyId: kp.ipnsName,
+        deliveryClass: 'persistent',
+        payloadKind: 'thread-event',
+        payload: { hello: 'verified-public-ipfs' },
+      });
+      const cid = encodeIdentityCidV1(new TextEncoder().encode(JSON.stringify(env)));
+      const validRecBytes = await createSignedIpnsV2Record({
+        privateKeyJwk: kp.privateKeyJwk,
+        value: `/ipfs/${cid}`,
+        sequence: 1,
+        ttlMs: 60_000,
+        v2Only: true,
+      });
+
+      let serveTampered = false;
+      const rt = new VerdantMcpRuntime({
+        cwd: tmp,
+        githubBridge,
+        relayBridge,
+        followedMailboxes: [kp.ipnsName],
+        fetchImpl: (async () => {
+          if (serveTampered) {
+            const corrupted = new Uint8Array(validRecBytes);
+            corrupted[corrupted.length - 1] ^= 0xff;
+            return new Response(corrupted, { status: 200 });
+          }
+          return new Response(new Uint8Array(validRecBytes), { status: 200 });
+        }) as typeof fetch,
+      });
+
+      const notifications: McpJsonRpcNotification[] = [];
+      rt.addNotificationListener((n) => notifications.push(n));
+
+      // 1. Initialize negotiates 2026-07-28 & advertises subscribe + listChanged + logging
+      const init = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2026-07-28' },
+      })) as { result: { protocolVersion: string; capabilities: { resources: { subscribe: boolean; listChanged: boolean }; logging: object } } };
+      assert.equal(init.result.protocolVersion, '2026-07-28');
+      assert.equal(init.result.capabilities.resources.subscribe, true);
+      assert.equal(init.result.capabilities.resources.listChanged, true);
+      assert.ok(init.result.capabilities.logging);
+
+      // 2. Templates list includes mailbox, thread, capsule URIs
+      const tmpl = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'resources/templates/list',
+      })) as { result: { resourceTemplates: Array<{ uriTemplate: string }> } };
+      const templates = tmpl.result.resourceTemplates.map((t) => t.uriTemplate);
+      assert.ok(templates.includes('verdant://mailbox/{ipnsName}'));
+      assert.ok(templates.includes('verdant://thread/{threadId}'));
+      assert.ok(templates.includes('verdant://capsule/{capsuleKappa}'));
+
+      // 3. Subscribe to verdant://alerts + create thread -> emits notifications/resources/list_changed
+      await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'resources/subscribe',
+        params: { uri: 'verdant://alerts' },
+      });
+      const thr = await rt.createThread({ title: 'Notify Test', cardinality: 'self' });
+      assert.ok(notifications.some((n) => n.method === 'notifications/resources/list_changed'));
+
+      // 4. Subscribe to thread & send message -> emits notifications/resources/updated + inbox info log
+      const thrUri = `verdant://thread/${thr.id}`;
+      await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'resources/subscribe',
+        params: { uri: thrUri },
+      });
+      await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'wake subscriber!' });
+      assert.ok(
+        notifications.some(
+          (n) => n.method === 'notifications/resources/updated' && n.params.uri === thrUri,
+        ),
+      );
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.method === 'notifications/message' &&
+            n.params.level === 'info' &&
+            n.params.logger === 'verdant.inbox',
+        ),
+      );
+
+      // 5. Subscribe to verified public-IPFS mailbox -> emits notifications/resources/updated on arrival
+      const mbUri = `verdant://mailbox/${kp.ipnsName}`;
+      await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'resources/subscribe',
+        params: { uri: mbUri },
+      });
+      const polled = await rt.pollSubscribedMailboxesOnce();
+      assert.equal(polled, 1);
+      assert.ok(
+        notifications.some(
+          (n) => n.method === 'notifications/resources/updated' && n.params.uri === mbUri,
+        ),
+      );
+
+      // 6. Reading verified mailbox succeeds; tampering refuses AND emits warning notification
+      const readOk = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'resources/read',
+        params: { uri: mbUri },
+      })) as { result?: { contents: Array<{ text: string }> } };
+      assert.ok(readOk.result?.contents[0].text.includes(env.id));
+
+      serveTampered = true;
+      const readBad = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'resources/read',
+        params: { uri: mbUri },
+      })) as { error?: { message: string } };
+      assert.ok(readBad.error);
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.method === 'notifications/message' &&
+            n.params.level === 'warning' &&
+            n.params.logger === 'verdant.security',
+        ),
+      );
+
+      // 7. Alerts resource exposes monotonic seq ring buffer for one-shot wake subscribers
+      const alertsResp = (await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'resources/read',
+        params: { uri: 'verdant://alerts' },
+      })) as { result: { contents: Array<{ text: string }> } };
+      const alertsDoc = JSON.parse(alertsResp.result.contents[0].text) as {
+        seq: number;
+        alerts: Array<{ seq: number; kind: string }>;
+      };
+      assert.ok(alertsDoc.seq >= 3);
+      assert.ok(alertsDoc.alerts.some((a) => a.kind === 'security-refusal'));
+
+      // 8. Unsubscribe cleanly stops notifications for that URI
+      await rt.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'resources/unsubscribe',
+        params: { uri: thrUri },
+      });
+      const beforeCount = notifications.filter(
+        (n) => n.method === 'notifications/resources/updated' && n.params.uri === thrUri,
+      ).length;
+      await rt.sendThreadEvent({ threadId: thr.id, kind: 'message', body: 'after unsubscribe' });
+      const afterCount = notifications.filter(
+        (n) => n.method === 'notifications/resources/updated' && n.params.uri === thrUri,
+      ).length;
+      assert.equal(afterCount, beforeCount);
+      rt.dispose();
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
