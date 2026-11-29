@@ -1250,7 +1250,7 @@ export class VerdantMessagingStore {
     const baseUrl =
       typeof window !== 'undefined'
         ? `${window.location.origin}${window.location.pathname}`
-        : 'https://afflom.github.io/VerdantUI/';
+        : 'verdant://invite';
     return encodeContactInviteUrl(baseUrl, card);
   }
 

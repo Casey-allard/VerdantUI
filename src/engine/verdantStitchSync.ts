@@ -15,6 +15,7 @@
 
 import { createPrismIdentity, type PrismInstanceIdentity } from './stitchKernelCustody';
 import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
+import { createSignedEnvelopeV2, verifyEnvelopeV2, type VerdantEnvelopeV2 } from './verdantEnvelopeV2';
 
 export type StitchThreadCardinality = 'self' | 'dyadic' | 'multi-party';
 export type StitchEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
@@ -58,6 +59,8 @@ export interface StitchStreamConfig {
   readonly handle: string;
   readonly syncTopic: string;
   readonly relayUrl: string;
+  /** Optional open-protocol 443 mailbox (`verdant-open-peer` / `verdant/envelope/2`) running beside `relayUrl`. */
+  readonly openMailboxUrl?: string;
 }
 
 export interface StitchSpacePolicy {
@@ -295,10 +298,13 @@ export class VerdantStitchSyncClient {
   private listeners = new Set<() => void>();
   private kernelSignalListeners = new Set<(sig: StitchKernelSignal) => void>();
   private es: EventSource | null = null;
+  private openEs: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
   private lastNtfyId: string | null = null;
+  private lastOpenMailboxSeq = 0;
+  private openMailboxSeenNonces = new Set<string>();
   private lastSseActivityMs = 0;
   private activeConfig: StitchStreamConfig | null = null;
   private activeIdentity: PrismInstanceIdentity | null = null;
@@ -433,16 +439,18 @@ export class VerdantStitchSyncClient {
     if (this.started || typeof window === 'undefined') return;
     this.started = true;
 
-    // 1. Check URL hash params (`#sync=prism-sync-...&handle=afflom`) for 1-click Identity Stream pairing
+    // 1. Check URL hash params (`#sync=prism-sync-...&handle=afflom&mailbox=https://...`) for 1-click pairing
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const hashTopic = hashParams.get('sync');
     const hashHandle = hashParams.get('handle') || 'afflom';
+    const hashMailbox = hashParams.get('mailbox') || undefined;
     if (hashTopic && /^prism-sync-[0-9a-f]{12,64}$/.test(hashTopic)) {
       await this.connect({
-        provider: 'github',
+        provider: hashMailbox ? 'direct' : 'github',
         handle: hashHandle,
         syncTopic: hashTopic,
         relayUrl: DEFAULT_RELAY,
+        ...(hashMailbox ? { openMailboxUrl: hashMailbox } : {}),
       });
       return;
     }
@@ -471,6 +479,9 @@ export class VerdantStitchSyncClient {
       handle: config.handle.trim() || 'afflom',
       syncTopic: cleanTopic,
       relayUrl: (config.relayUrl || DEFAULT_RELAY).replace(/\/+$/, ''),
+      ...(config.openMailboxUrl?.trim()
+        ? { openMailboxUrl: config.openMailboxUrl.trim().replace(/\/+$/, '') }
+        : {}),
     };
     const id = await this.ensureIdentity(normalized.handle);
     const localThumb = p256KeyThumbprint(id.publicKeyJwk);
@@ -492,6 +503,8 @@ export class VerdantStitchSyncClient {
     this.clearTimers();
     this.es?.close();
     this.es = null;
+    this.openEs?.close();
+    this.openEs = null;
     this.emit({
       connecting: true,
       connected: false,
@@ -561,6 +574,97 @@ export class VerdantStitchSyncClient {
     } catch {
       // Offline tolerance
     }
+
+    // Dual-transport catch-up: also poll open-protocol verdant/envelope/2 mailbox if configured
+    if (cfg.openMailboxUrl) {
+      try {
+        const mUrl = `${cfg.openMailboxUrl}/mailbox/${encodeURIComponent(cfg.syncTopic)}?since=${this.lastOpenMailboxSeq}`;
+        const mRes = await fetch(mUrl, { cache: 'no-store' });
+        if (mRes.ok) {
+          const data = (await mRes.json()) as {
+            records?: Array<{ seq?: number; envelope?: VerdantEnvelopeV2 }>;
+          };
+          for (const rec of data.records ?? []) {
+            if (typeof rec.seq === 'number' && rec.seq > this.lastOpenMailboxSeq) {
+              this.lastOpenMailboxSeq = rec.seq;
+            }
+            if (!rec.envelope) continue;
+            const env = rec.envelope;
+            this.ingestQueue = this.ingestQueue
+              .then(async () => {
+                await this.ingestOpenMailboxEnvelope(env);
+              })
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // Offline tolerance
+      }
+    }
+  }
+
+  private async ingestOpenMailboxEnvelope(rawEnvelope: unknown): Promise<void> {
+    const verdict = await verifyEnvelopeV2(rawEnvelope, {
+      seenNonces: this.openMailboxSeenNonces,
+    });
+    if (!verdict.ok) {
+      this.emit({
+        refusedCount: this.snapshot.refusedCount + 1,
+        lastRefusal: `open-mailbox(${verdict.code}): ${verdict.reason}`,
+      });
+      return;
+    }
+    const relayPayload = (verdict.envelope.payload as { relayPayload?: StitchRelayPayload })
+      ?.relayPayload;
+    if (relayPayload && typeof relayPayload === 'object') {
+      await this.ingestRelayMessage(relayPayload);
+    }
+  }
+
+  private async publishToTransports(
+    cfg: StitchStreamConfig,
+    id: PrismInstanceIdentity,
+    payload: StitchRelayPayload,
+    deliveryClass: 'ephemeral' | 'persistent' = 'persistent',
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    const tasks: Array<Promise<{ ok: boolean; err?: string }>> = [];
+
+    if (cfg.relayUrl) {
+      tasks.push(
+        fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(payload),
+        })
+          .then((res) => (res.ok ? { ok: true } : { ok: false, err: `Relay HTTP ${res.status}` }))
+          .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'Relay send failed' })),
+      );
+    }
+
+    if (cfg.openMailboxUrl) {
+      tasks.push(
+        createSignedEnvelopeV2(id, {
+          destinationKeyId: cfg.syncTopic,
+          payloadKind: payload.type === 'verdant/kernel-signal/1' ? 'jsep-offer' : 'thread-event',
+          deliveryClass,
+          payload: { relayPayload: payload },
+        })
+          .then((envelope) =>
+            fetch(`${cfg.openMailboxUrl}/mailbox/envelope`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              body: JSON.stringify(envelope),
+            }),
+          )
+          .then((res) => (res.ok ? { ok: true } : { ok: false, err: `Open mailbox HTTP ${res.status}` }))
+          .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'Open mailbox failed' })),
+      );
+    }
+
+    if (tasks.length === 0) return { ok: false, error: 'No transport configured.' };
+    const results = await Promise.all(tasks);
+    if (results.some((r) => r.ok)) return { ok: true };
+    return { ok: false, error: results.map((r) => r.err).filter(Boolean).join('; ') || 'Send failed.' };
   }
 
   private scheduleReconnect(): void {
@@ -632,6 +736,37 @@ export class VerdantStitchSyncClient {
       }
     };
 
+    // Open-protocol verdant/envelope/2 mailbox live SSE stream beside ntfy
+    this.openEs?.close();
+    this.openEs = null;
+    if (normalized.openMailboxUrl) {
+      const openUrl = `${normalized.openMailboxUrl}/mailbox/${encodeURIComponent(normalized.syncTopic)}/stream?since=${this.lastOpenMailboxSeq}`;
+      const openEs = new EventSource(openUrl);
+      this.openEs = openEs;
+      openEs.onopen = () => {
+        this.lastSseActivityMs = Date.now();
+        this.emit({ connected: true, connecting: false, error: null });
+      };
+      openEs.onmessage = (evt: MessageEvent<string>) => {
+        this.lastSseActivityMs = Date.now();
+        try {
+          const rec = JSON.parse(evt.data) as { seq?: number; envelope?: VerdantEnvelopeV2 };
+          if (typeof rec.seq === 'number' && rec.seq > this.lastOpenMailboxSeq) {
+            this.lastOpenMailboxSeq = rec.seq;
+          }
+          if (!rec.envelope) return;
+          const env = rec.envelope;
+          this.ingestQueue = this.ingestQueue
+            .then(async () => {
+              await this.ingestOpenMailboxEnvelope(env);
+            })
+            .catch(() => {});
+        } catch {
+          // Ignore non-JSON frames
+        }
+      };
+    }
+
     // Keepalive watchdog: ntfy sends keepalive every ~30s; if silent > 65s while visible, reconnect cleanly
     this.watchdogTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
@@ -647,8 +782,12 @@ export class VerdantStitchSyncClient {
     this.activeConfig = null;
     this.activeIdentity = null;
     this.lastNtfyId = null;
+    this.lastOpenMailboxSeq = 0;
+    this.openMailboxSeenNonces.clear();
     this.es?.close();
     this.es = null;
+    this.openEs?.close();
+    this.openEs = null;
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(STORAGE_CONFIG_KEY);
     }
@@ -929,12 +1068,8 @@ export class VerdantStitchSyncClient {
     };
 
     try {
-      const res = await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ type: 'verdant/thread-event/1', event }),
-      });
-      if (!res.ok) return { ok: false, error: `Relay rejected message (HTTP ${res.status})` };
+      const pub = await this.publishToTransports(cfg, id, { type: 'verdant/thread-event/1', event });
+      if (!pub.ok) return { ok: false, error: pub.error ?? 'Relay rejected message' };
       await this.ingestRelayMessage({ type: 'verdant/thread-event/1', event });
       return { ok: true, event };
     } catch (err) {

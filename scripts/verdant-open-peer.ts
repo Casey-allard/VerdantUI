@@ -2,7 +2,7 @@
 /**
  * Verdant Open-Protocol Peer Service (`scripts/verdant-open-peer.ts`)
  *
- * Zero-dependency self-hosted desktop peer speaking strictly open-internet protocols:
+ * Zero-dependency self-hosted MCP host peer speaking strictly open-internet protocols:
  *   1. IPFS Trustless Gateway API:
  *        - `GET /ipfs/<cid>?format=raw`  (`application/vnd.ipld.raw`)
  *        - `GET /ipfs/<cid>?format=car`  (`application/vnd.ipld.car`, CARv1)
@@ -119,6 +119,7 @@ export async function startVerdantOpenPeerServer(
 
   const seenNonces = new Set<string>();
   const mailboxes = new Map<string, MailboxRecord[]>();
+  const topicFrames = new Map<string, Array<{ id: string; bytesBase64: string; at: number }>>();
   const sseSubscribers = new Map<string, Set<ServerResponse>>();
   let globalSeq = 0;
 
@@ -350,6 +351,40 @@ export async function startVerdantOpenPeerServer(
         .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         .end(JSON.stringify({ ok: true, destinationKeyId: dest, since, records: existing }));
       return;
+    }
+
+    // 6. prism/identity/4 Open Mailbox Bus Topics: POST/GET /verdant/v2/mailbox/topic/<topic>
+    if (url.pathname.startsWith('/verdant/v2/mailbox/topic/')) {
+      const topic = decodeURIComponent(url.pathname.slice('/verdant/v2/mailbox/topic/'.length));
+      if (!topic || topic.length > 256) {
+        res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, reason: 'invalid topic' }));
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const body = await readRequestBody(req, 512 * 1024);
+          const parsed = JSON.parse(body.toString('utf8')) as { bytesBase64?: unknown };
+          if (typeof parsed.bytesBase64 !== 'string' || parsed.bytesBase64.length === 0) {
+            res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, reason: 'missing bytesBase64' }));
+            return;
+          }
+          const list = topicFrames.get(topic) ?? [];
+          const id = `tf-${++globalSeq}`;
+          list.push({ id, bytesBase64: parsed.bytesBase64, at: Date.now() });
+          if (list.length > 256) list.splice(0, list.length - 256);
+          topicFrames.set(topic, list);
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, id }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, reason: err instanceof Error ? err.message : String(err) }));
+        }
+        return;
+      }
+      if (req.method === 'GET') {
+        res
+          .writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          .end(JSON.stringify({ ok: true, topic, frames: topicFrames.get(topic) ?? [] }));
+        return;
+      }
     }
 
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');

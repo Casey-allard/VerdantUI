@@ -54,6 +54,11 @@ import {
   verifyStitchThreadEvent,
 } from '../src/engine/verdantStitchSync';
 import {
+  createSignedEnvelopeV2,
+  verifyEnvelopeV2,
+  type VerdantEnvelopeV2,
+} from '../src/engine/verdantEnvelopeV2';
+import {
   ForgeProposalAssembler,
   VerdantDiskForge,
   type ForgePutSpec,
@@ -147,6 +152,8 @@ export interface VerdantMcpRuntimeOptions {
   readonly holoPath?: string;
   readonly githubBridge?: GitHubIdentityBridge;
   readonly relayBridge?: StitchRelayBridge;
+  /** Optional open-protocol 443 mailbox (`verdant-open-peer`) running beside `ntfy.sh`. */
+  readonly openMailboxUrl?: string;
 }
 
 const te = new TextEncoder();
@@ -252,6 +259,83 @@ function createNtfyStitchRelayBridge(baseUrl = STITCH_RELAY_URL): StitchRelayBri
         }
       }
       return items;
+    },
+  };
+}
+
+export function createOpenMailboxRelayBridge(
+  openMailboxUrl: string,
+  getIdentity: () => Promise<PrismInstanceIdentity>,
+): StitchRelayBridge {
+  const base = openMailboxUrl.replace(/\/+$/, '');
+  const seenNonces = new Set<string>();
+  let lastSeq = 0;
+
+  return {
+    async publish(topic, payload) {
+      const id = await getIdentity();
+      const envelope = await createSignedEnvelopeV2(id, {
+        destinationKeyId: topic,
+        payloadKind: 'thread-event',
+        deliveryClass: 'persistent',
+        payload: { relayPayload: payload },
+      });
+      const res = await fetch(`${base}/mailbox/envelope`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify(envelope),
+      });
+      if (!res.ok) {
+        throw new Error(`refused: open mailbox publish HTTP ${res.status}`);
+      }
+    },
+    async poll(topic, since) {
+      const seqParam = since && /^\d+$/.test(since) ? Number(since) : lastSeq;
+      const url = `${base}/mailbox/${encodeURIComponent(topic)}?since=${seqParam}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        records?: Array<{ seq?: number; cid?: string; envelope?: VerdantEnvelopeV2 }>;
+      };
+      const items: Array<{ id: string; data: unknown }> = [];
+      for (const rec of data.records ?? []) {
+        if (typeof rec.seq === 'number' && rec.seq > lastSeq) lastSeq = rec.seq;
+        if (!rec.envelope) continue;
+        const verdict = await verifyEnvelopeV2(rec.envelope, { seenNonces });
+        if (!verdict.ok) continue;
+        const relayPayload = (verdict.envelope.payload as { relayPayload?: unknown })?.relayPayload;
+        if (relayPayload !== undefined) {
+          items.push({ id: rec.cid ?? `om-${rec.seq ?? items.length}`, data: relayPayload });
+        }
+      }
+      return items;
+    },
+  };
+}
+
+export function createDualStitchRelayBridge(bridges: readonly StitchRelayBridge[]): StitchRelayBridge {
+  return {
+    async publish(topic, payload) {
+      const settled = await Promise.allSettled(bridges.map((b) => b.publish(topic, payload)));
+      if (!settled.some((r) => r.status === 'fulfilled')) {
+        const firstErr = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+        throw firstErr?.reason ?? new Error('refused: all relay bridges failed to publish');
+      }
+    },
+    async poll(topic, since) {
+      const lists = await Promise.all(bridges.map((b) => b.poll(topic, since).catch(() => [])));
+      const seen = new Set<string>();
+      const merged: Array<{ id: string; data: unknown }> = [];
+      for (const list of lists) {
+        for (const item of list) {
+          const eventId =
+            (item.data as { event?: { id?: string } } | null)?.event?.id ?? item.id;
+          if (seen.has(eventId)) continue;
+          seen.add(eventId);
+          merged.push(item);
+        }
+      }
+      return merged;
     },
   };
 }
@@ -495,7 +579,17 @@ export class VerdantMcpRuntime {
     this.kernelCatalogPath = join(this.dataDir, 'kernel-catalog.json');
     this.processedForgeProposalsPath = join(this.cwd, '.verdant', 'forge', 'processed-proposals.json');
     this.github = options.githubBridge ?? createGhCliBridge();
-    this.relay = options.relayBridge ?? createNtfyStitchRelayBridge();
+    const openMailboxUrl = (options.openMailboxUrl ?? process.env.VERDANT_OPEN_MAILBOX_URL ?? '').trim();
+    if (options.relayBridge) {
+      this.relay = options.relayBridge;
+    } else if (openMailboxUrl) {
+      this.relay = createDualStitchRelayBridge([
+        createOpenMailboxRelayBridge(openMailboxUrl, () => this.ensureInitialized()),
+        createNtfyStitchRelayBridge(),
+      ]);
+    } else {
+      this.relay = createNtfyStitchRelayBridge();
+    }
     this.bus = new ObserverStreamBus();
     this.holoHost = new VerdantHoloHost(this.bus);
     mkdirSync(this.threadsDir, { recursive: true });

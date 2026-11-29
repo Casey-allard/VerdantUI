@@ -22,6 +22,18 @@ import {
 import { getVerdantHostingPeer } from '../engine/verdantHostingPeer';
 import { getVerdantMessagingStore } from '../engine/verdantMessagingStore';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
+import {
+  approveGatewayLink,
+  completeGatewayLink,
+  createGatewayLinkOffer,
+  createSovereignPrismIdentity,
+  requestGatewayLink,
+  type GatewayLinkJoinBundle,
+  type GatewayLinkOfferBundle,
+  type PrismLinkRequest,
+  type PrismLinkResponse,
+  type PrismSession,
+} from '../engine/verdantIdentityV4';
 
 const IDENTITY_STORAGE_KEY = 'verdant-ui:device-identity:v1';
 
@@ -55,6 +67,15 @@ export const DeviceSyncSection: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [hostingBusy, setHostingBusy] = useState(false);
   const [peerPanelOpen, setPeerPanelOpen] = useState(false);
+  const [linkPanelOpen, setLinkPanelOpen] = useState(false);
+  const [linkSession, setLinkSession] = useState<PrismSession | null>(null);
+  const [linkOffer, setLinkOffer] = useState<GatewayLinkOfferBundle | null>(null);
+  const [linkJoin, setLinkJoin] = useState<GatewayLinkJoinBundle | null>(null);
+  const [incomingOfferUri, setIncomingOfferUri] = useState('');
+  const [incomingJoinRequest, setIncomingJoinRequest] = useState('');
+  const [confirmDigits, setConfirmDigits] = useState('');
+  const [linkReplyText, setLinkReplyText] = useState('');
+  const [incomingLinkReply, setIncomingLinkReply] = useState('');
   const [localInvite, setLocalInvite] = useState('');
   const [remoteInvite, setRemoteInvite] = useState('');
   const custodyRef = useRef<KernelCustody | null>(null);
@@ -150,6 +171,64 @@ export const DeviceSyncSection: React.FC = () => {
       return;
     }
     setStatusMessage('Personal sync code rotated. Any older shared sync link no longer works.');
+  };
+
+  const handleStartLinkOffer = async () => {
+    try {
+      const session = linkSession ?? (await createSovereignPrismIdentity({ deviceClass: 'browser' }));
+      setLinkSession(session);
+      const bundle = await createGatewayLinkOffer(session, { role: 'member' });
+      setLinkOffer(bundle);
+      setLinkReplyText('');
+      setStatusMessage(
+        'One-time link ready. Paste it on the new site — never type a recovery file into an untrusted site.',
+      );
+    } catch {
+      setStatusMessage('Could not create a device link offer right now.');
+    }
+  };
+
+  const handleJoinFromOffer = async () => {
+    if (!incomingOfferUri.trim()) return;
+    try {
+      const join = await requestGatewayLink(incomingOfferUri.trim(), { deviceClass: 'browser' });
+      setLinkJoin(join);
+      setStatusMessage(
+        `Match this 6-digit code (${join.confirmCode}) on your trusted device and paste its approval reply below.`,
+      );
+    } catch {
+      setStatusMessage('That link code is invalid or expired.');
+    }
+  };
+
+  const handleApproveJoin = async () => {
+    if (!linkSession || !linkOffer || !incomingJoinRequest.trim() || !confirmDigits.trim()) return;
+    try {
+      const req = JSON.parse(incomingJoinRequest.trim()) as PrismLinkRequest;
+      const { session, response } = await approveGatewayLink(
+        linkSession,
+        linkOffer.pending,
+        req,
+        confirmDigits.trim(),
+      );
+      setLinkSession(session);
+      setLinkReplyText(JSON.stringify(response));
+      setStatusMessage('New site approved. Paste the approval reply onto the new site to finish linking.');
+    } catch {
+      setStatusMessage('Approval refused — verify the 6-digit code matches the new site.');
+    }
+  };
+
+  const handleFinishLink = async () => {
+    if (!linkJoin || !incomingLinkReply.trim()) return;
+    try {
+      const reply = JSON.parse(incomingLinkReply.trim()) as PrismLinkResponse;
+      const linked = await completeGatewayLink(linkJoin.device, linkJoin.offer, reply);
+      setLinkSession(linked);
+      setStatusMessage('This site is now linked to your portable identity with its own local device key.');
+    } catch {
+      setStatusMessage('Could not complete linking — check the approval reply.');
+    }
   };
 
   const handleCopyId = async () => {
@@ -426,6 +505,15 @@ export const DeviceSyncSection: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setLinkPanelOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-100/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>{linkPanelOpen ? 'Hide site linking' : 'Link another site'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setPeerPanelOpen((v) => !v)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
           >
@@ -433,6 +521,140 @@ export const DeviceSyncSection: React.FC = () => {
             <span>{peerPanelOpen ? 'Hide device pairing' : 'Connect to a peer'}</span>
           </button>
         </div>
+
+        {linkPanelOpen && (
+          <div className="space-y-3 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-slate-900 dark:text-slate-100">
+                Link a new site with a 6-digit check (your recovery file never leaves your trusted device)
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleStartLinkOffer()}
+                className="shrink-0 rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-600"
+              >
+                Create link offer
+              </button>
+            </div>
+
+            {linkOffer && (
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-[#0F141C]">
+                <div className="flex flex-wrap items-start gap-3">
+                  <svg
+                    viewBox={`0 0 ${linkOffer.qr.size + 8} ${linkOffer.qr.size + 8}`}
+                    className="h-24 w-24 shrink-0 rounded border border-slate-200 bg-white p-1"
+                    role="img"
+                    aria-label="Device link QR code"
+                  >
+                    <rect width="100%" height="100%" fill="#ffffff" />
+                    {linkOffer.qr.modules.map((row, y) =>
+                      row.map((dark, x) =>
+                        dark ? <rect key={`${x}-${y}`} x={x + 4} y={y + 4} width={1} height={1} fill="#0f172a" /> : null,
+                      ),
+                    )}
+                  </svg>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                      1. Copy this one-time offer onto the new site:
+                    </div>
+                    <textarea
+                      readOnly
+                      rows={2}
+                      value={linkOffer.uri}
+                      aria-label="One-time site link offer"
+                      className="w-full rounded border border-slate-200 bg-slate-50 p-1.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={incomingJoinRequest}
+                    onChange={(e) => setIncomingJoinRequest(e.target.value)}
+                    placeholder="2. Paste join request from the new site"
+                    className="min-w-0 flex-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                  />
+                  <input
+                    type="text"
+                    value={confirmDigits}
+                    onChange={(e) => setConfirmDigits(e.target.value)}
+                    placeholder="6-digit code"
+                    maxLength={6}
+                    className="w-28 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleApproveJoin()}
+                    className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-600"
+                  >
+                    Approve site
+                  </button>
+                </div>
+                {linkReplyText && (
+                  <textarea
+                    readOnly
+                    rows={2}
+                    value={linkReplyText}
+                    aria-label="Approval reply for new site"
+                    className="w-full rounded border border-emerald-200 bg-emerald-50/40 p-1.5 font-mono text-[10px] text-slate-700 dark:border-emerald-900 dark:bg-[#141B26] dark:text-slate-200"
+                  />
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5 border-t border-emerald-200/70 pt-2 dark:border-emerald-900/40">
+              <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                Or link this site to an existing trusted device:
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={incomingOfferUri}
+                  onChange={(e) => setIncomingOfferUri(e.target.value)}
+                  placeholder="Paste one-time offer from your trusted device"
+                  className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleJoinFromOffer()}
+                  className="shrink-0 rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-700 dark:bg-slate-200 dark:text-slate-900"
+                >
+                  Prepare join
+                </button>
+              </div>
+              {linkJoin && (
+                <div className="space-y-1.5 rounded border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#0F141C]">
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    6-digit check code: {linkJoin.confirmCode}
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={2}
+                    value={JSON.stringify(linkJoin.request)}
+                    aria-label="Join request for your trusted device"
+                    className="w-full rounded border border-slate-200 bg-slate-50 p-1.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={incomingLinkReply}
+                      onChange={(e) => setIncomingLinkReply(e.target.value)}
+                      placeholder="Paste approval reply from your trusted device"
+                      className="min-w-0 flex-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFinishLink()}
+                      className="shrink-0 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-600"
+                    >
+                      Finish linking
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {peerPanelOpen && (
           <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-[#141B26]">
