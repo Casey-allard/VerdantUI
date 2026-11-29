@@ -119,8 +119,8 @@ function buildSeederHtml(config: {
 const CFG = ${cfgJson};
 const KERNEL_LABEL = ${JSON.stringify(KERNEL_CHANNEL_LABEL)};
 const CHUNK_BYTES = ${KERNEL_CHUNK_BYTES};
-const HIGH_WATER = 1024 * 1024;
-const LOW_WATER = 256 * 1024;
+const HIGH_WATER = 512 * 1024;
+const LOW_WATER = 128 * 1024;
 
 async function report(kind, detail) {
   try {
@@ -169,10 +169,31 @@ function bindKernelChannel(channel, remotePrismId) {
   let sendQueue = Promise.resolve();
 
   const sendJson = (obj) => channel.send(JSON.stringify(obj));
-  const waitDrain = () =>
-    channel.bufferedAmount <= HIGH_WATER
-      ? Promise.resolve()
-      : new Promise((resolve) => channel.addEventListener('bufferedamountlow', () => resolve(), { once: true }));
+  const waitDrain = async () => {
+    let lastAmount = channel.bufferedAmount;
+    let lastProgressAt = Date.now();
+    while (channel.readyState === 'open' && channel.bufferedAmount > HIGH_WATER) {
+      const cur = channel.bufferedAmount;
+      if (cur < lastAmount) {
+        lastAmount = cur;
+        lastProgressAt = Date.now();
+      } else if (Date.now() - lastProgressAt > 15000) {
+        throw new Error('webrtc send buffer stalled at ' + cur + ' bytes');
+      }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          channel.removeEventListener('bufferedamountlow', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, 25);
+        channel.addEventListener('bufferedamountlow', finish, { once: true });
+      });
+    }
+  };
 
   async function announce() {
     const inv = await fetchInventory();
@@ -192,6 +213,7 @@ function bindKernelChannel(channel, remotePrismId) {
 
   async function serveShard(kappa, index) {
     try {
+      await report('want-received', { remotePrismId, capsuleKappa: kappa, index });
       const raw = await fetchShardBytes(kappa, index);
       if (!raw) {
         sendJson({ t: 'refuse', capsuleKappa: kappa, index, reason: 'not held' });
@@ -204,7 +226,9 @@ function bindKernelChannel(channel, remotePrismId) {
       }
       await report('shard-served', { remotePrismId, capsuleKappa: kappa, index, bytes: raw.byteLength });
     } catch (err) {
-      sendJson({ t: 'refuse', capsuleKappa: kappa, index, reason: String(err && err.message || err) });
+      const reason = String(err && err.message || err);
+      await report('shard-refused', { remotePrismId, capsuleKappa: kappa, index, reason });
+      sendJson({ t: 'refuse', capsuleKappa: kappa, index, reason });
     }
   }
 
@@ -213,7 +237,9 @@ function bindKernelChannel(channel, remotePrismId) {
     let msg;
     try { msg = JSON.parse(data); } catch { return; }
     const kappa = String(msg.capsuleKappa || '').toLowerCase();
-    if (msg.t === 'want' && msg.index === 'pin' && /^[0-9a-f]{64}$/.test(kappa)) {
+    if (msg.t === 'have' && Array.isArray(msg.inventory)) {
+      void report('peer-have', { remotePrismId, inventory: msg.inventory });
+    } else if (msg.t === 'want' && msg.index === 'pin' && /^[0-9a-f]{64}$/.test(kappa)) {
       sendQueue = sendQueue.then(() => servePin(kappa));
     } else if (msg.t === 'want' && /^[0-9a-f]{64}$/.test(kappa) && Number.isInteger(Number(msg.index))) {
       const idx = Number(msg.index);
@@ -224,6 +250,7 @@ function bindKernelChannel(channel, remotePrismId) {
   channel.onopen = () => { void announce(); };
   if (channel.readyState === 'open') { void announce(); }
   channel.onclose = () => { void report('channel-closed', { remotePrismId }); };
+  channel.onerror = (err) => { void report('channel-error', { remotePrismId, err: String(err && err.message || err) }); };
 }
 
 const peers = new Map();

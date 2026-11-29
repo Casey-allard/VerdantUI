@@ -1191,12 +1191,21 @@ export function attachKernelChannel(
     }
   }
   const sendJson = (obj: Record<string, unknown>) => channel.send(JSON.stringify(obj));
-  const drained = () =>
-    (channel.bufferedAmount ?? 0) <= KERNEL_SEND_HIGH_BYTES
-      ? Promise.resolve()
-      : new Promise<void>((resolve) =>
-          channel.addEventListener('bufferedamountlow', () => resolve(), { once: true }),
-        );
+  const drained = async () => {
+    while ((channel.bufferedAmount ?? 0) > KERNEL_SEND_HIGH_BYTES) {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 25);
+        channel.addEventListener('bufferedamountlow', finish, { once: true });
+      });
+    }
+  };
 
   const settle = (key: string, err: Error | null, value?: unknown) => {
     const w = waiting.get(key);
