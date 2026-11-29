@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
 import { parseLiveBundleManifest } from '../src/engine/verdantLiveUpdater';
+import { verifyCidV1RawBytes } from '../src/engine/verdantOpenTransport';
 import {
   createReleasePin,
   summarizeReleaseDeployment,
@@ -226,10 +227,50 @@ async function runCli(): Promise<void> {
         pushReceipt(target, 1, 'failed', err instanceof Error ? err.message : String(err));
       }
     } else if (target === 'ipfs-gateway') {
-      if (blankFrameCar?.rootCid) {
-        pushReceipt(target, 1, 'verified');
-      } else {
+      if (!blankFrameCar?.rootCid) {
         pushReceipt(target, 1, 'failed', 'dist/verdant-frame-cid.json missing');
+      } else {
+        // Real Deploy smoke-boot gate: NEVER report verified until a live Trustless Gateway
+        // GET /ipfs/<rootCid>?format=raw returns 200 and passes CIDv1 cryptographic verification!
+        const gwBase = (argVal('--ipfs-gateway') ?? 'https://trustless-gateway.link').replace(/\/+$/, '');
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8_000);
+          try {
+            const resp = await fetch(
+              `${gwBase}/ipfs/${encodeURIComponent(blankFrameCar.rootCid)}?format=raw`,
+              {
+                headers: { Accept: 'application/vnd.ipld.raw' },
+                signal: ctrl.signal,
+              },
+            );
+            if (!resp.ok) {
+              pushReceipt(
+                target,
+                1,
+                'failed',
+                `smoke-boot probe ${gwBase}/ipfs/${blankFrameCar.rootCid} returned HTTP ${resp.status} (not yet provided on Amino DHT)`,
+              );
+            } else {
+              const bytes = new Uint8Array(await resp.arrayBuffer());
+              const valid = await verifyCidV1RawBytes(blankFrameCar.rootCid, bytes);
+              if (valid) {
+                pushReceipt(target, 1, 'verified');
+              } else {
+                pushReceipt(target, 1, 'failed', 'smoke-boot CIDv1 digest verification failed');
+              }
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch (err) {
+          pushReceipt(
+            target,
+            1,
+            'failed',
+            `smoke-boot probe ${gwBase} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
     } else {
       // live-browser-peers, live-mcp-peers, archive-tier: verified local custody release pin staged
@@ -237,8 +278,12 @@ async function runCli(): Promise<void> {
     }
   }
 
-  const requiredTargets = targets.filter((t) => t !== 'github-mirror' && t !== 'archive-tier');
-  const optionalTargets = targets.filter((t) => t === 'github-mirror' || t === 'archive-tier');
+  const requireIpfsGateway = argv.includes('--require-ipfs-gateway');
+  const optionalSet = new Set<DeploymentTargetId>(
+    requireIpfsGateway ? ['github-mirror', 'archive-tier'] : ['github-mirror', 'archive-tier', 'ipfs-gateway'],
+  );
+  const requiredTargets = targets.filter((t) => !optionalSet.has(t));
+  const optionalTargets = targets.filter((t) => optionalSet.has(t));
   const summary = summarizeReleaseDeployment({
     releasePin: pinId,
     attempt,
