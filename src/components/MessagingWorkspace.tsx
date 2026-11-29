@@ -1,32 +1,41 @@
 /**
  * Modern Verdant Messaging Platform (`src/components/MessagingWorkspace.tsx`)
  *
- * Replaces the single-bot chat interface (`DEC-025`) with a universal messaging
- * platform supporting:
+ * Complete universal messaging platform (`DEC-025`) supporting:
  *   - 1-way (Notes to Self), 2-way (1:1), and N-way (Group) threads
  *   - Human-to-Human (H2H), Human-to-Helper (H2M), and Helper-to-Helper (M2M)
  *   - First-class Contacts directory where VerdantUI Assistant (on-device AI)
- *     and synced Verdant Agent contacts can be added to or removed from any thread
- *   - Live synced threads (messages, decisions, proposals with inline Approve/Decline,
- *     approvals, and live updates) directly in the main workspace
+ *     and synced Verdant Agent contacts can be added to or removed from ANY thread
+ *   - Live synced threads (creation, participant add/remove, renaming, messages,
+ *     decisions, inline proposals with Approve/Decline, reply-to quoting, emoji
+ *     reactions, file/image attachments, rich inline formatting, and 1-click invite links)
  *
  * Strictly plain-language (`VUI-UX-JARGON-01`).
  */
 
 import {
+  Fragment,
   useEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  type ChangeEvent,
   type FC,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from 'react';
 import type { ThreadMessage } from '@assistant-ui/react';
 import {
   Bot,
+  Check,
   CheckCircle2,
+  CornerUpLeft,
+  FileText,
+  Link2,
   MessageSquarePlus,
+  Paperclip,
+  Pencil,
   Send,
   Sparkles,
   Square,
@@ -47,9 +56,11 @@ import {
   VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   type ActorMatrix,
   type ContactKind,
+  type MessagingAttachment,
   type MessagingContact,
   type MessagingEvent,
   type MessagingParticipant,
+  type MessagingReplyReference,
   type MessagingThread,
 } from '../engine/verdantMessagingStore';
 import type { LlamaVTensorWorkerClient } from '../engine/workerClient';
@@ -64,6 +75,8 @@ export interface MessagingWorkspaceProps {
   readonly onOpenNewThreadModal: () => void;
   readonly onOpenContactsModal: () => void;
 }
+
+const QUICK_REACTIONS = ['👍', '❤️', '🚀', '✅', '👀'] as const;
 
 function actorMatrixLabel(matrix: ActorMatrix): string {
   switch (matrix) {
@@ -86,6 +99,107 @@ function formatTime(iso: string): string {
   }
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderInlineFormatting(text: string, isDarkBubble: boolean): ReactNode[] {
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s<)]+)/g;
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={`b-${key++}`} className="font-semibold">
+          {token.slice(2, -2)}
+        </strong>,
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      parts.push(
+        <code
+          key={`c-${key++}`}
+          className={`rounded px-1 py-0.5 font-mono text-[12px] ${
+            isDarkBubble
+              ? 'bg-white/15 text-white'
+              : 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-emerald-200'
+          }`}
+        >
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else if (token.startsWith('http://') || token.startsWith('https://')) {
+      parts.push(
+        <a
+          key={`a-${key++}`}
+          href={token}
+          target="_blank"
+          rel="noreferrer"
+          className={`underline break-all ${
+            isDarkBubble ? 'text-emerald-200 hover:text-white' : 'text-emerald-700 hover:text-emerald-900 dark:text-emerald-400'
+          }`}
+        >
+          {token}
+        </a>,
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function renderRichBody(body: string, isDarkBubble: boolean): ReactNode {
+  const fenceRe = /```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g;
+  const blocks: ReactNode[] = [];
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((m = fenceRe.exec(body)) !== null) {
+    if (m.index > lastIdx) {
+      blocks.push(
+        <span key={`t-${idx++}`}>
+          {renderInlineFormatting(body.slice(lastIdx, m.index), isDarkBubble)}
+        </span>,
+      );
+    }
+    blocks.push(
+      <pre
+        key={`p-${idx++}`}
+        className={`my-2 overflow-x-auto rounded-lg p-2.5 font-mono text-xs ${
+          isDarkBubble
+            ? 'bg-black/25 text-emerald-50'
+            : 'bg-slate-900 text-slate-100 dark:bg-black/60'
+        }`}
+      >
+        <code>{m[1].trimEnd()}</code>
+      </pre>,
+    );
+    lastIdx = m.index + m[0].length;
+  }
+
+  if (lastIdx < body.length) {
+    blocks.push(
+      <Fragment key={`e-${idx++}`}>
+        {renderInlineFormatting(body.slice(lastIdx), isDarkBubble)}
+      </Fragment>,
+    );
+  }
+  return blocks;
+}
+
 function toAssistantThreadMessages(events: readonly MessagingEvent[]): ThreadMessage[] {
   const out: ThreadMessage[] = [];
   for (const ev of events) {
@@ -102,7 +216,13 @@ function toAssistantThreadMessages(events: readonly MessagingEvent[]): ThreadMes
       ...(role === 'assistant'
         ? {
             status: { type: 'complete', reason: 'stop' },
-            metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} },
+            metadata: {
+              unstable_state: null,
+              unstable_annotations: [],
+              unstable_data: [],
+              steps: [],
+              custom: {},
+            },
           }
         : {
             attachments: [],
@@ -132,19 +252,26 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
 
   const [draft, setDraft] = useState('');
   const [composerKind, setComposerKind] = useState<'message' | 'decision'>('message');
+  const [replyingTo, setReplyingTo] = useState<MessagingReplyReference | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<MessagingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [addContactOpen, setAddContactOpen] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [renamingTitle, setRenamingTitle] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
   const [streamingThreadId, setStreamingThreadId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // New Thread modal state
   const [newTitle, setNewTitle] = useState('');
   const [selectedPrismIds, setSelectedPrismIds] = useState<string[]>([]);
   const [excludeSelf, setExcludeSelf] = useState(false);
+  const [syncNewThread, setSyncNewThread] = useState(true);
 
-  // Add Contact form state (shared by Contacts modal and quick add)
+  // Add Contact form state
   const [contactName, setContactName] = useState('');
   const [contactKind, setContactKind] = useState<ContactKind>('human');
   const [contactHandle, setContactHandle] = useState('');
@@ -159,6 +286,11 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     }
   }, [activeThread?.id, activeEvents.length]);
 
+  useEffect(() => {
+    setRenamingTitle(false);
+    setReplyingTo(null);
+  }, [activeThread?.id]);
+
   const hasLocalAssistant = Boolean(
     activeThread?.participants.some((p) => p.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID),
   );
@@ -167,41 +299,76 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     ? snap.contacts.filter((c) => !activeThread.participants.some((p) => p.prismId === c.prismId))
     : [];
 
+  const handleCopyInvite = async () => {
+    if (!snap.inviteUrl) return;
+    try {
+      await navigator.clipboard.writeText(snap.inviteUrl);
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2000);
+    } catch {
+      setErrorBanner('Could not copy invite link.');
+    }
+  };
+
+  const handleAttachFiles = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    const next: MessagingAttachment[] = [];
+    for (const file of files.slice(0, 4)) {
+      if (file.type.startsWith('image/') && file.size <= 350_000) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        next.push({
+          name: file.name,
+          mimeType: file.type,
+          size: file.size,
+          ...(dataUrl ? { dataUrl } : {}),
+        });
+      } else if (file.size <= 64_000) {
+        const text = await file.text().catch(() => '');
+        next.push({
+          name: file.name,
+          mimeType: file.type || 'text/plain',
+          size: file.size,
+          textPreview: text.slice(0, 1200),
+        });
+      } else {
+        next.push({
+          name: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          size: file.size,
+        });
+      }
+    }
+    if (next.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...next].slice(0, 4));
+    }
+  };
+
   const runLocalAssistantReply = async (thread: MessagingThread) => {
-    const replyId = `assistant-reply-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
     const model = workerClient.getState().model;
     if (!model) {
       const consent = workerClient.getState().streamingConsent;
-      store.appendLocalEvent(thread.id, {
-        id: replyId,
-        kind: 'message',
-        senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-        senderName: 'VerdantUI Assistant',
-        senderKind: 'agent',
-        body:
-          consent === 'paused'
-            ? 'On-device replies are currently paused in Offline-only mode. Open Settings → Content Streams to turn on streaming whenever you want replies.'
-            : 'VerdantUI Assistant is still warming up on your device. Please try again in a moment, or check Streams in the top bar.',
-      });
+      await store.publishAssistantMessage(
+        thread.id,
+        consent === 'paused'
+          ? 'On-device replies are currently paused in Offline-only mode. Open Settings → Content Streams to turn on streaming whenever you want replies.'
+          : 'VerdantUI Assistant is still warming up on your device. Please try again in a moment, or check Streams in the top bar.',
+      );
       return;
     }
 
     const controller = new AbortController();
     abortRef.current = controller;
     setStreamingThreadId(thread.id);
-
-    store.appendLocalEvent(thread.id, {
-      id: replyId,
-      kind: 'message',
-      senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-      senderName: 'VerdantUI Assistant',
-      senderKind: 'agent',
-      body: '…',
-      pending: true,
-    });
+    store.setStreamingAssistantDraft(thread.id, '…');
 
     try {
-      const latestEvents = store.getSnapshot().activeEvents.filter((e) => e.id !== replyId);
+      const latestEvents = store.getSnapshot().activeEvents.filter((e) => !e.pending);
       const history = toAssistantThreadMessages(latestEvents);
       const participantSummary = thread.participants.map((p) => `${p.name} (${p.kind})`).join(', ');
       const systemPrompt = `${UNIFIED_VERDANT_SYSTEM_PROMPT}\nYou are participating as the contact "VerdantUI Assistant" inside a ${thread.topology} messaging thread titled "${thread.title}" with participants: ${participantSummary}. Be concise, helpful, and conversational.`;
@@ -228,15 +395,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
           .join('')
           .trim();
         if (visible) {
-          store.appendLocalEvent(thread.id, {
-            id: replyId,
-            kind: 'message',
-            senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-            senderName: 'VerdantUI Assistant',
-            senderKind: 'agent',
-            body: visible,
-            pending: true,
-          });
+          store.setStreamingAssistantDraft(thread.id, visible);
         }
       }
 
@@ -248,38 +407,18 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
           .join('')
           .trim() || '(No response generated.)';
 
-      store.appendLocalEvent(thread.id, {
-        id: replyId,
-        kind: 'message',
-        senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-        senderName: 'VerdantUI Assistant',
-        senderKind: 'agent',
-        body: finalText,
-        pending: false,
-      });
+      await store.publishAssistantMessage(thread.id, finalText);
     } catch (err) {
       if (controller.signal.aborted) {
-        store.appendLocalEvent(thread.id, {
-          id: replyId,
-          kind: 'message',
-          senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-          senderName: 'VerdantUI Assistant',
-          senderKind: 'agent',
-          body: 'Reply stopped.',
-          pending: false,
-        });
+        await store.publishAssistantMessage(thread.id, 'Reply stopped.');
       } else {
-        store.appendLocalEvent(thread.id, {
-          id: replyId,
-          kind: 'message',
-          senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-          senderName: 'VerdantUI Assistant',
-          senderKind: 'agent',
-          body: `Could not finish reply: ${err instanceof Error ? err.message : String(err)}`,
-          pending: false,
-        });
+        await store.publishAssistantMessage(
+          thread.id,
+          `Could not finish reply: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     } finally {
+      store.setStreamingAssistantDraft(thread.id, null);
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -289,14 +428,27 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
 
   const handleSend = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!activeThread || !draft.trim() || sending) return;
+    if (!activeThread || (!draft.trim() && pendingAttachments.length === 0) || sending) return;
     setSending(true);
     setErrorBanner(null);
-    const body = draft.trim();
+    const body =
+      draft.trim() || `Shared ${pendingAttachments.map((a) => a.name).join(', ')}`;
     const kind = composerKind;
+    const extraData: Record<string, unknown> = {};
+    if (replyingTo) extraData.replyTo = replyingTo;
+    if (pendingAttachments.length > 0) extraData.attachments = pendingAttachments;
+
     setDraft('');
     setComposerKind('message');
-    const res = await store.sendMessage(activeThread.id, body, kind);
+    setReplyingTo(null);
+    setPendingAttachments([]);
+
+    const res = await store.sendMessage(
+      activeThread.id,
+      body,
+      kind,
+      Object.keys(extraData).length > 0 ? extraData : undefined,
+    );
     setSending(false);
     if (!res.ok) {
       setErrorBanner(res.error ?? 'Could not send message.');
@@ -304,9 +456,8 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
       return;
     }
 
-    // Only invoke the local on-device AI when VerdantUI Assistant is a member of this thread
+    // Invoke on-device VerdantUI Assistant whenever it is a participant in this thread (local OR live synced!)
     if (
-      activeThread.source === 'local' &&
       kind === 'message' &&
       activeThread.participants.some((p) => p.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID)
     ) {
@@ -353,6 +504,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
       title: newTitle.trim() || undefined,
       participants: picked,
       includeSelf,
+      syncToStitch: snap.stitchConnected && syncNewThread,
     });
     setNewTitle('');
     setSelectedPrismIds([]);
@@ -370,14 +522,13 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     });
     setContactName('');
     setContactHandle('');
-    if (alsoAddToActive && activeThread && activeThread.source === 'local') {
+    if (alsoAddToActive && activeThread) {
       store.addParticipantToThread(activeThread.id, created);
       setAddContactOpen(false);
     }
   };
 
   const handleStartDirectMessage = (contact: MessagingContact) => {
-    // Reuse an existing 2-way thread with this contact if one exists
     const existing = snap.threads.find(
       (t) =>
         t.topology === '2-way' &&
@@ -397,9 +548,18 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
             ...(contact.handle ? { handle: contact.handle } : {}),
           },
         ],
+        syncToStitch: snap.stitchConnected && contact.prismId !== VERDANT_LOCAL_ASSISTANT_PRISM_ID,
       });
     }
     onCloseContactsModal();
+  };
+
+  const handleCommitRename = (e: FormEvent) => {
+    e.preventDefault();
+    if (activeThread && renameDraft.trim()) {
+      store.renameThread(activeThread.id, renameDraft.trim());
+    }
+    setRenamingTitle(false);
   };
 
   const composerPlaceholder = !activeThread
@@ -434,12 +594,48 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h1
-                  data-testid="active-thread-title"
-                  className="truncate text-sm font-semibold text-slate-950 sm:text-[15px] dark:text-white"
-                >
-                  {activeThread.title}
-                </h1>
+                {renamingTitle ? (
+                  <form onSubmit={handleCommitRename} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={() => setRenamingTitle(false)}
+                      aria-label="Rename thread"
+                      className="rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-sm font-semibold text-slate-900 focus:outline-none dark:bg-[#141B26] dark:text-white"
+                    />
+                    <button
+                      type="submit"
+                      onMouseDown={(e) => e.preventDefault()}
+                      className="rounded-md bg-emerald-600 px-2 py-0.5 text-xs font-medium text-white"
+                    >
+                      Save
+                    </button>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <h1
+                      data-testid="active-thread-title"
+                      className="truncate text-sm font-semibold text-slate-950 sm:text-[15px] dark:text-white"
+                    >
+                      {activeThread.title}
+                    </h1>
+                    <button
+                      type="button"
+                      aria-label="Rename thread"
+                      title="Rename thread"
+                      onClick={() => {
+                        setRenameDraft(activeThread.title);
+                        setRenamingTitle(true);
+                      }}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+
                 <span
                   data-testid="active-thread-topology"
                   className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -460,12 +656,11 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 )}
               </div>
 
-              {/* Participant chips */}
+              {/* Participant chips (add/remove supported on BOTH local and live synced threads) */}
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                 {activeThread.participants.map((p) => {
                   const isSelf = p.prismId === snap.localUser.prismId;
-                  const canRemove =
-                    activeThread.source === 'local' && activeThread.participants.length > 1;
+                  const canRemove = activeThread.participants.length > 1;
                   return (
                     <span
                       key={p.prismId}
@@ -496,124 +691,143 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                   );
                 })}
 
-                {activeThread.source === 'local' && (
-                  <div className="relative">
-                    <button
-                      type="button"
-                      data-testid="add-contact-to-thread-btn"
-                      onClick={() => setAddContactOpen((prev) => !prev)}
-                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 hover:border-emerald-500 hover:text-emerald-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-emerald-500 dark:hover:text-emerald-300"
-                    >
-                      <UserPlus className="h-3 w-3" />
-                      <span>Add contact</span>
-                    </button>
+                <div className="relative">
+                  <button
+                    type="button"
+                    data-testid="add-contact-to-thread-btn"
+                    onClick={() => setAddContactOpen((prev) => !prev)}
+                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 hover:border-emerald-500 hover:text-emerald-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-emerald-500 dark:hover:text-emerald-300"
+                  >
+                    <UserPlus className="h-3 w-3" />
+                    <span>Add contact</span>
+                  </button>
 
-                    {addContactOpen && (
-                      <div className="absolute left-0 top-7 z-30 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-[#141B26]">
-                        <div className="mb-2 flex items-center justify-between">
-                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            Add to thread
-                          </span>
+                  {addContactOpen && (
+                    <div className="absolute left-0 top-7 z-30 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-[#141B26]">
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Add to thread
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAddContactOpen(false)}
+                          aria-label="Close add contact menu"
+                          className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      {availableContactsToAdd.length === 0 ? (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          All saved contacts are already in this thread. Create a new contact below.
+                        </p>
+                      ) : (
+                        <div className="max-h-40 space-y-1 overflow-y-auto">
+                          {availableContactsToAdd.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              data-testid={`add-contact-option-${c.prismId}`}
+                              onClick={() => {
+                                store.addParticipantToThread(activeThread.id, c);
+                                setAddContactOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                {c.kind === 'agent' ? (
+                                  <Bot className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <User className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                )}
+                                <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                                  {c.name}
+                                </span>
+                              </span>
+                              <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                {c.kind === 'agent' ? 'Helper' : 'Human'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={(e) => handleCreateContact(e, true)}
+                        className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800"
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          New contact
+                        </div>
+                        <input
+                          type="text"
+                          value={contactName}
+                          onChange={(e) => setContactName(e.target.value)}
+                          placeholder="Name (e.g. Maya or Build Helper)"
+                          aria-label="New contact name"
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-100"
+                        />
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setAddContactOpen(false)}
-                            aria-label="Close add contact menu"
-                            className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            onClick={() => setContactKind('human')}
+                            className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
+                              contactKind === 'human'
+                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
                           >
-                            <X className="h-3.5 w-3.5" />
+                            Human
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setContactKind('agent')}
+                            className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
+                              contactKind === 'agent'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            Helper
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={!contactName.trim()}
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+                          >
+                            Add
                           </button>
                         </div>
-
-                        {availableContactsToAdd.length === 0 ? (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            All saved contacts are already in this thread. Create a new contact below.
-                          </p>
-                        ) : (
-                          <div className="max-h-40 space-y-1 overflow-y-auto">
-                            {availableContactsToAdd.map((c) => (
-                              <button
-                                key={c.id}
-                                type="button"
-                                data-testid={`add-contact-option-${c.prismId}`}
-                                onClick={() => {
-                                  store.addParticipantToThread(activeThread.id, c);
-                                  setAddContactOpen(false);
-                                }}
-                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                <span className="flex min-w-0 items-center gap-2">
-                                  {c.kind === 'agent' ? (
-                                    <Bot className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                                  ) : (
-                                    <User className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                                  )}
-                                  <span className="truncate font-medium text-slate-800 dark:text-slate-100">
-                                    {c.name}
-                                  </span>
-                                </span>
-                                <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                                  {c.kind === 'agent' ? 'Helper' : 'Human'}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        <form
-                          onSubmit={(e) => handleCreateContact(e, true)}
-                          className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800"
-                        >
-                          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                            New contact
-                          </div>
-                          <input
-                            type="text"
-                            value={contactName}
-                            onChange={(e) => setContactName(e.target.value)}
-                            placeholder="Name (e.g. Maya or Build Helper)"
-                            aria-label="New contact name"
-                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-100"
-                          />
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setContactKind('human')}
-                              className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
-                                contactKind === 'human'
-                                  ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                              }`}
-                            >
-                              Human
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setContactKind('agent')}
-                              className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
-                                contactKind === 'agent'
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                              }`}
-                            >
-                              Helper
-                            </button>
-                            <button
-                              type="submit"
-                              disabled={!contactName.trim()}
-                              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
-                            >
-                              Add
-                            </button>
-                          </div>
-                        </form>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      </form>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {snap.inviteUrl && (
+                <button
+                  type="button"
+                  data-testid="copy-invite-link-btn"
+                  onClick={() => void handleCopyInvite()}
+                  title="Copy invite link to sync on another browser or device"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  {copiedInvite ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Invite Link</span>
+                    </>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="header-contacts-btn"
@@ -690,6 +904,11 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                         other.data?.proposalDigest === propDigest,
                     )
                   : undefined;
+              const replyTo = ev.data?.replyTo as MessagingReplyReference | undefined;
+              const attachments = Array.isArray(ev.data?.attachments)
+                ? (ev.data.attachments as MessagingAttachment[])
+                : [];
+              const reactions = snap.reactionsByEventId[ev.id] ?? [];
 
               if (ev.kind === 'frame-update') {
                 return (
@@ -726,11 +945,13 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 );
               }
 
+              const isDarkBubble = isYou && ev.kind === 'message';
+
               return (
                 <div
                   key={ev.id}
                   data-testid={`message-item-${ev.kind}`}
-                  className={`flex flex-col ${isYou ? 'items-end' : 'items-start'}`}
+                  className={`group flex flex-col ${isYou ? 'items-end' : 'items-start'}`}
                 >
                   <div className="mb-1 flex items-center gap-1.5 px-1 text-[11px] text-slate-500 dark:text-slate-400">
                     <span className="font-medium text-slate-700 dark:text-slate-300">
@@ -752,6 +973,36 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                       </span>
                     )}
                     <span className="opacity-70">{formatTime(ev.at)}</span>
+
+                    {/* Hover actions: Reply + Quick Emoji Reactions */}
+                    <span className="ml-1 inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      <button
+                        type="button"
+                        aria-label="Reply to message"
+                        title="Reply"
+                        onClick={() =>
+                          setReplyingTo({
+                            id: ev.id,
+                            senderName: isYou ? 'You' : ev.senderName,
+                            excerpt: ev.body.slice(0, 90),
+                          })
+                        }
+                        className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        <CornerUpLeft className="h-3 w-3" />
+                      </button>
+                      {QUICK_REACTIONS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          aria-label={`React with ${emoji}`}
+                          onClick={() => void store.toggleReaction(activeThread.id, ev.id, emoji)}
+                          className="rounded px-1 py-0.5 text-[11px] hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </span>
                   </div>
 
                   <div
@@ -765,7 +1016,53 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                             : 'border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-[#0F141C] dark:text-slate-100'
                     }`}
                   >
-                    <div>{ev.body}</div>
+                    {replyTo && (
+                      <div
+                        className={`mb-2 rounded-lg border-l-2 px-2.5 py-1 text-xs ${
+                          isDarkBubble
+                            ? 'border-emerald-300/70 bg-white/10 text-emerald-50'
+                            : 'border-emerald-600 bg-slate-50 text-slate-600 dark:bg-[#141B26] dark:text-slate-300'
+                        }`}
+                      >
+                        <div className="font-semibold">{replyTo.senderName}</div>
+                        <div className="truncate opacity-85">{replyTo.excerpt}</div>
+                      </div>
+                    )}
+
+                    <div>{renderRichBody(ev.body, isDarkBubble)}</div>
+
+                    {attachments.length > 0 && (
+                      <div className="mt-2 space-y-1.5">
+                        {attachments.map((att, aIdx) => (
+                          <div
+                            key={`${att.name}-${aIdx}`}
+                            className={`rounded-xl border p-2 text-xs ${
+                              isDarkBubble
+                                ? 'border-white/20 bg-white/10 text-white'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200'
+                            }`}
+                          >
+                            {att.dataUrl ? (
+                              <img
+                                src={att.dataUrl}
+                                alt={att.name}
+                                className="mb-1.5 max-h-48 rounded-lg object-contain"
+                              />
+                            ) : null}
+                            <div className="flex items-center gap-1.5 font-medium">
+                              <FileText className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">{att.name}</span>
+                              <span className="opacity-70">({formatFileSize(att.size)})</span>
+                            </div>
+                            {att.textPreview && (
+                              <pre className="mt-1.5 max-h-32 overflow-auto rounded bg-black/10 p-1.5 font-mono text-[11px]">
+                                {att.textPreview}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {ev.kind === 'proposal' && propDigest && (
                       <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
@@ -805,6 +1102,26 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {reactions.length > 0 && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1 px-1">
+                      {reactions.map((rx) => (
+                        <button
+                          key={rx.emoji}
+                          type="button"
+                          onClick={() => void store.toggleReaction(activeThread.id, ev.id, rx.emoji)}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                            rx.reactedByMe
+                              ? 'border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-200'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200'
+                          }`}
+                        >
+                          <span>{rx.emoji}</span>
+                          <span className="font-mono text-[10px]">{rx.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -847,7 +1164,55 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               </div>
             )}
 
+            {replyingTo && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-xs text-emerald-950 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-100">
+                <div className="min-w-0">
+                  <span className="font-semibold">Replying to {replyingTo.senderName}: </span>
+                  <span className="truncate opacity-80">{replyingTo.excerpt}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(null)}
+                  aria-label="Cancel reply"
+                  className="rounded p-0.5 hover:bg-black/10"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {pendingAttachments.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {pendingAttachments.map((att, idx) => (
+                  <span
+                    key={`${att.name}-${idx}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
+                  >
+                    <FileText className="h-3 w-3" />
+                    <span className="max-w-36 truncate">{att.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${att.name}`}
+                      onClick={() =>
+                        setPendingAttachments((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="rounded p-0.5 hover:bg-black/10"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
             <form onSubmit={(e) => void handleSend(e)} className="flex items-end gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => void handleAttachFiles(e)}
+              />
               <div className="flex flex-1 flex-col rounded-2xl border border-slate-200 bg-[#F8F9FA] px-3 py-2 focus-within:border-emerald-600 focus-within:bg-white dark:border-slate-700 dark:bg-[#141B26] dark:focus-within:bg-[#0F141C]">
                 <textarea
                   id="verdant-messaging-composer"
@@ -861,7 +1226,17 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                   className="max-h-36 w-full resize-none bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
                 />
                 <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Attach file or image"
+                      aria-label="Attach file or image"
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>Attach</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -895,7 +1270,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               ) : (
                 <button
                   type="submit"
-                  disabled={!draft.trim() || sending}
+                  disabled={(!draft.trim() && pendingAttachments.length === 0) || sending}
                   data-testid="messaging-send-btn"
                   className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[#0F5132] px-4 text-xs font-medium text-white hover:bg-[#0B3D25] disabled:opacity-40"
                 >
@@ -1012,6 +1387,18 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 </label>
               )}
 
+              {snap.stitchConnected && (
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={syncNewThread}
+                    onChange={(e) => setSyncNewThread(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Sync live across your identity stream ({snap.stitchHandle})</span>
+                </label>
+              )}
+
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -1059,7 +1446,20 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               </button>
             </div>
 
-            <div className="mt-4 max-h-64 space-y-2 overflow-y-auto">
+            {snap.inviteUrl && (
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-100">
+                <span>Share your sync link to connect another browser or device.</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInvite()}
+                  className="shrink-0 rounded-lg bg-[#0F5132] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+                >
+                  {copiedInvite ? 'Copied!' : 'Copy Link'}
+                </button>
+              </div>
+            )}
+
+            <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
               {snap.contacts.map((c) => (
                 <div
                   key={c.id}
@@ -1096,7 +1496,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {activeThread &&
-                      activeThread.source === 'local' &&
                       !activeThread.participants.some((p) => p.prismId === c.prismId) && (
                         <button
                           type="button"

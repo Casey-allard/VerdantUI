@@ -9,6 +9,7 @@ import {
   Layers,
   Music,
   Plus,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
@@ -23,7 +24,10 @@ import {
   type GalleryMediaType,
 } from '../engine/contentGalleryStore';
 import type { VerdantPrismProject } from '../engine/prismStudio';
-import { getVerdantMessagingStore } from '../engine/verdantMessagingStore';
+import {
+  getVerdantMessagingStore,
+  type MessagingTopology,
+} from '../engine/verdantMessagingStore';
 import type { EngineState, HeaderEngineSummary } from '../engine/workerClient';
 
 interface ThreadSidebarProps {
@@ -78,8 +82,21 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
   );
 
   const [threadsExpanded, setThreadsExpanded] = useState(true);
+  const [threadQuery, setThreadQuery] = useState('');
+  const [topologyFilter, setTopologyFilter] = useState<'all' | MessagingTopology>('all');
   const [spacesExpanded, setSpacesExpanded] = useState(true);
   const [galleriesExpanded, setGalleriesExpanded] = useState(true);
+
+  const normalizedQuery = threadQuery.trim().toLowerCase();
+  const visibleThreads = messagingSnap.threads.filter((t) => {
+    if (topologyFilter !== 'all' && t.topology !== topologyFilter) return false;
+    if (!normalizedQuery) return true;
+    return (
+      t.title.toLowerCase().includes(normalizedQuery) ||
+      t.lastPreview.toLowerCase().includes(normalizedQuery) ||
+      t.participants.some((p) => p.name.toLowerCase().includes(normalizedQuery))
+    );
+  });
   const holoFileRef = useRef<HTMLInputElement | null>(null);
   const handleHoloPick = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -135,9 +152,9 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               )}
               <span>Messages</span>
-              {messagingSnap.totalPendingApprovals > 0 && (
+              {messagingSnap.totalUnread + messagingSnap.totalPendingApprovals > 0 && (
                 <span className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white">
-                  {messagingSnap.totalPendingApprovals}
+                  {messagingSnap.totalUnread + messagingSnap.totalPendingApprovals}
                 </span>
               )}
             </button>
@@ -172,75 +189,115 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
           </button>
 
           {threadsExpanded && (
-            <nav
-              aria-label="Conversation threads"
-              className="mt-2.5 flex-1 space-y-1 overflow-y-auto"
-            >
-              {messagingSnap.threads.map((thread) => {
-                const isActive =
-                  activeView.kind === 'thread' && messagingSnap.activeThreadId === thread.id;
-                return (
-                  <div
-                    key={thread.id}
-                    data-testid={`sidebar-thread-${thread.id}`}
-                    className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
-                      isActive
-                        ? 'bg-emerald-50/90 text-emerald-950 dark:bg-emerald-950/50 dark:text-white'
-                        : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
+            <>
+              <div className="mt-2 space-y-1.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3 w-3 text-slate-400" />
+                  <input
+                    id="sidebar-thread-search"
+                    type="search"
+                    value={threadQuery}
+                    onChange={(e) => setThreadQuery(e.target.value)}
+                    placeholder="Search threads…"
+                    aria-label="Search threads"
+                    className="h-7 w-full rounded-lg border border-slate-200 bg-slate-50 pl-7 pr-2 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-[#141B26] dark:text-slate-100"
+                  />
+                </div>
+                <div className="flex items-center gap-1">
+                  {(['all', '1-way', '2-way', 'n-way'] as const).map((filter) => (
                     <button
+                      key={filter}
                       type="button"
-                      onClick={() => {
-                        messagingStore.selectThread(thread.id);
-                        onSelectThreadView();
-                        onCloseMobile();
-                      }}
-                      className="min-w-0 flex-1 text-left"
+                      onClick={() => setTopologyFilter(filter)}
+                      className={`flex-1 rounded-md py-0.5 text-[10px] font-medium transition-colors ${
+                        topologyFilter === filter
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium">
-                          {thread.source === 'stitch' && (
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
-                              aria-label="Live synced thread"
-                            />
-                          )}
-                          <span className="truncate">{thread.title}</span>
-                        </span>
-                        <span className="shrink-0 rounded bg-slate-200/70 px-1 py-0.2 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                          {thread.topology}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between gap-1">
-                        <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                          {thread.lastPreview}
-                        </span>
-                        {thread.unreadPendingApprovals > 0 && (
-                          <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white">
-                            {thread.unreadPendingApprovals}
-                          </span>
+                      {filter === 'all' ? 'All' : filter}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <nav
+                aria-label="Conversation threads"
+                className="mt-2 flex-1 space-y-1 overflow-y-auto"
+              >
+                {visibleThreads.length === 0 ? (
+                  <p className="px-2 py-2 text-[11px] text-slate-400 dark:text-slate-500">
+                    No matching threads.
+                  </p>
+                ) : (
+                  visibleThreads.map((thread) => {
+                    const isActive =
+                      activeView.kind === 'thread' && messagingSnap.activeThreadId === thread.id;
+                    const badgeCount = thread.unreadCount + thread.unreadPendingApprovals;
+                    return (
+                      <div
+                        key={thread.id}
+                        data-testid={`sidebar-thread-${thread.id}`}
+                        className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                          isActive
+                            ? 'bg-emerald-50/90 text-emerald-950 dark:bg-emerald-950/50 dark:text-white'
+                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            messagingStore.selectThread(thread.id);
+                            onSelectThreadView();
+                            onCloseMobile();
+                          }}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium">
+                              {thread.source === 'stitch' && (
+                                <span
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                                  aria-label="Live synced thread"
+                                />
+                              )}
+                              <span className="truncate">{thread.title}</span>
+                            </span>
+                            <span className="shrink-0 rounded bg-slate-200/70 px-1 py-0.2 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              {thread.topology}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-1">
+                            <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              {thread.lastPreview}
+                            </span>
+                            {badgeCount > 0 && (
+                              <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-bold text-white">
+                                {badgeCount}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+
+                        {thread.source === 'local' && messagingSnap.threads.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label={`Delete thread ${thread.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              messagingStore.deleteThread(thread.id);
+                            }}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 opacity-0 hover:bg-red-100 hover:text-red-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-300 transition-opacity"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         )}
                       </div>
-                    </button>
-
-                    {thread.source === 'local' && messagingSnap.threads.length > 1 && (
-                      <button
-                        type="button"
-                        aria-label={`Delete thread ${thread.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          messagingStore.deleteThread(thread.id);
-                        }}
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 opacity-0 hover:bg-red-100 hover:text-red-700 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-300 transition-opacity"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </nav>
+                    );
+                  })
+                )}
+              </nav>
+            </>
           )}
         </section>
 

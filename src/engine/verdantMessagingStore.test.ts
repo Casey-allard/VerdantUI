@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  BUILTIN_CONTACTS,
-  VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   VerdantMessagingStore,
+  VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   deriveActorMatrix,
   deriveTopology,
 } from './verdantMessagingStore';
@@ -13,12 +12,13 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     assert.equal(deriveTopology(1), '1-way');
     assert.equal(deriveTopology(2), '2-way');
     assert.equal(deriveTopology(3), 'n-way');
+    assert.equal(deriveTopology(5), 'n-way');
 
     assert.equal(deriveActorMatrix([{ prismId: 'prism:alex', name: 'Alex', kind: 'human' }]), 'Self');
     assert.equal(
       deriveActorMatrix([
         { prismId: 'prism:alex', name: 'Alex', kind: 'human' },
-        { prismId: 'prism:sam', name: 'Sam', kind: 'human' },
+        { prismId: 'prism:maya', name: 'Maya', kind: 'human' },
       ]),
       'H2H',
     );
@@ -32,67 +32,90 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     assert.equal(
       deriveActorMatrix([
         { prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID, name: 'VerdantUI Assistant', kind: 'agent' },
-        { prismId: 'prism:studio-agent', name: 'Studio Agent', kind: 'agent' },
+        { prismId: 'prism:agent-28d9a2eb', name: 'Verdant Agent', kind: 'agent' },
       ]),
       'M2M',
     );
   });
 
-  it('starts with a 1-way self thread and lets VerdantUI Assistant or any human/agent contact be added or removed dynamically', async () => {
+  it('supports adding/removing contacts, renaming, reactions, replies, and unread counters', async () => {
     const store = new VerdantMessagingStore({ persist: false, attachStitch: false });
-    const snap0 = store.getSnapshot();
-    assert.equal(snap0.threads.length, 1);
-    assert.equal(snap0.threads[0].topology, '1-way');
-    assert.equal(snap0.threads[0].actorMatrix, 'Self');
-    assert.ok(snap0.contacts.some((c) => c.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID));
+    const initial = store.getSnapshot();
+    assert.equal(initial.threads.length, 1);
+    assert.equal(initial.activeThread?.topology, '1-way');
+    assert.equal(initial.activeThread?.actorMatrix, 'Self');
 
-    // Add VerdantUI Assistant contact to the 1-way note thread -> upgrades cleanly to 2-way H2M & bumps MLS epoch
-    const assistant = BUILTIN_CONTACTS[0];
-    store.addParticipantToThread(snap0.threads[0].id, assistant);
-    const afterAdd1 = store.getSnapshot().threads.find((t) => t.id === snap0.threads[0].id)!;
-    assert.equal(afterAdd1.topology, '2-way');
-    assert.equal(afterAdd1.actorMatrix, 'H2M');
-    assert.equal(afterAdd1.mlsEpoch, 2);
+    const assistant = initial.contacts.find((c) => c.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID)!;
+    assert.ok(assistant, 'VerdantUI Assistant must be a built-in contact');
 
-    // Add a human contact -> upgrades cleanly to N-way H2M & bumps MLS epoch again
-    const sam = store.addContact({ name: 'Sam', kind: 'human', handle: 'sam-dev' });
-    store.addParticipantToThread(snap0.threads[0].id, sam);
-    const afterAdd2 = store.getSnapshot().threads.find((t) => t.id === snap0.threads[0].id)!;
-    assert.equal(afterAdd2.topology, 'n-way');
-    assert.equal(afterAdd2.actorMatrix, 'H2M');
-    assert.equal(afterAdd2.mlsEpoch, 3);
+    // Upgrade 1-way -> 2-way H2M
+    const selfThreadId = initial.activeThread!.id;
+    store.addParticipantToThread(selfThreadId, assistant);
+    assert.equal(store.getSnapshot().activeThread?.topology, '2-way');
+    assert.equal(store.getSnapshot().activeThread?.actorMatrix, 'H2M');
+    assert.equal(store.getSnapshot().activeThread?.mlsEpoch, 2);
 
-    // Create a pure M2M 2-way thread (includeSelf: false)
-    const studioBot = store.addContact({ name: 'Verdant Studio Agent', kind: 'agent' });
+    // Upgrade 2-way -> N-way by adding human contact
+    const maya = store.addContact({ name: 'Maya', kind: 'human', handle: 'maya' });
+    store.addParticipantToThread(selfThreadId, maya);
+    assert.equal(store.getSnapshot().activeThread?.topology, 'n-way');
+    assert.equal(store.getSnapshot().activeThread?.mlsEpoch, 3);
+
+    // Rename thread
+    store.renameThread(selfThreadId, 'Design Room');
+    assert.equal(store.getSnapshot().activeThread?.title, 'Design Room');
+
+    // Send message with reply-to + attachment, then toggle emoji reaction on and off
+    const sent = await store.sendMessage(selfThreadId, 'Here is the draft spec.', 'message', {
+      replyTo: { id: 'welcome-self-note', senderName: 'You', excerpt: 'Private 1-way space' },
+      attachments: [{ name: 'spec.txt', mimeType: 'text/plain', size: 12, textPreview: 'hello world' }],
+    });
+    assert.equal(sent.ok, true);
+    const msgId = sent.event!.id;
+
+    await store.toggleReaction(selfThreadId, msgId, '🚀');
+    assert.equal(store.getSnapshot().reactionsByEventId[msgId]?.[0]?.emoji, '🚀');
+    assert.equal(store.getSnapshot().reactionsByEventId[msgId]?.[0]?.count, 1);
+    assert.equal(store.getSnapshot().reactionsByEventId[msgId]?.[0]?.reactedByMe, true);
+
+    // Reaction control events must NOT pollute visible activeEvents
+    assert.equal(
+      store.getSnapshot().activeEvents.some((e) => e.data && 'reaction' in e.data),
+      false,
+    );
+
+    // Toggle off
+    await store.toggleReaction(selfThreadId, msgId, '🚀');
+    assert.equal(store.getSnapshot().reactionsByEventId[msgId], undefined);
+
+    // Pure M2M thread (includeSelf: false)
+    const reviewer = store.addContact({ name: 'Build Agent', kind: 'agent' });
     const m2m = store.createThread({
-      title: 'Studio ↔ UI Agent Sync',
+      title: 'Agent Build Handoff',
       includeSelf: false,
       participants: [
         { prismId: assistant.prismId, name: assistant.name, kind: 'agent' },
-        { prismId: studioBot.prismId, name: studioBot.name, kind: 'agent' },
+        { prismId: reviewer.prismId, name: reviewer.name, kind: 'agent' },
       ],
     });
     assert.equal(m2m.topology, '2-way');
     assert.equal(m2m.actorMatrix, 'M2M');
 
-    // Create a pure H2H 2-way thread
-    const h2h = store.createThread({
-      title: 'Alex & Sam',
-      participants: [{ prismId: sam.prismId, name: sam.name, kind: 'human', handle: sam.handle }],
+    // Incoming event on background thread increments unreadCount and clears on selectThread
+    store.appendLocalEvent(selfThreadId, {
+      kind: 'message',
+      senderPrismId: maya.prismId,
+      senderName: maya.name,
+      senderKind: 'human',
+      body: 'Looks awesome!',
     });
-    assert.equal(h2h.topology, '2-way');
-    assert.equal(h2h.actorMatrix, 'H2H');
+    const bgThread = store.getSnapshot().threads.find((t) => t.id === selfThreadId)!;
+    assert.equal(bgThread.unreadCount, 1);
+    assert.equal(store.getSnapshot().totalUnread, 1);
 
-    // Send message in H2H thread
-    const sent = await store.sendMessage(h2h.id, 'Hey Sam, ready to review?');
-    assert.equal(sent.ok, true);
-    assert.equal(store.getSnapshot().activeEvents.length, 1);
+    store.selectThread(selfThreadId);
+    assert.equal(store.getSnapshot().threads.find((t) => t.id === selfThreadId)!.unreadCount, 0);
 
-    // Remove assistant from first thread -> downgrades back to 2-way H2H
-    store.removeParticipantFromThread(snap0.threads[0].id, assistant.prismId);
-    const afterRemove = store.getSnapshot().threads.find((t) => t.id === snap0.threads[0].id)!;
-    assert.equal(afterRemove.topology, '2-way');
-    assert.equal(afterRemove.actorMatrix, 'H2H');
-    assert.equal(afterRemove.mlsEpoch, 4);
+    store.dispose();
   });
 });

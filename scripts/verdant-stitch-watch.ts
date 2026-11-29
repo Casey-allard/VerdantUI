@@ -46,7 +46,7 @@ function saveCursor(cursorPath: string, seen: ReadonlySet<string>): void {
 }
 
 function loadStreamConfig(dataDir: string): { readonly syncTopic: string; readonly stitchRelay: string } | null {
-  const path = join(dataDir, 'identity-stream.json');
+  const path = join(dataDir, 'github-stream.json');
   if (!existsSync(path)) return null;
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
@@ -65,10 +65,10 @@ function loadStreamConfig(dataDir: string): { readonly syncTopic: string; readon
 }
 
 function readAllPersistedEvents(dataDir: string, threadIds: readonly string[]): UniversalThreadEvent[] {
-  const eventsDir = join(dataDir, 'events');
+  const threadsDir = join(dataDir, 'threads');
   const all: UniversalThreadEvent[] = [];
   for (const tid of threadIds) {
-    const p = join(eventsDir, `${tid}.jsonl`);
+    const p = join(threadsDir, `${tid}.jsonl`);
     if (!existsSync(p)) continue;
     const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
     for (const line of lines) {
@@ -204,7 +204,10 @@ async function watchForNextIncoming(cwd = process.cwd()): Promise<void> {
             await reader.cancel().catch(() => {});
             const polled = await runtime.pollAndAdvance(payload.event.threadId);
             const persisted = polled.events ?? [];
-            const unread = extractExternalUnreadEvents(persisted, identity.prismId, seen);
+            const newlyUnread = extractExternalUnreadEvents(persisted, identity.prismId, seen);
+            const finalUnread = newlyUnread.some((e) => e.id === payload.event!.id)
+              ? newlyUnread
+              : [...newlyUnread, payload.event];
             for (const ev of persisted) seen.add(ev.id);
             seen.add(payload.event.id);
             saveCursor(cursorPath, seen);
@@ -213,7 +216,7 @@ async function watchForNextIncoming(cwd = process.cwd()): Promise<void> {
               `${JSON.stringify(
                 {
                   source: 'sse-live',
-                  unread: unread.length > 0 ? unread : [payload.event],
+                  unread: finalUnread,
                   advanced: polled.advanced,
                   refused: polled.refused,
                 },

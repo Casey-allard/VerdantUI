@@ -315,9 +315,20 @@ export class VerdantStitchSyncClient {
       this.emit();
       return;
     }
-    if (payload.type === 'verdant/thread-created/1' && payload.thread?.id) {
-      this.threadsMap.set(payload.thread.id, payload.thread);
-      this.emit();
+    if (
+      (payload.type === 'verdant/thread-created/1' || payload.type === 'verdant/thread-updated/1') &&
+      payload.thread?.id
+    ) {
+      const existing = this.threadsMap.get(payload.thread.id);
+      if (
+        !existing ||
+        payload.thread.mlsEpoch > existing.mlsEpoch ||
+        (payload.thread.mlsEpoch === existing.mlsEpoch &&
+          payload.thread.updatedAt >= existing.updatedAt)
+      ) {
+        this.threadsMap.set(payload.thread.id, payload.thread);
+        this.emit();
+      }
       return;
     }
     if (payload.type === 'verdant/thread-event/1' && payload.event?.threadId) {
@@ -339,12 +350,78 @@ export class VerdantStitchSyncClient {
     }
   }
 
+  getInviteUrl(): string | null {
+    const cfg = this.snapshot.config;
+    if (!cfg || typeof window === 'undefined') return null;
+    return `${window.location.origin}${window.location.pathname}#sync=${encodeURIComponent(cfg.syncTopic)}&handle=${encodeURIComponent(cfg.handle)}`;
+  }
+
+  async createThread(params: {
+    readonly title: string;
+    readonly participants: readonly StitchParticipant[];
+  }): Promise<{ readonly ok: boolean; readonly thread?: StitchThread; readonly error?: string }> {
+    const cfg = this.snapshot.config;
+    if (!cfg) return { ok: false, error: 'Connect your Identity Stream first.' };
+    const now = new Date().toISOString();
+    const cardinality: StitchThreadCardinality =
+      params.participants.length <= 1
+        ? 'self'
+        : params.participants.length === 2
+          ? 'dyadic'
+          : 'multi-party';
+    const digest = blake3Digest(
+      canonicalJson({ title: params.title, participants: params.participants, now }),
+    );
+    const thread: StitchThread = {
+      schema: 'verdant/universal-thread/1',
+      id: `thr-${digest.slice(7, 19)}`,
+      title: params.title,
+      cardinality,
+      mlsEpoch: 1,
+      participants: params.participants,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      const res = await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ type: 'verdant/thread-created/1', thread }),
+      });
+      if (!res.ok) return { ok: false, error: `Relay rejected thread creation (HTTP ${res.status})` };
+      this.ingestRelayMessage({ type: 'verdant/thread-created/1', thread });
+      return { ok: true, thread };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Thread creation failed.' };
+    }
+  }
+
+  async updateThread(
+    thread: StitchThread,
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    const cfg = this.snapshot.config;
+    if (!cfg) return { ok: false, error: 'Connect your Identity Stream first.' };
+    try {
+      const res = await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ type: 'verdant/thread-updated/1', thread }),
+      });
+      if (!res.ok) return { ok: false, error: `Relay rejected thread update (HTTP ${res.status})` };
+      this.ingestRelayMessage({ type: 'verdant/thread-updated/1', thread });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Thread update failed.' };
+    }
+  }
+
   async sendEvent(params: {
     readonly threadId: string;
     readonly kind: StitchEventKind;
     readonly body: string;
     readonly data?: Readonly<Record<string, unknown>>;
-  }): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    readonly senderOverride?: { readonly prismId: string; readonly kind: 'human' | 'agent' };
+  }): Promise<{ readonly ok: boolean; readonly error?: string; readonly event?: StitchThreadEvent }> {
     const cfg = this.snapshot.config;
     if (!cfg) return { ok: false, error: 'Connect your Identity Stream first.' };
     const id = await this.ensureIdentity(cfg.handle);
@@ -354,8 +431,8 @@ export class VerdantStitchSyncClient {
       threadId: params.threadId,
       kind: params.kind,
       at: new Date().toISOString(),
-      senderPrismId: id.prismId,
-      senderKind: 'human' as const,
+      senderPrismId: params.senderOverride?.prismId ?? id.prismId,
+      senderKind: params.senderOverride?.kind ?? ('human' as const),
       mlsEpoch: thread?.mlsEpoch ?? 1,
       body: params.body.trim(),
       ...(params.data ? { data: params.data } : {}),
@@ -378,7 +455,7 @@ export class VerdantStitchSyncClient {
       });
       if (!res.ok) return { ok: false, error: `Relay rejected message (HTTP ${res.status})` };
       this.ingestRelayMessage({ type: 'verdant/thread-event/1', event });
-      return { ok: true };
+      return { ok: true, event };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Send failed.' };
     }

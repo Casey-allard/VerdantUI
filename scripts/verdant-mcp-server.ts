@@ -945,11 +945,28 @@ export class VerdantMcpRuntime {
             }
           }
           ingested += 1;
-        } else if (msg?.type === 'verdant/thread-created/1' && msg.thread?.id) {
+        } else if (
+          (msg?.type === 'verdant/thread-created/1' || msg?.type === 'verdant/thread-updated/1') &&
+          msg.thread?.id
+        ) {
           const p = join(this.threadsDir, `${msg.thread.id}.json`);
           if (!existsSync(p)) {
             writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
             ingested += 1;
+          } else if (msg.type === 'verdant/thread-updated/1') {
+            try {
+              const cur = JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord;
+              if (
+                msg.thread.mlsEpoch > cur.mlsEpoch ||
+                (msg.thread.mlsEpoch === cur.mlsEpoch && msg.thread.updatedAt >= cur.updatedAt)
+              ) {
+                writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+                ingested += 1;
+              }
+            } catch {
+              writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+              ingested += 1;
+            }
           }
         } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
           this.appendThreadEvent(msg.event.threadId, msg.event);

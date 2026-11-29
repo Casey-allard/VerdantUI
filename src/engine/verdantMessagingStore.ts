@@ -1,24 +1,26 @@
 /**
  * Unified Verdant Messaging Store (`src/engine/verdantMessagingStore.ts`)
  *
- * Implements VerdantUI's primary modern messaging platform (`DEC-025`):
- *   - Supports every party topology:
+ * Implements VerdantUI's complete modern messaging platform (`DEC-025`):
+ *   - Every party topology:
  *       * `1-way` (single participant — private notes to self)
  *       * `2-way` (dyadic 1:1 — human-to-human, human-to-machine, machine-to-machine)
  *       * `n-way` (multi-party 3+ — RFC 9420 MLS epoch group threads)
- *   - Supports every actor matrix: Human-to-Human (`H2H`), Machine-to-Human (`H2M`),
- *     and Machine-to-Machine (`M2M`).
- *   - Treats the VerdantUI local AI assistant AND linked Stitch/MCP agents as first-class
- *     **Contacts** that can be added to or removed from any thread at any time.
- *   - Unifies local persistent threads with real-time Stitch Identity Stream threads
- *     (`verdantStitchSync.ts`) so all parts update live with zero reloads.
+ *   - Every actor matrix: `Self`, `H2H`, `H2M`, `M2M`.
+ *   - First-class Contacts: VerdantUI Assistant (on-device AI) and synced Stitch/MCP
+ *     agents can be added to or removed from ANY thread (local or synced) at any time.
+ *   - Full messaging capabilities: live Stitch sync for thread creation & membership
+ *     changes, inline thread renaming, unread counters, reply-to quoting, emoji
+ *     reactions, file/text attachments, and 1-click invite links.
  */
 
 import {
   getVerdantStitchSyncClient,
   type StitchEventKind,
+  type StitchParticipant,
   type StitchSyncSnapshot,
   type StitchThread,
+  type StitchThreadCardinality,
   type StitchThreadEvent,
 } from './verdantStitchSync';
 
@@ -44,6 +46,26 @@ export interface MessagingParticipant {
   readonly handle?: string;
 }
 
+export interface MessagingReplyReference {
+  readonly id: string;
+  readonly senderName: string;
+  readonly excerpt: string;
+}
+
+export interface MessagingAttachment {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly size: number;
+  readonly textPreview?: string;
+  readonly dataUrl?: string;
+}
+
+export interface ReactionSummary {
+  readonly emoji: string;
+  readonly count: number;
+  readonly reactedByMe: boolean;
+}
+
 export interface MessagingEvent {
   readonly id: string;
   readonly threadId: string;
@@ -67,6 +89,7 @@ export interface MessagingThread {
   readonly participants: readonly MessagingParticipant[];
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly unreadCount: number;
   readonly unreadPendingApprovals: number;
   readonly lastPreview: string;
 }
@@ -78,8 +101,11 @@ export interface MessagingSnapshot {
   readonly activeThreadId: string;
   readonly activeThread: MessagingThread | null;
   readonly activeEvents: readonly MessagingEvent[];
+  readonly reactionsByEventId: Readonly<Record<string, readonly ReactionSummary[]>>;
   readonly stitchConnected: boolean;
   readonly stitchHandle: string | null;
+  readonly inviteUrl: string | null;
+  readonly totalUnread: number;
   readonly totalPendingApprovals: number;
 }
 
@@ -111,6 +137,7 @@ interface PersistedState {
   }[];
   readonly localEvents: Readonly<Record<string, readonly MessagingEvent[]>>;
   readonly activeThreadId: string | null;
+  readonly lastReadAtByThread?: Readonly<Record<string, string>>;
 }
 
 export function deriveTopology(participantCount: number): MessagingTopology {
@@ -126,6 +153,68 @@ export function deriveActorMatrix(participants: readonly MessagingParticipant[])
   if (hasHuman && hasAgent) return 'H2M';
   if (hasAgent) return 'M2M';
   return 'H2H';
+}
+
+function toStitchCardinality(count: number): StitchThreadCardinality {
+  if (count <= 1) return 'self';
+  if (count === 2) return 'dyadic';
+  return 'multi-party';
+}
+
+function isReactionControlEvent(ev: MessagingEvent): boolean {
+  return (
+    ev.kind === 'frame-update' &&
+    typeof ev.data?.reaction === 'object' &&
+    ev.data.reaction !== null
+  );
+}
+
+function aggregateReactions(
+  events: readonly MessagingEvent[],
+  localPrismId: string,
+): Record<string, readonly ReactionSummary[]> {
+  // targetEventId -> emoji -> Set<actorPrismId>
+  const map = new Map<string, Map<string, Set<string>>>();
+  for (const ev of events) {
+    if (!isReactionControlEvent(ev)) continue;
+    const rx = ev.data!.reaction as {
+      targetEventId?: string;
+      emoji?: string;
+      action?: 'add' | 'remove';
+      actorPrismId?: string;
+    };
+    if (!rx.targetEventId || !rx.emoji) continue;
+    const actor = rx.actorPrismId || ev.senderPrismId;
+    let byEmoji = map.get(rx.targetEventId);
+    if (!byEmoji) {
+      byEmoji = new Map();
+      map.set(rx.targetEventId, byEmoji);
+    }
+    let actors = byEmoji.get(rx.emoji);
+    if (!actors) {
+      actors = new Set();
+      byEmoji.set(rx.emoji, actors);
+    }
+    if (rx.action === 'remove') {
+      actors.delete(actor);
+    } else {
+      actors.add(actor);
+    }
+  }
+  const out: Record<string, readonly ReactionSummary[]> = {};
+  for (const [targetId, byEmoji] of map.entries()) {
+    const list: ReactionSummary[] = [];
+    for (const [emoji, actors] of byEmoji.entries()) {
+      if (actors.size === 0) continue;
+      list.push({
+        emoji,
+        count: actors.size,
+        reactedByMe: actors.has(localPrismId),
+      });
+    }
+    if (list.length > 0) out[targetId] = list;
+  }
+  return out;
 }
 
 function defaultPersistedState(localUser: MessagingParticipant): PersistedState {
@@ -158,6 +247,7 @@ function defaultPersistedState(localUser: MessagingParticipant): PersistedState 
       ],
     },
     activeThreadId: selfId,
+    lastReadAtByThread: { [selfId]: now },
   };
 }
 
@@ -166,6 +256,7 @@ export class VerdantMessagingStore {
   private state: PersistedState;
   private stitchUnsub: (() => void) | null = null;
   private stitchSnap: StitchSyncSnapshot | null = null;
+  private transientAssistantDrafts = new Map<string, MessagingEvent>();
   private snapshot: MessagingSnapshot;
   private usePersistence: boolean;
 
@@ -183,13 +274,20 @@ export class VerdantMessagingStore {
       this.stitchUnsub = client.subscribe(() => {
         const prevThreads = this.stitchSnap?.threads.length ?? 0;
         this.stitchSnap = client.getSnapshot();
-        // If a live Stitch thread just arrived and user is still on default empty notes, focus it
         if (
           prevThreads === 0 &&
           this.stitchSnap.threads.length > 0 &&
           this.state.activeThreadId === 'local-notes-self'
         ) {
-          this.state = { ...this.state, activeThreadId: this.stitchSnap.threads[0].id };
+          const firstId = this.stitchSnap.threads[0].id;
+          this.state = {
+            ...this.state,
+            activeThreadId: firstId,
+            lastReadAtByThread: {
+              ...(this.state.lastReadAtByThread ?? {}),
+              [firstId]: new Date().toISOString(),
+            },
+          };
           this.savePersisted();
         }
         this.recompute();
@@ -250,7 +348,6 @@ export class VerdantMessagingStore {
         online: this.stitchSnap?.connected ?? false,
       });
     }
-    // Also surface any participants from synced Stitch threads as discoverable contacts
     for (const t of this.stitchSnap?.threads ?? []) {
       for (const p of t.participants) {
         if (p.prismId === localUser.prismId || byPrismId.has(p.prismId)) continue;
@@ -281,10 +378,11 @@ export class VerdantMessagingStore {
   ): MessagingEvent[] {
     const nameMap = new Map<string, string>();
     nameMap.set(localUser.prismId, localUser.name);
+    nameMap.set(VERDANT_LOCAL_ASSISTANT_PRISM_ID, 'VerdantUI Assistant');
     for (const p of thread.participants) {
       nameMap.set(p.prismId, p.label || (p.kind === 'agent' ? 'Verdant Agent' : p.prismId));
     }
-    return rawEvents.map((ev) => ({
+    const mapped: MessagingEvent[] = rawEvents.map((ev) => ({
       id: ev.id,
       threadId: ev.threadId,
       kind: ev.kind,
@@ -298,6 +396,12 @@ export class VerdantMessagingStore {
       body: ev.body,
       data: ev.data,
     }));
+    // Append any in-progress local assistant streaming draft for this Stitch thread
+    const draft = this.transientAssistantDrafts.get(thread.id);
+    if (draft) {
+      mapped.push(draft);
+    }
+    return mapped;
   }
 
   private countPendingApprovals(events: readonly MessagingEvent[]): number {
@@ -317,13 +421,33 @@ export class VerdantMessagingStore {
     return pending;
   }
 
+  private countUnread(
+    threadId: string,
+    visibleEvents: readonly MessagingEvent[],
+    localPrismId: string,
+    activeId: string | null,
+  ): number {
+    if (threadId === activeId) return 0;
+    const lastRead = this.state.lastReadAtByThread?.[threadId];
+    let count = 0;
+    for (const ev of visibleEvents) {
+      if (ev.senderPrismId === localPrismId) continue;
+      if (ev.kind === 'frame-update') continue;
+      if (!lastRead || ev.at > lastRead) count += 1;
+    }
+    return count;
+  }
+
   private buildSnapshot(): MessagingSnapshot {
     const localUser = this.resolveLocalUser();
     const contacts = this.buildContacts(localUser);
-    const eventsLookup = new Map<string, readonly MessagingEvent[]>();
+    const rawEventsLookup = new Map<string, readonly MessagingEvent[]>();
+    const visibleEventsLookup = new Map<string, readonly MessagingEvent[]>();
     const threads: MessagingThread[] = [];
 
-    // 1. Live Stitch threads first
+    const candidateActiveId = this.state.activeThreadId;
+
+    // 1. Live Stitch threads
     for (const st of this.stitchSnap?.threads ?? []) {
       const participants: MessagingParticipant[] = st.participants.map((p) => ({
         prismId: p.prismId,
@@ -331,9 +455,11 @@ export class VerdantMessagingStore {
         kind: p.kind,
         ...(p.githubHandle ? { handle: p.githubHandle } : {}),
       }));
-      const evs = this.mapStitchEvents(st, this.stitchSnap?.eventsByThread[st.id] ?? [], localUser);
-      eventsLookup.set(st.id, evs);
-      const last = evs[evs.length - 1];
+      const rawEvs = this.mapStitchEvents(st, this.stitchSnap?.eventsByThread[st.id] ?? [], localUser);
+      const visibleEvs = rawEvs.filter((ev) => !isReactionControlEvent(ev));
+      rawEventsLookup.set(st.id, rawEvs);
+      visibleEventsLookup.set(st.id, visibleEvs);
+      const last = visibleEvs[visibleEvs.length - 1];
       threads.push({
         id: st.id,
         title: st.title,
@@ -344,16 +470,19 @@ export class VerdantMessagingStore {
         participants,
         createdAt: st.createdAt,
         updatedAt: st.updatedAt,
-        unreadPendingApprovals: this.countPendingApprovals(evs),
+        unreadCount: this.countUnread(st.id, visibleEvs, localUser.prismId, candidateActiveId),
+        unreadPendingApprovals: this.countPendingApprovals(visibleEvs),
         lastPreview: last ? last.body.slice(0, 80) : 'Connected live thread',
       });
     }
 
-    // 2. Local threads (1-way, 2-way, N-way across H2H/H2M/M2M)
+    // 2. Local threads
     for (const lt of this.state.localThreads) {
-      const evs = this.state.localEvents[lt.id] ?? [];
-      eventsLookup.set(lt.id, evs);
-      const last = evs[evs.length - 1];
+      const rawEvs = this.state.localEvents[lt.id] ?? [];
+      const visibleEvs = rawEvs.filter((ev) => !isReactionControlEvent(ev));
+      rawEventsLookup.set(lt.id, rawEvs);
+      visibleEventsLookup.set(lt.id, visibleEvs);
+      const last = visibleEvs[visibleEvs.length - 1];
       threads.push({
         id: lt.id,
         title: lt.title,
@@ -364,7 +493,8 @@ export class VerdantMessagingStore {
         participants: lt.participants,
         createdAt: lt.createdAt,
         updatedAt: lt.updatedAt,
-        unreadPendingApprovals: this.countPendingApprovals(evs),
+        unreadCount: this.countUnread(lt.id, visibleEvs, localUser.prismId, candidateActiveId),
+        unreadPendingApprovals: this.countPendingApprovals(visibleEvs),
         lastPreview: last ? last.body.slice(0, 80) : 'Empty thread',
       });
     }
@@ -376,8 +506,15 @@ export class VerdantMessagingStore {
         ? this.state.activeThreadId
         : threads[0]?.id) ?? '';
     const activeThread = threads.find((t) => t.id === activeId) ?? null;
-    const activeEvents = activeThread ? eventsLookup.get(activeThread.id) ?? [] : [];
+    const activeRawEvents = activeThread ? rawEventsLookup.get(activeThread.id) ?? [] : [];
+    const activeEvents = activeThread ? visibleEventsLookup.get(activeThread.id) ?? [] : [];
+    const reactionsByEventId = aggregateReactions(activeRawEvents, localUser.prismId);
     const totalPendingApprovals = threads.reduce((sum, t) => sum + t.unreadPendingApprovals, 0);
+    const totalUnread = threads.reduce((sum, t) => sum + t.unreadCount, 0);
+    const inviteUrl =
+      typeof window !== 'undefined' && this.stitchSnap?.connected
+        ? getVerdantStitchSyncClient().getInviteUrl()
+        : null;
 
     return {
       localUser,
@@ -386,8 +523,11 @@ export class VerdantMessagingStore {
       activeThreadId: activeId,
       activeThread,
       activeEvents,
+      reactionsByEventId,
       stitchConnected: this.stitchSnap?.connected ?? false,
       stitchHandle: this.stitchSnap?.config?.handle ?? null,
+      inviteUrl,
+      totalUnread,
       totalPendingApprovals,
     };
   }
@@ -413,8 +553,15 @@ export class VerdantMessagingStore {
   getSnapshot = (): MessagingSnapshot => this.snapshot;
 
   selectThread(threadId: string): void {
-    if (this.state.activeThreadId === threadId) return;
-    this.state = { ...this.state, activeThreadId: threadId };
+    const now = new Date().toISOString();
+    this.state = {
+      ...this.state,
+      activeThreadId: threadId,
+      lastReadAtByThread: {
+        ...(this.state.lastReadAtByThread ?? {}),
+        [threadId]: now,
+      },
+    };
     this.savePersisted();
     this.recompute();
   }
@@ -428,14 +575,14 @@ export class VerdantMessagingStore {
   }): MessagingContact {
     const cleanName = params.name.trim();
     if (!cleanName) throw new Error('refused: contact name cannot be empty');
-    const slug = (params.handle || cleanName)
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'contact';
-    const prismId =
-      params.prismId?.trim().startsWith('prism:')
-        ? params.prismId.trim()
-        : `prism:${slug}-${Math.random().toString(16).slice(2, 8)}`;
+    const slug =
+      (params.handle || cleanName)
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'contact';
+    const prismId = params.prismId?.trim().startsWith('prism:')
+      ? params.prismId.trim()
+      : `prism:${slug}-${Math.random().toString(16).slice(2, 8)}`;
     const contact: MessagingContact = {
       id: `contact-${prismId}`,
       prismId,
@@ -463,6 +610,7 @@ export class VerdantMessagingStore {
     readonly title?: string;
     readonly participants: readonly MessagingParticipant[];
     readonly includeSelf?: boolean;
+    readonly syncToStitch?: boolean;
   }): MessagingThread {
     const localUser = this.resolveLocalUser();
     const list: MessagingParticipant[] = [];
@@ -483,12 +631,48 @@ export class VerdantMessagingStore {
       topology === '1-way'
         ? 'Notes to Self'
         : topology === '2-way'
-          ? list.find((p) => p.prismId !== localUser.prismId)?.name ?? list.map((p) => p.name).join(' & ')
-          : list.map((p) => p.name.replace(/ \(You\)$/, '')).slice(0, 3).join(', ');
+          ? list.find((p) => p.prismId !== localUser.prismId)?.name ??
+            list.map((p) => p.name).join(' & ')
+          : list
+              .map((p) => p.name.replace(/ \(You\)$/, ''))
+              .slice(0, 3)
+              .join(', ');
     const title = params.title?.trim() || defaultTitle;
     const now = new Date().toISOString();
-    const id = `thread-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 
+    // If connected to GitHub Identity Stream and syncToStitch is enabled, publish live to Stitch
+    if (params.syncToStitch && this.stitchSnap?.connected) {
+      const stitchParticipants: StitchParticipant[] = list.map((p) => ({
+        prismId: p.prismId,
+        kind: p.kind,
+        label: p.name.replace(/ \(You\)$/, ''),
+        ...(p.handle ? { githubHandle: p.handle } : {}),
+      }));
+      void getVerdantStitchSyncClient()
+        .createThread({ title, participants: stitchParticipants })
+        .then((res) => {
+          if (res.ok && res.thread) {
+            this.selectThread(res.thread.id);
+          }
+        });
+      // Return optimistic placeholder metadata; Stitch SSE ingests the real thread immediately
+      return {
+        id: 'pending-stitch-thread',
+        title,
+        source: 'stitch',
+        topology,
+        actorMatrix: deriveActorMatrix(list),
+        mlsEpoch: 1,
+        participants: list,
+        createdAt: now,
+        updatedAt: now,
+        unreadCount: 0,
+        unreadPendingApprovals: 0,
+        lastPreview: 'Syncing live thread…',
+      };
+    }
+
+    const id = `thread-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     this.state = {
       ...this.state,
       localThreads: [
@@ -504,18 +688,75 @@ export class VerdantMessagingStore {
       ],
       localEvents: { ...this.state.localEvents, [id]: [] },
       activeThreadId: id,
+      lastReadAtByThread: { ...(this.state.lastReadAtByThread ?? {}), [id]: now },
     };
     this.savePersisted();
     this.recompute();
     return this.snapshot.threads.find((t) => t.id === id)!;
   }
 
+  renameThread(threadId: string, nextTitle: string): void {
+    const clean = nextTitle.trim();
+    if (!clean) return;
+    const now = new Date().toISOString();
+
+    const stitchTarget = this.stitchSnap?.threads.find((t) => t.id === threadId);
+    if (stitchTarget) {
+      void getVerdantStitchSyncClient().updateThread({
+        ...stitchTarget,
+        title: clean,
+        updatedAt: now,
+      });
+      return;
+    }
+
+    const idx = this.state.localThreads.findIndex((t) => t.id === threadId);
+    if (idx === -1) return;
+    const nextThreads = [...this.state.localThreads];
+    nextThreads[idx] = { ...nextThreads[idx], title: clean, updatedAt: now };
+    this.state = { ...this.state, localThreads: nextThreads };
+    this.savePersisted();
+    this.recompute();
+  }
+
   addParticipantToThread(threadId: string, contact: MessagingContact): void {
+    const now = new Date().toISOString();
+
+    // Live Stitch thread membership upgrade (1-way -> 2-way -> N-way with MLS epoch bump)
+    const stitchTarget = this.stitchSnap?.threads.find((t) => t.id === threadId);
+    if (stitchTarget) {
+      if (stitchTarget.participants.some((p) => p.prismId === contact.prismId)) return;
+      const nextParticipants: StitchParticipant[] = [
+        ...stitchTarget.participants,
+        {
+          prismId: contact.prismId,
+          kind: contact.kind,
+          label: contact.name,
+          ...(contact.handle ? { githubHandle: contact.handle } : {}),
+        },
+      ];
+      const nextThread: StitchThread = {
+        ...stitchTarget,
+        participants: nextParticipants,
+        cardinality: toStitchCardinality(nextParticipants.length),
+        mlsEpoch: stitchTarget.mlsEpoch + 1,
+        updatedAt: now,
+      };
+      const client = getVerdantStitchSyncClient();
+      void client.updateThread(nextThread).then(() =>
+        client.sendEvent({
+          threadId,
+          kind: 'frame-update',
+          body: `${contact.name} joined the thread (${deriveTopology(nextParticipants.length)} · epoch ${nextThread.mlsEpoch}).`,
+        }),
+      );
+      return;
+    }
+
     const idx = this.state.localThreads.findIndex((t) => t.id === threadId);
     if (idx === -1) return;
     const target = this.state.localThreads[idx];
     if (target.participants.some((p) => p.prismId === contact.prismId)) return;
-    const now = new Date().toISOString();
     const nextParticipants: MessagingParticipant[] = [
       ...target.participants,
       {
@@ -555,13 +796,38 @@ export class VerdantMessagingStore {
   }
 
   removeParticipantFromThread(threadId: string, prismId: string): void {
+    const now = new Date().toISOString();
+
+    const stitchTarget = this.stitchSnap?.threads.find((t) => t.id === threadId);
+    if (stitchTarget) {
+      if (stitchTarget.participants.length <= 1) return;
+      const removed = stitchTarget.participants.find((p) => p.prismId === prismId);
+      if (!removed) return;
+      const nextParticipants = stitchTarget.participants.filter((p) => p.prismId !== prismId);
+      const nextThread: StitchThread = {
+        ...stitchTarget,
+        participants: nextParticipants,
+        cardinality: toStitchCardinality(nextParticipants.length),
+        mlsEpoch: stitchTarget.mlsEpoch + 1,
+        updatedAt: now,
+      };
+      const client = getVerdantStitchSyncClient();
+      void client.updateThread(nextThread).then(() =>
+        client.sendEvent({
+          threadId,
+          kind: 'frame-update',
+          body: `${removed.label || removed.prismId} left the thread (${deriveTopology(nextParticipants.length)} · epoch ${nextThread.mlsEpoch}).`,
+        }),
+      );
+      return;
+    }
+
     const idx = this.state.localThreads.findIndex((t) => t.id === threadId);
     if (idx === -1) return;
     const target = this.state.localThreads[idx];
     if (target.participants.length <= 1) return;
     const removed = target.participants.find((p) => p.prismId === prismId);
     if (!removed) return;
-    const now = new Date().toISOString();
     const nextParticipants = target.participants.filter((p) => p.prismId !== prismId);
     const nextThreads = [...this.state.localThreads];
     nextThreads[idx] = {
@@ -601,15 +867,67 @@ export class VerdantMessagingStore {
       ...this.state,
       localThreads: remaining,
       localEvents: nextEvents,
-      activeThreadId: this.state.activeThreadId === threadId ? remaining[0]?.id ?? null : this.state.activeThreadId,
+      activeThreadId:
+        this.state.activeThreadId === threadId ? remaining[0]?.id ?? null : this.state.activeThreadId,
     };
     this.savePersisted();
     this.recompute();
   }
 
+  setStreamingAssistantDraft(threadId: string, body: string | null): void {
+    if (body === null) {
+      if (this.transientAssistantDrafts.delete(threadId)) {
+        this.recompute();
+      }
+      return;
+    }
+    this.transientAssistantDrafts.set(threadId, {
+      id: `streaming-assistant-${threadId}`,
+      threadId,
+      kind: 'message',
+      at: new Date().toISOString(),
+      senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
+      senderName: 'VerdantUI Assistant',
+      senderKind: 'agent',
+      body,
+      pending: true,
+    });
+    this.recompute();
+  }
+
+  async publishAssistantMessage(threadId: string, body: string): Promise<void> {
+    this.transientAssistantDrafts.delete(threadId);
+    const thread = this.snapshot.threads.find((t) => t.id === threadId);
+    if (!thread) return;
+    if (thread.source === 'stitch') {
+      await getVerdantStitchSyncClient().sendEvent({
+        threadId,
+        kind: 'message',
+        body,
+        senderOverride: {
+          prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
+          kind: 'agent',
+        },
+      });
+      this.recompute();
+      return;
+    }
+    this.appendLocalEvent(threadId, {
+      kind: 'message',
+      senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
+      senderName: 'VerdantUI Assistant',
+      senderKind: 'agent',
+      body,
+      pending: false,
+    });
+  }
+
   appendLocalEvent(
     threadId: string,
-    event: Omit<MessagingEvent, 'id' | 'threadId' | 'at'> & { readonly id?: string; readonly at?: string },
+    event: Omit<MessagingEvent, 'id' | 'threadId' | 'at'> & {
+      readonly id?: string;
+      readonly at?: string;
+    },
   ): MessagingEvent {
     const now = event.at ?? new Date().toISOString();
     const full: MessagingEvent = {
@@ -635,6 +953,21 @@ export class VerdantMessagingStore {
     return full;
   }
 
+  async toggleReaction(threadId: string, targetEventId: string, emoji: string): Promise<void> {
+    const localUser = this.resolveLocalUser();
+    const current = this.snapshot.reactionsByEventId[targetEventId] ?? [];
+    const alreadyReacted = current.some((r) => r.emoji === emoji && r.reactedByMe);
+    const action: 'add' | 'remove' = alreadyReacted ? 'remove' : 'add';
+    await this.sendMessage(threadId, `${emoji}`, 'frame-update', {
+      reaction: {
+        targetEventId,
+        emoji,
+        action,
+        actorPrismId: localUser.prismId,
+      },
+    });
+  }
+
   async sendMessage(
     threadId: string,
     body: string,
@@ -646,6 +979,13 @@ export class VerdantMessagingStore {
     const thread = this.snapshot.threads.find((t) => t.id === threadId);
     if (!thread) return { ok: false, error: 'Thread not found.' };
 
+    const now = new Date().toISOString();
+    this.state = {
+      ...this.state,
+      lastReadAtByThread: { ...(this.state.lastReadAtByThread ?? {}), [threadId]: now },
+    };
+    this.savePersisted();
+
     if (thread.source === 'stitch') {
       const res = await getVerdantStitchSyncClient().sendEvent({
         threadId,
@@ -653,7 +993,7 @@ export class VerdantMessagingStore {
         body: trimmed,
         data,
       });
-      return res;
+      return { ok: res.ok, error: res.error };
     }
 
     const localUser = this.resolveLocalUser();
