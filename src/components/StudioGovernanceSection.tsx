@@ -37,7 +37,7 @@ export const StudioGovernanceSection: FC<StudioGovernanceSectionProps> = ({
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [streamHandle, setStreamHandle] = useState(stitchSnap.config?.handle ?? 'afflom');
+  const [streamHandle, setStreamHandle] = useState(stitchSnap.config?.handle ?? '');
   const [streamTopic, setStreamTopic] = useState(stitchSnap.config?.syncTopic ?? '');
 
   const handleConnectStream = async (e: FormEvent) => {
@@ -45,7 +45,7 @@ export const StudioGovernanceSection: FC<StudioGovernanceSectionProps> = ({
     const raw = streamTopic.trim();
     if (!raw) return;
     let syncTopic = raw;
-    let handle = streamHandle.trim() || 'afflom';
+    let handle = streamHandle.trim();
     if (raw.startsWith('{')) {
       try {
         const parsed = JSON.parse(raw) as { syncTopic?: string; handle?: string };
@@ -111,7 +111,7 @@ export const StudioGovernanceSection: FC<StudioGovernanceSectionProps> = ({
               type="text"
               value={streamHandle}
               onChange={(e) => setStreamHandle(e.target.value)}
-              placeholder="GitHub handle (e.g. afflom)"
+              placeholder="Your GitHub handle"
               aria-label="GitHub handle"
               className="w-36 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-100"
             />

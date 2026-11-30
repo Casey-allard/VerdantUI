@@ -39,7 +39,6 @@ import {
 } from './verdantStitchSync';
 import { isThreadVisibleForLinkedIds } from './verdantRootIdentity';
 
-import { DEFAULT_ANCHOR_IPNS_MAILBOXES } from './verdantIpnsMailbox';
 const GENERIC_AGENT_LABEL = 'Verdant Agent';
 
 export type MessagingTopology = '1-way' | '2-way' | 'n-way';
@@ -517,20 +516,15 @@ export class VerdantMessagingStore {
   /**
    * One display name per Prism ID. A specific label (from the event's participant record or
    * the peer's signed substrate profile) wins; the generic agent label never replaces a
-   * specific one; anchor mailboxes give the fallback name.
+   * specific one. No name is built in.
    */
   private displayName(prismId: string, label: string | undefined, kind: string): string {
     const specific = (l: unknown): string | null =>
       typeof l === 'string' && l.trim() && l.trim() !== GENERIC_AGENT_LABEL ? l.trim() : null;
     const profileLabel = (this.stitchSnap?.peerProfiles?.[prismId] as { label?: unknown } | undefined)?.label;
-    const anchor = DEFAULT_ANCHOR_IPNS_MAILBOXES.find((a) => a.prismId === prismId)?.label.replace(
-      / (MCP|Browser)$/,
-      '',
-    );
     return (
       specific(label) ??
       specific(profileLabel) ??
-      anchor ??
       (kind === 'agent' ? GENERIC_AGENT_LABEL : prismId)
     );
   }

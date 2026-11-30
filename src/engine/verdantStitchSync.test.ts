@@ -288,4 +288,41 @@ describe('VerdantStitchSyncClient live updates', () => {
     const thread = c.threadsMap.get('thr-private');
     assert.ok(!thread?.participants.some((p) => p.prismId === me), 'the reader is not added as a participant');
   });
+
+  it('a new browser follows no one and lists no one until it is invited or shares a thread', async () => {
+    const client = new VerdantStitchSyncClient();
+    const polled: string[] = [];
+    const c = client as unknown as {
+      identity: unknown;
+      ipnsMailbox: unknown;
+      peersMap: Map<string, unknown>;
+      threadsMap: Map<string, StitchThread>;
+      peerProfilesMap: Map<string, unknown>;
+      pollIpnsMailboxesNow(): Promise<number>;
+    };
+    const me = await createPrismIdentity({ slug: 'newuser', carrier: 'browser' });
+    c.identity = me;
+    c.ipnsMailbox = {
+      setReadGateways() {},
+      getLocalIpnsName: () => null,
+      pollPeerMailbox: async (name: string) => {
+        polled.push(name);
+        return { headSeq: 0, envelopes: [] };
+      },
+    };
+    assert.deepEqual(client.getSnapshot().ipnsPeerMailboxes, []);
+    await c.pollIpnsMailboxesNow().catch(() => 0);
+    assert.deepEqual(polled, [], 'no mailbox is read by default');
+    assert.equal(c.peersMap.size, 0, 'no person is listed by default');
+
+    // Sharing a thread with someone is what makes their mailbox followed.
+    c.threadsMap.set('thr-shared', {
+      id: 'thr-shared',
+      participants: [{ prismId: me.prismId }, { prismId: 'prism:friend' }],
+    } as unknown as StitchThread);
+    c.peerProfilesMap.set('prism:friend', { prismId: 'prism:friend', ipnsMailbox: 'k51friendmailbox' });
+    c.peerProfilesMap.set('prism:stranger', { prismId: 'prism:stranger', ipnsMailbox: 'k51strangermailbox' });
+    await c.pollIpnsMailboxesNow().catch(() => 0);
+    assert.deepEqual(polled, ['k51friendmailbox']);
+  });
 });

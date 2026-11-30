@@ -803,6 +803,10 @@ export class VerdantMcpStudioAdapter {
     }
   }
 
+  readPeerProfilesForFollow(): Readonly<Record<string, { readonly ipnsMailbox?: string }>> {
+    return this.readPeerProfiles();
+  }
+
   storePeerProfile(profile: SubstrateProfileRecord): void {
     if (!profile?.prismId || !profile.hpkePublicKey) return;
     const all = this.readPeerProfiles();

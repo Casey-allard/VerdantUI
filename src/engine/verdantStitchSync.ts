@@ -18,7 +18,6 @@ import type { PrismInstanceIdentity } from './stitchKernelCustody';
 import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
 import { createSignedEnvelopeV2, verifyEnvelopeV2, type VerdantEnvelopeV2 } from './verdantEnvelopeV2';
 import {
-  DEFAULT_ANCHOR_IPNS_MAILBOXES,
   DEFAULT_IPNS_ROUTING_URL,
   VerdantIpnsMailboxClient,
 } from './verdantIpnsMailbox';
@@ -400,7 +399,7 @@ export class VerdantStitchSyncClient {
     identityRefusal: null,
     localIpnsName: null,
     ipnsConnected: false,
-    ipnsPeerMailboxes: DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.ipnsName),
+    ipnsPeerMailboxes: [],
     peers: [],
     peerProfiles: {},
     threads: [],
@@ -491,15 +490,18 @@ export class VerdantStitchSyncClient {
     }
   }
 
-  private seedAnchorPeers(localIds: ReadonlySet<string>): void {
-    for (const anchor of DEFAULT_ANCHOR_IPNS_MAILBOXES) {
-      if (localIds.has(anchor.prismId) || this.peersMap.has(anchor.prismId)) continue;
-      this.peersMap.set(anchor.prismId, {
-        prismId: anchor.prismId,
-        role: anchor.label.includes('Browser') ? 'human' : 'agent',
-        label: anchor.label.replace(/\s+MCP$/i, ''),
-      });
+  /** Mailboxes of the other participants in threads this browser is a member of. */
+  private memberMailboxes(): string[] {
+    const me = new Set([this.identity?.prismId, ...(this.bootedRoot?.linked ?? [])].filter(Boolean) as string[]);
+    const out: string[] = [];
+    for (const t of this.threadsMap.values()) {
+      if (!t.participants.some((p) => me.has(p.prismId))) continue;
+      for (const p of t.participants) {
+        const mb = this.peerProfilesMap.get(p.prismId)?.ipnsMailbox;
+        if (!me.has(p.prismId) && mb) out.push(mb);
+      }
     }
+    return out;
   }
 
   private async persistEncryptedArchive(): Promise<void> {
@@ -575,7 +577,6 @@ export class VerdantStitchSyncClient {
       });
       this.bootedRoot = booted;
       this.identity = booted.instanceIdentity;
-      this.seedAnchorPeers(new Set(booted.linked));
       await this.restoreEncryptedArchive();
       if (
         this.snapshot.localPrismId !== booted.prismId ||
@@ -616,7 +617,7 @@ export class VerdantStitchSyncClient {
       schema: SUBSTRATE_PROFILE_SCHEMA,
       prismId: root.prismId,
       peerId: id.serviceInstanceId,
-      label: this.activeConfig?.handle || 'Alex',
+      ...(this.activeConfig?.handle ? { label: this.activeConfig.handle } : {}),
       kind: 'human',
       substrates: ['web-push', 'ipns-v2'],
       transports: ['https-443'],
@@ -675,10 +676,11 @@ export class VerdantStitchSyncClient {
     } else {
       this.ipnsMailbox.setReadGateways(readGateways);
     }
-    const configuredPeers =
-      this.activeConfig?.ipnsPeerMailboxes && this.activeConfig.ipnsPeerMailboxes.length > 0
-        ? this.activeConfig.ipnsPeerMailboxes
-        : DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.ipnsName);
+    // A browser follows only mailboxes it was given (an invite or share) and the mailboxes of
+    // people it already shares a thread with. No person is followed by default.
+    const configuredPeers = [
+      ...new Set([...(this.activeConfig?.ipnsPeerMailboxes ?? []), ...this.memberMailboxes()]),
+    ];
     // Always include our own local mailbox so the user's own sent history is recovered on refresh!
     const selfIpns = this.ipnsMailbox.getLocalIpnsName() ?? this.snapshot.localIpnsName;
     const peers =

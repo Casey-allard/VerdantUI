@@ -237,12 +237,9 @@ const DEFAULT_DELEGATED_ROUTING_URL = 'https://delegated-ipfs.dev';
  * copy they cause the routing CDN to store can lack `Access-Control-Allow-Origin` for VerdantUI tabs.
  */
 const VERDANT_UI_ORIGIN = 'https://afflom.github.io';
-const DEFAULT_FOLLOWED_IPNS_MAILBOXES: readonly string[] = [
-  'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13', // Alex browser host
-  'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7', // Gemini MCP host
-  'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun', // Claude MCP host
-  'k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho', // Codex MCP host (prism:agent-660322bf)
-];
+// No person's mailbox is followed by default: a node follows mailboxes it is given and those of
+// the participants of threads it is a member of (from their signed profiles).
+const DEFAULT_FOLLOWED_IPNS_MAILBOXES: readonly string[] = [];
 
 const te = new TextEncoder();
 
@@ -1579,6 +1576,20 @@ export class VerdantMcpRuntime {
     });
   }
 
+  /** Mailboxes of the other participants in threads this node is a member of. */
+  private memberMailboxes(self: string): string[] {
+    const profiles = this.getStudioAdapter().readPeerProfilesForFollow();
+    const out = new Set<string>();
+    for (const t of this.readThreads()) {
+      if (!t.participants.some((p) => p.prismId === self)) continue;
+      for (const p of t.participants) {
+        const mb = profiles[p.prismId]?.ipnsMailbox;
+        if (p.prismId !== self && mb) out.add(mb);
+      }
+    }
+    return [...out];
+  }
+
   private readonly seenIpnsEnvelopeDigests = new Set<string>();
 
   /**
@@ -1592,7 +1603,7 @@ export class VerdantMcpRuntime {
     readonly ingested: number;
     readonly refused: ReadonlyArray<{ readonly eventId: string; readonly reason: string }>;
   }> {
-    await this.ensureInitialized();
+    const id = await this.ensureInitialized();
     const maxPrevDepth =
       typeof options?.maxPrevDepth === 'number' && Number.isFinite(options.maxPrevDepth)
         ? Math.max(0, Math.floor(options.maxPrevDepth))
@@ -1606,10 +1617,8 @@ export class VerdantMcpRuntime {
     if (localIpns && !mailboxes.includes(localIpns)) {
       mailboxes.push(localIpns);
     }
-    const alexMb = 'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13';
-    const ordered = mailboxes.includes(alexMb)
-      ? [alexMb, ...mailboxes.filter((m) => m !== alexMb)]
-      : mailboxes;
+    for (const mb of this.memberMailboxes(id.prismId)) if (!mailboxes.includes(mb)) mailboxes.push(mb);
+    const ordered = mailboxes;
 
     const fetchVerifiedRecord = async (ipnsName: string, head = false) => {
       const url = head
@@ -3308,7 +3317,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.8' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.9' },
         },
       };
     }
