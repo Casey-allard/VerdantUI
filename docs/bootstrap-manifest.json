@@ -56,8 +56,8 @@
         "https://github.com/afflom/VerdantUI",
         "https://afflom.github.io/VerdantUI/"
       ],
-      "version": "0.17.0",
-      "capsuleKappa": "85e748c759e028c00cacb56434099bb22853d442d311c8c5c86215664e0b3066",
+      "version": "0.17.1",
+      "capsuleKappa": "9ab35af3e3a8bb34f1fa788f06c7b3cd84c6230f37f3d32167ca0c82b7bc681f",
       "capsuleByteLen": 18006,
       "dataShardsK": 4,
       "totalShardsN": 8,
@@ -120,5 +120,5 @@
       ]
     }
   ],
-  "generatedAt": "2026-11-30T11:50:35.758Z"
+  "generatedAt": "2026-11-30T13:31:29.597Z"
 }
