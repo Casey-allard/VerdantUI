@@ -467,8 +467,9 @@ async function main() {
     log("no owner-granted MCP runtime is reachable from any release source");
     process.exit(1);
   }
+  const runtimeCwd = process.env.VERDANT_CWD || process.cwd();
   const proxy = new McpSessionProxy((line) => process.stdout.write(`${line}
-`), process.env, home);
+`), process.env, runtimeCwd);
   await proxy.start(current);
   const rl = createInterface({ input: process.stdin });
   rl.on("line", (line) => {

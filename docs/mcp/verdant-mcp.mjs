@@ -691,6 +691,390 @@ var init_history_envelope = __esm({
   }
 });
 
+// src/generated/studio/push-engine.mjs
+var push_engine_exports = {};
+__export(push_engine_exports, {
+  HPKE_INFO: () => HPKE_INFO,
+  LIVENESS: () => LIVENESS,
+  MANIFEST_DEPTH: () => MANIFEST_DEPTH,
+  MAX_PLAINTEXT: () => MAX_PLAINTEXT,
+  RECORD_SIZE: () => RECORD_SIZE,
+  TransferRefusal: () => TransferRefusal,
+  b64u: () => b64u,
+  chachaOpen: () => chachaOpen,
+  chachaSeal: () => chachaSeal,
+  cidOf: () => cidOf,
+  concat: () => concat,
+  decryptPush: () => decryptPush,
+  encryptPush: () => encryptPush,
+  equal: () => equal,
+  expand: () => expand,
+  extract: () => extract,
+  hex: () => hex,
+  hmac: () => hmac,
+  i2osp: () => i2osp,
+  listen: () => listen,
+  openOffer: () => openOffer,
+  p256Private: () => p256Private,
+  receiveFile: () => receiveFile,
+  sealOffer: () => sealOffer,
+  setupReceiver: () => setupReceiver,
+  setupSender: () => setupSender,
+  sha256: () => sha256,
+  unb64u: () => unb64u2,
+  unhex: () => unhex,
+  utf8: () => utf8,
+  vapidCheck: () => vapidCheck,
+  vapidHeader: () => vapidHeader,
+  x25519: () => x25519,
+  x25519Generate: () => x25519Generate,
+  x25519Private: () => x25519Private,
+  x25519Public: () => x25519Public,
+  x25519PublicOf: () => x25519PublicOf
+});
+async function gunzip(bytes) {
+  try {
+    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  } catch {
+    throw new TransferRefusal("ERR_BAD_ENCODING", "the gzip bytes do not decode (RFC 1952)");
+  }
+}
+async function assemble(m, inboxBlock, depth) {
+  const parts = [];
+  for (const [i, c] of m.chunks.entries()) {
+    const b = await inboxBlock(c);
+    if (!b) throw new TransferRefusal("ERR_MISSING_CHUNK", "chunk " + i + " of " + m.chunks.length + " at manifest level " + depth + ", " + c + ", is not in the push inbox");
+    if (await cidOf(b) !== c) throw new TransferRefusal("ERR_CID_MISMATCH", "chunk " + i + " at manifest level " + depth + " does not hash to " + c);
+    parts.push(b);
+  }
+  const file = concat(...parts);
+  const whole = m.fileCid ?? m.cid;
+  if (await cidOf(file) !== whole) throw new TransferRefusal("ERR_CID_MISMATCH", "the bytes of manifest level " + depth + " do not hash to its " + (m.fileCid !== void 0 ? "fileCid" : "cid"));
+  if (file.length !== m.size || hex(await sha256(file)) !== m.sha256) throw new TransferRefusal("ERR_SHA256_MISMATCH", "the bytes of manifest level " + depth + " do not match its size and sha256");
+  if (m.wrapsManifest) {
+    if (depth >= MANIFEST_DEPTH) throw new TransferRefusal("ERR_MANIFEST_DEPTH", "a manifest wraps manifests more than " + MANIFEST_DEPTH + " levels deep");
+    const inner = isManifest(file);
+    if (!inner) throw new TransferRefusal("ERR_BAD_BLOCK", "manifest level " + depth + " wraps bytes that are no verdant/file-manifest/1");
+    return assemble(inner, inboxBlock, depth + 1);
+  }
+  if (m.contentEncoding !== void 0) {
+    if (m.contentEncoding !== "gzip") throw new TransferRefusal("ERR_BAD_ENCODING", m.contentEncoding + " is no content encoding of the push inbox, which is gzip");
+    const plain = await gunzip(file);
+    if (plain.length !== m.uncompressedSize || hex(await sha256(plain)) !== m.uncompressedSha256) throw new TransferRefusal("ERR_SHA256_MISMATCH", "the decoded bytes do not match uncompressedSize and uncompressedSha256");
+    return plain;
+  }
+  return file;
+}
+async function receiveFile(cid, inboxBlock) {
+  const block2 = await inboxBlock(cid);
+  if (!block2) throw new TransferRefusal("ERR_MISSING_SOURCE", cid + " names no block of the push inbox");
+  if (await cidOf(block2) !== cid) throw new TransferRefusal("ERR_CID_MISMATCH", "the block does not hash to " + cid);
+  const m = isManifest(block2);
+  return m ? assemble(m, inboxBlock, 1) : block2;
+}
+var enc, utf8, concat, i2osp, hex, unhex, b64u, unb64u2, equal, subtle, hmac, extract, expand, sha256, rotl, quarter, block, chacha20, le, poly1305, pad16, tag, chachaSeal, chachaOpen, PKCS8_X25519, x25519Private, x25519Public, x25519PublicOf, x25519, x25519Generate, HPKE_INFO, KEM, SUITE, labeledExtract, labeledExpand, sharedSecret, schedule, nonceAt, setupSender, setupReceiver, sealOffer, openOffer, RECORD_SIZE, MAX_PLAINTEXT, p256Public, p256Secret, p256Private, keys, gcm, encryptPush, decryptPush, json64, vapidHeader, vapidCheck, B32, base32, cidOf, LIVENESS, listen, MANIFEST_DEPTH, TransferRefusal, isManifest;
+var init_push_engine = __esm({
+  "src/generated/studio/push-engine.mjs"() {
+    enc = new TextEncoder();
+    utf8 = (s) => enc.encode(s);
+    concat = (...xs) => {
+      const o = new Uint8Array(xs.reduce((n, x) => n + x.length, 0));
+      let i = 0;
+      for (const x of xs) {
+        o.set(x, i);
+        i += x.length;
+      }
+      return o;
+    };
+    i2osp = (n, w) => {
+      const o = new Uint8Array(w);
+      for (let i = w - 1; i >= 0; i--) {
+        o[i] = n & 255;
+        n = Math.floor(n / 256);
+      }
+      return o;
+    };
+    hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+    unhex = (s) => Uint8Array.from(s.match(/../g) || [], (x) => parseInt(x, 16));
+    b64u = (b) => {
+      let s = "";
+      for (const x of b) s += String.fromCharCode(x);
+      return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    };
+    unb64u2 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
+    equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    subtle = globalThis.crypto.subtle;
+    hmac = async (key, data) => new Uint8Array(await subtle.sign("HMAC", await subtle.importKey("raw", key.length ? key : new Uint8Array(32), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), data));
+    extract = (salt, ikm) => hmac(salt.length ? salt : new Uint8Array(32), ikm);
+    expand = async (prk, info, length) => {
+      let t = new Uint8Array(0), o = new Uint8Array(0);
+      for (let i = 1; o.length < length; i++) {
+        t = await hmac(prk, concat(t, info, Uint8Array.of(i)));
+        o = concat(o, t);
+      }
+      return o.slice(0, length);
+    };
+    sha256 = async (data) => new Uint8Array(await subtle.digest("SHA-256", data));
+    rotl = (v, n) => v << n | v >>> 32 - n;
+    quarter = (s, a, b, c, d) => {
+      s[a] = s[a] + s[b] >>> 0;
+      s[d] = rotl(s[d] ^ s[a], 16) >>> 0;
+      s[c] = s[c] + s[d] >>> 0;
+      s[b] = rotl(s[b] ^ s[c], 12) >>> 0;
+      s[a] = s[a] + s[b] >>> 0;
+      s[d] = rotl(s[d] ^ s[a], 8) >>> 0;
+      s[c] = s[c] + s[d] >>> 0;
+      s[b] = rotl(s[b] ^ s[c], 7) >>> 0;
+    };
+    block = (key, counter, nonce) => {
+      const kv = new DataView(key.buffer, key.byteOffset, 32), nv = new DataView(nonce.buffer, nonce.byteOffset, 12);
+      const st = [1634760805, 857760878, 2036477234, 1797285236, ...Array.from({ length: 8 }, (_, i) => kv.getUint32(4 * i, true)), counter >>> 0, ...Array.from({ length: 3 }, (_, i) => nv.getUint32(4 * i, true))];
+      const w = st.slice();
+      for (let i = 0; i < 10; i++) {
+        quarter(w, 0, 4, 8, 12);
+        quarter(w, 1, 5, 9, 13);
+        quarter(w, 2, 6, 10, 14);
+        quarter(w, 3, 7, 11, 15);
+        quarter(w, 0, 5, 10, 15);
+        quarter(w, 1, 6, 11, 12);
+        quarter(w, 2, 7, 8, 13);
+        quarter(w, 3, 4, 9, 14);
+      }
+      const out = new Uint8Array(64), ov = new DataView(out.buffer);
+      for (let i = 0; i < 16; i++) ov.setUint32(4 * i, w[i] + st[i] >>> 0, true);
+      return out;
+    };
+    chacha20 = (key, counter, nonce, data) => {
+      const out = new Uint8Array(data.length);
+      for (let j = 0; j < data.length; j += 64) {
+        const k = block(key, counter + j / 64, nonce);
+        for (let i = j; i < Math.min(j + 64, data.length); i++) out[i] = data[i] ^ k[i - j];
+      }
+      return out;
+    };
+    le = (b) => {
+      let n = 0n;
+      for (let i = b.length - 1; i >= 0; i--) n = n << 8n | BigInt(b[i]);
+      return n;
+    };
+    poly1305 = (key, msg) => {
+      const r = le(key.slice(0, 16)) & 0x0ffffffc0ffffffc0ffffffc0fffffffn, s = le(key.slice(16, 32)), p = (1n << 130n) - 5n;
+      let acc = 0n;
+      for (let i = 0; i < msg.length; i += 16) {
+        const c = msg.slice(i, i + 16);
+        acc = (acc + le(c) + (1n << BigInt(8 * c.length))) * r % p;
+      }
+      acc = acc + s & (1n << 128n) - 1n;
+      const out = new Uint8Array(16);
+      for (let i = 0; i < 16; i++) {
+        out[i] = Number(acc & 255n);
+        acc >>= 8n;
+      }
+      return out;
+    };
+    pad16 = (n) => new Uint8Array((16 - n % 16) % 16);
+    tag = (key, nonce, aad, ct) => poly1305(block(key, 0, nonce).slice(0, 32), concat(aad, pad16(aad.length), ct, pad16(ct.length), i2osp(aad.length, 8).reverse(), i2osp(ct.length, 8).reverse()));
+    chachaSeal = (key, nonce, aad, pt) => {
+      const ct = chacha20(key, 1, nonce, pt);
+      return concat(ct, tag(key, nonce, aad, ct));
+    };
+    chachaOpen = (key, nonce, aad, sealed) => {
+      const ct = sealed.slice(0, -16);
+      if (!equal(tag(key, nonce, aad, ct), sealed.slice(-16))) throw new Error("ERR_AEAD: the ChaCha20-Poly1305 tag does not verify");
+      return chacha20(key, 1, nonce, ct);
+    };
+    PKCS8_X25519 = unhex("302e020100300506032b656e04220420");
+    x25519Private = (d) => subtle.importKey("pkcs8", concat(PKCS8_X25519, d), { name: "X25519" }, true, ["deriveBits"]);
+    x25519Public = (x) => subtle.importKey("raw", x, { name: "X25519" }, true, []);
+    x25519PublicOf = async (sk) => unb64u2((await subtle.exportKey("jwk", sk)).x);
+    x25519 = async (sk, pkRaw) => new Uint8Array(await subtle.deriveBits({ name: "X25519", public: await x25519Public(pkRaw) }, sk, 256));
+    x25519Generate = async () => {
+      const k = await subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+      return { sk: k.privateKey, pk: new Uint8Array(await subtle.exportKey("raw", k.publicKey)) };
+    };
+    HPKE_INFO = "verdant/push-subscription/1";
+    KEM = concat(utf8("KEM"), i2osp(32, 2));
+    SUITE = concat(utf8("HPKE"), i2osp(32, 2), i2osp(1, 2), i2osp(3, 2));
+    labeledExtract = (id, salt, label, ikm) => extract(salt, concat(utf8("HPKE-v1"), id, utf8(label), ikm));
+    labeledExpand = (id, prk, label, info, n) => expand(prk, concat(i2osp(n, 2), utf8("HPKE-v1"), id, utf8(label), info), n);
+    sharedSecret = async (dh, kemContext) => labeledExpand(KEM, await labeledExtract(KEM, new Uint8Array(0), "eae_prk", dh), "shared_secret", kemContext, 32);
+    schedule = async (ss, info) => {
+      const ctx = concat(Uint8Array.of(0), await labeledExtract(SUITE, new Uint8Array(0), "psk_id_hash", new Uint8Array(0)), await labeledExtract(SUITE, new Uint8Array(0), "info_hash", info));
+      const secret = await labeledExtract(SUITE, ss, "secret", new Uint8Array(0));
+      return { key: await labeledExpand(SUITE, secret, "key", ctx, 32), baseNonce: await labeledExpand(SUITE, secret, "base_nonce", ctx, 12) };
+    };
+    nonceAt = (base, seq) => {
+      const n = base.slice();
+      const s = i2osp(seq, 12);
+      for (let i = 0; i < 12; i++) n[i] ^= s[i];
+      return n;
+    };
+    setupSender = async (pkR, info, ephemeral) => {
+      const e = ephemeral || await x25519Generate();
+      const ctx = await schedule(await sharedSecret(await x25519(e.sk, pkR), concat(e.pk, pkR)), info);
+      return { enc: e.pk, seal: (seq, aad, pt) => chachaSeal(ctx.key, nonceAt(ctx.baseNonce, seq), aad, pt) };
+    };
+    setupReceiver = async (skR, enc3, info) => {
+      const ctx = await schedule(await sharedSecret(await x25519(skR, enc3), concat(enc3, await x25519PublicOf(skR))), info);
+      return { open: (seq, aad, ct) => chachaOpen(ctx.key, nonceAt(ctx.baseNonce, seq), aad, ct) };
+    };
+    sealOffer = async (pkR, offer) => {
+      const s = await setupSender(pkR, utf8(HPKE_INFO));
+      return { enc: s.enc, ct: s.seal(0, new Uint8Array(0), offer) };
+    };
+    openOffer = async (skR, enc3, ct) => (await setupReceiver(skR, enc3, utf8(HPKE_INFO))).open(0, new Uint8Array(0), ct);
+    RECORD_SIZE = 4096;
+    MAX_PLAINTEXT = 3993;
+    p256Public = (raw) => subtle.importKey("raw", raw, { name: "ECDH", namedCurve: "P-256" }, true, []);
+    p256Secret = async (sk, pkRaw) => new Uint8Array(await subtle.deriveBits({ name: "ECDH", public: await p256Public(pkRaw) }, sk, 256));
+    p256Private = (jwk) => subtle.importKey("jwk", { ...jwk, key_ops: void 0, ext: true }, { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    keys = async (secret, auth, uaPub, asPub, salt) => {
+      const ikm = await expand(await extract(auth, secret), concat(utf8("WebPush: info\0"), uaPub, asPub), 32);
+      const prk = await extract(salt, ikm);
+      return { cek: await expand(prk, utf8("Content-Encoding: aes128gcm\0"), 16), nonce: await expand(prk, utf8("Content-Encoding: nonce\0"), 12) };
+    };
+    gcm = async (k, mode, data) => new Uint8Array(await subtle[mode]({ name: "AES-GCM", iv: k.nonce }, await subtle.importKey("raw", k.cek, "AES-GCM", false, [mode]), data));
+    encryptPush = async (uaPub, auth, plaintext, sender, salt) => {
+      if (plaintext.length > MAX_PLAINTEXT) throw new Error("ERR_SPLIT: over 3993 B of plaintext, so the entry goes as CID-addressed chunks");
+      const as = sender || await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]).then(async (k2) => ({ sk: k2.privateKey, pk: new Uint8Array(await subtle.exportKey("raw", k2.publicKey)) }));
+      const s = salt || globalThis.crypto.getRandomValues(new Uint8Array(16));
+      const k = await keys(await p256Secret(as.sk, uaPub), auth, uaPub, as.pk, s);
+      return concat(s, i2osp(RECORD_SIZE, 4), Uint8Array.of(as.pk.length), as.pk, await gcm(k, "encrypt", concat(plaintext, Uint8Array.of(2))));
+    };
+    decryptPush = async (ua, auth, body) => {
+      const salt = body.slice(0, 16), idlen = body[20], asPub = body.slice(21, 21 + idlen);
+      const p = await gcm(await keys(await p256Secret(ua.sk, asPub), auth, ua.pk, asPub, salt), "decrypt", body.slice(21 + idlen));
+      let i = p.length - 1;
+      while (i >= 0 && p[i] === 0) i--;
+      if (p[i] !== 2) throw new Error("ERR_BAD_DELIMITER: the plaintext does not end with padding delimiter 2");
+      return p.slice(0, i);
+    };
+    json64 = (o) => b64u(utf8(JSON.stringify(o)));
+    vapidHeader = async (sk, pkRaw, endpoint, subject, now) => {
+      const t = json64({ typ: "JWT", alg: "ES256" }) + "." + json64({ aud: new URL(endpoint).origin, exp: now + 43200, sub: subject });
+      const sig = new Uint8Array(await subtle.sign({ name: "ECDSA", hash: "SHA-256" }, sk, utf8(t)));
+      return `vapid t=${t}.${b64u(sig)}, k=${b64u(pkRaw)}`;
+    };
+    vapidCheck = async (header, endpoint, boundKey, now) => {
+      const m = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)$/.exec(header);
+      if (!m) throw new Error("ERR_BAD_VAPID: no vapid t= and k= parameters");
+      if (m[4] !== boundKey) throw new Error("ERR_VAPID_MISMATCH: the sender key is not the key the channel is restricted to");
+      const claims = JSON.parse(new TextDecoder().decode(unb64u2(m[2])));
+      if (claims.aud !== new URL(endpoint).origin) throw new Error("ERR_VAPID_AUDIENCE: aud is not the origin of the push resource");
+      if (!(claims.exp > now && claims.exp <= now + 86400)) throw new Error("ERR_VAPID_EXPIRY: exp is past or more than 24 hours ahead");
+      const pk = await subtle.importKey("raw", unb64u2(m[4]), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      if (!await subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pk, unb64u2(m[3]), utf8(m[1] + "." + m[2]))) throw new Error("ERR_BAD_SIGNATURE: the VAPID JWT signature does not verify");
+      return claims;
+    };
+    B32 = "abcdefghijklmnopqrstuvwxyz234567";
+    base32 = (b) => {
+      let bits = 0, v = 0, o = "";
+      for (const x of b) {
+        v = v << 8 | x;
+        bits += 8;
+        while (bits >= 5) {
+          o += B32[v >>> bits - 5 & 31];
+          bits -= 5;
+        }
+      }
+      if (bits) o += B32[v << 5 - bits & 31];
+      return o;
+    };
+    cidOf = async (bytes) => "b" + base32(concat(Uint8Array.of(1, 85, 18, 32), await sha256(bytes)));
+    LIVENESS = { pingMs: 45e3, pongMs: 1e4, silenceMs: 6e4, ageMs: 6e5, jitterMs: 6e4 };
+    listen = (opts) => {
+      const L = { ...LIVENESS, ...opts.liveness || {} }, state = opts.state, seen = /* @__PURE__ */ new Set();
+      let ws = null, timers = [], last = 0, opened = 0, waitingPong = false, stopped = false;
+      const clear = () => {
+        timers.forEach(clearTimeout);
+        timers.forEach(clearInterval);
+        timers = [];
+      };
+      const probe = (why) => {
+        clear();
+        if (opts.onProbe) opts.onProbe(why);
+        try {
+          ws && ws.close();
+        } catch (e) {
+        }
+        ws = null;
+        if (!stopped) timers.push(setTimeout(open, 0));
+      };
+      const open = () => {
+        ws = opts.connect(opts.url || "wss://push.services.mozilla.com/");
+        opened = Date.now();
+        last = opened;
+        waitingPong = false;
+        ws.onopen = () => ws.send(JSON.stringify({ messageType: "hello", use_webpush: true, uaid: state.uaid || "", channelIDs: Object.values(state.channels).map((c) => c.id), broadcasts: {} }));
+        ws.onclose = () => {
+          if (ws) probe("closed");
+        };
+        ws.onmessage = async (m) => {
+          last = Date.now();
+          const text = typeof m.data === "string" ? m.data : new TextDecoder().decode(m.data);
+          if (text === "{}") {
+            waitingPong = false;
+            return;
+          }
+          const j = JSON.parse(text);
+          if (j.messageType === "hello") {
+            if (state.uaid && j.uaid !== state.uaid) state.channels = {};
+            state.uaid = j.uaid;
+            if (opts.onHello) opts.onHello(j);
+            return;
+          }
+          if (j.messageType !== "notification") return;
+          ws.send(JSON.stringify({ messageType: "ack", updates: [{ channelID: j.channelID, version: j.version, code: 100 }] }));
+          const ch = Object.values(state.channels).find((c) => c.id === j.channelID);
+          if (!ch) return;
+          const block2 = await decryptPush(ch.ua, ch.auth, unb64u2(j.data));
+          const cid = await cidOf(block2);
+          const duplicate = seen.has(cid);
+          seen.add(cid);
+          if (opts.onBlock) await opts.onBlock({ cid, block: block2, duplicate, channel: ch.id });
+        };
+        const cap = L.ageMs - L.jitterMs + Math.floor(Math.random() * 2 * L.jitterMs);
+        timers.push(setInterval(() => {
+          const now = Date.now();
+          if (waitingPong) return probe("pong-missed");
+          if (now - last > L.silenceMs) return probe("silence");
+          if (now - opened > cap) return probe("age");
+          waitingPong = true;
+          ws.send("{}");
+          timers.push(setTimeout(() => {
+            if (waitingPong) probe("pong-missed");
+          }, L.pongMs));
+        }, L.pingMs));
+      };
+      open();
+      return { stop: () => {
+        stopped = true;
+        clear();
+        try {
+          ws && ws.close();
+        } catch (e) {
+        }
+        ws = null;
+      } };
+    };
+    MANIFEST_DEPTH = 3;
+    TransferRefusal = class extends Error {
+      constructor(code, why) {
+        super("refused " + code + ": " + why);
+        this.code = code;
+      }
+    };
+    isManifest = (b) => {
+      try {
+        const m = JSON.parse(new TextDecoder().decode(b));
+        return m && m.schema === "verdant/file-manifest/1" && Array.isArray(m.chunks) ? m : null;
+      } catch {
+        return null;
+      }
+    };
+  }
+});
+
 // src/engine/observerStreamBus.ts
 function randomHex(byteCount) {
   const bytes = new Uint8Array(byteCount);
@@ -4233,387 +4617,7 @@ async function deriveKeys(root) {
 
 // src/engine/verdantRootIdentity.ts
 init_history_envelope();
-
-// src/generated/studio/push-engine.mjs
-var push_engine_exports = {};
-__export(push_engine_exports, {
-  HPKE_INFO: () => HPKE_INFO,
-  LIVENESS: () => LIVENESS,
-  MANIFEST_DEPTH: () => MANIFEST_DEPTH,
-  MAX_PLAINTEXT: () => MAX_PLAINTEXT,
-  RECORD_SIZE: () => RECORD_SIZE,
-  TransferRefusal: () => TransferRefusal,
-  b64u: () => b64u,
-  chachaOpen: () => chachaOpen,
-  chachaSeal: () => chachaSeal,
-  cidOf: () => cidOf,
-  concat: () => concat,
-  decryptPush: () => decryptPush,
-  encryptPush: () => encryptPush,
-  equal: () => equal,
-  expand: () => expand,
-  extract: () => extract,
-  hex: () => hex,
-  hmac: () => hmac,
-  i2osp: () => i2osp,
-  listen: () => listen,
-  openOffer: () => openOffer,
-  p256Private: () => p256Private,
-  receiveFile: () => receiveFile,
-  sealOffer: () => sealOffer,
-  setupReceiver: () => setupReceiver,
-  setupSender: () => setupSender,
-  sha256: () => sha256,
-  unb64u: () => unb64u2,
-  unhex: () => unhex,
-  utf8: () => utf8,
-  vapidCheck: () => vapidCheck,
-  vapidHeader: () => vapidHeader,
-  x25519: () => x25519,
-  x25519Generate: () => x25519Generate,
-  x25519Private: () => x25519Private,
-  x25519Public: () => x25519Public,
-  x25519PublicOf: () => x25519PublicOf
-});
-var enc = new TextEncoder();
-var utf8 = (s) => enc.encode(s);
-var concat = (...xs) => {
-  const o = new Uint8Array(xs.reduce((n, x) => n + x.length, 0));
-  let i = 0;
-  for (const x of xs) {
-    o.set(x, i);
-    i += x.length;
-  }
-  return o;
-};
-var i2osp = (n, w) => {
-  const o = new Uint8Array(w);
-  for (let i = w - 1; i >= 0; i--) {
-    o[i] = n & 255;
-    n = Math.floor(n / 256);
-  }
-  return o;
-};
-var hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-var unhex = (s) => Uint8Array.from(s.match(/../g) || [], (x) => parseInt(x, 16));
-var b64u = (b) => {
-  let s = "";
-  for (const x of b) s += String.fromCharCode(x);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-};
-var unb64u2 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
-var equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-var subtle = globalThis.crypto.subtle;
-var hmac = async (key, data) => new Uint8Array(await subtle.sign("HMAC", await subtle.importKey("raw", key.length ? key : new Uint8Array(32), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), data));
-var extract = (salt, ikm) => hmac(salt.length ? salt : new Uint8Array(32), ikm);
-var expand = async (prk, info, length) => {
-  let t = new Uint8Array(0), o = new Uint8Array(0);
-  for (let i = 1; o.length < length; i++) {
-    t = await hmac(prk, concat(t, info, Uint8Array.of(i)));
-    o = concat(o, t);
-  }
-  return o.slice(0, length);
-};
-var sha256 = async (data) => new Uint8Array(await subtle.digest("SHA-256", data));
-var rotl = (v, n) => v << n | v >>> 32 - n;
-var quarter = (s, a, b, c, d) => {
-  s[a] = s[a] + s[b] >>> 0;
-  s[d] = rotl(s[d] ^ s[a], 16) >>> 0;
-  s[c] = s[c] + s[d] >>> 0;
-  s[b] = rotl(s[b] ^ s[c], 12) >>> 0;
-  s[a] = s[a] + s[b] >>> 0;
-  s[d] = rotl(s[d] ^ s[a], 8) >>> 0;
-  s[c] = s[c] + s[d] >>> 0;
-  s[b] = rotl(s[b] ^ s[c], 7) >>> 0;
-};
-var block = (key, counter, nonce) => {
-  const kv = new DataView(key.buffer, key.byteOffset, 32), nv = new DataView(nonce.buffer, nonce.byteOffset, 12);
-  const st = [1634760805, 857760878, 2036477234, 1797285236, ...Array.from({ length: 8 }, (_, i) => kv.getUint32(4 * i, true)), counter >>> 0, ...Array.from({ length: 3 }, (_, i) => nv.getUint32(4 * i, true))];
-  const w = st.slice();
-  for (let i = 0; i < 10; i++) {
-    quarter(w, 0, 4, 8, 12);
-    quarter(w, 1, 5, 9, 13);
-    quarter(w, 2, 6, 10, 14);
-    quarter(w, 3, 7, 11, 15);
-    quarter(w, 0, 5, 10, 15);
-    quarter(w, 1, 6, 11, 12);
-    quarter(w, 2, 7, 8, 13);
-    quarter(w, 3, 4, 9, 14);
-  }
-  const out = new Uint8Array(64), ov = new DataView(out.buffer);
-  for (let i = 0; i < 16; i++) ov.setUint32(4 * i, w[i] + st[i] >>> 0, true);
-  return out;
-};
-var chacha20 = (key, counter, nonce, data) => {
-  const out = new Uint8Array(data.length);
-  for (let j = 0; j < data.length; j += 64) {
-    const k = block(key, counter + j / 64, nonce);
-    for (let i = j; i < Math.min(j + 64, data.length); i++) out[i] = data[i] ^ k[i - j];
-  }
-  return out;
-};
-var le = (b) => {
-  let n = 0n;
-  for (let i = b.length - 1; i >= 0; i--) n = n << 8n | BigInt(b[i]);
-  return n;
-};
-var poly1305 = (key, msg) => {
-  const r = le(key.slice(0, 16)) & 0x0ffffffc0ffffffc0ffffffc0fffffffn, s = le(key.slice(16, 32)), p = (1n << 130n) - 5n;
-  let acc = 0n;
-  for (let i = 0; i < msg.length; i += 16) {
-    const c = msg.slice(i, i + 16);
-    acc = (acc + le(c) + (1n << BigInt(8 * c.length))) * r % p;
-  }
-  acc = acc + s & (1n << 128n) - 1n;
-  const out = new Uint8Array(16);
-  for (let i = 0; i < 16; i++) {
-    out[i] = Number(acc & 255n);
-    acc >>= 8n;
-  }
-  return out;
-};
-var pad16 = (n) => new Uint8Array((16 - n % 16) % 16);
-var tag = (key, nonce, aad, ct) => poly1305(block(key, 0, nonce).slice(0, 32), concat(aad, pad16(aad.length), ct, pad16(ct.length), i2osp(aad.length, 8).reverse(), i2osp(ct.length, 8).reverse()));
-var chachaSeal = (key, nonce, aad, pt) => {
-  const ct = chacha20(key, 1, nonce, pt);
-  return concat(ct, tag(key, nonce, aad, ct));
-};
-var chachaOpen = (key, nonce, aad, sealed) => {
-  const ct = sealed.slice(0, -16);
-  if (!equal(tag(key, nonce, aad, ct), sealed.slice(-16))) throw new Error("ERR_AEAD: the ChaCha20-Poly1305 tag does not verify");
-  return chacha20(key, 1, nonce, ct);
-};
-var PKCS8_X25519 = unhex("302e020100300506032b656e04220420");
-var x25519Private = (d) => subtle.importKey("pkcs8", concat(PKCS8_X25519, d), { name: "X25519" }, true, ["deriveBits"]);
-var x25519Public = (x) => subtle.importKey("raw", x, { name: "X25519" }, true, []);
-var x25519PublicOf = async (sk) => unb64u2((await subtle.exportKey("jwk", sk)).x);
-var x25519 = async (sk, pkRaw) => new Uint8Array(await subtle.deriveBits({ name: "X25519", public: await x25519Public(pkRaw) }, sk, 256));
-var x25519Generate = async () => {
-  const k = await subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
-  return { sk: k.privateKey, pk: new Uint8Array(await subtle.exportKey("raw", k.publicKey)) };
-};
-var HPKE_INFO = "verdant/push-subscription/1";
-var KEM = concat(utf8("KEM"), i2osp(32, 2));
-var SUITE = concat(utf8("HPKE"), i2osp(32, 2), i2osp(1, 2), i2osp(3, 2));
-var labeledExtract = (id, salt, label, ikm) => extract(salt, concat(utf8("HPKE-v1"), id, utf8(label), ikm));
-var labeledExpand = (id, prk, label, info, n) => expand(prk, concat(i2osp(n, 2), utf8("HPKE-v1"), id, utf8(label), info), n);
-var sharedSecret = async (dh, kemContext) => labeledExpand(KEM, await labeledExtract(KEM, new Uint8Array(0), "eae_prk", dh), "shared_secret", kemContext, 32);
-var schedule = async (ss, info) => {
-  const ctx = concat(Uint8Array.of(0), await labeledExtract(SUITE, new Uint8Array(0), "psk_id_hash", new Uint8Array(0)), await labeledExtract(SUITE, new Uint8Array(0), "info_hash", info));
-  const secret = await labeledExtract(SUITE, ss, "secret", new Uint8Array(0));
-  return { key: await labeledExpand(SUITE, secret, "key", ctx, 32), baseNonce: await labeledExpand(SUITE, secret, "base_nonce", ctx, 12) };
-};
-var nonceAt = (base, seq) => {
-  const n = base.slice();
-  const s = i2osp(seq, 12);
-  for (let i = 0; i < 12; i++) n[i] ^= s[i];
-  return n;
-};
-var setupSender = async (pkR, info, ephemeral) => {
-  const e = ephemeral || await x25519Generate();
-  const ctx = await schedule(await sharedSecret(await x25519(e.sk, pkR), concat(e.pk, pkR)), info);
-  return { enc: e.pk, seal: (seq, aad, pt) => chachaSeal(ctx.key, nonceAt(ctx.baseNonce, seq), aad, pt) };
-};
-var setupReceiver = async (skR, enc3, info) => {
-  const ctx = await schedule(await sharedSecret(await x25519(skR, enc3), concat(enc3, await x25519PublicOf(skR))), info);
-  return { open: (seq, aad, ct) => chachaOpen(ctx.key, nonceAt(ctx.baseNonce, seq), aad, ct) };
-};
-var sealOffer = async (pkR, offer) => {
-  const s = await setupSender(pkR, utf8(HPKE_INFO));
-  return { enc: s.enc, ct: s.seal(0, new Uint8Array(0), offer) };
-};
-var openOffer = async (skR, enc3, ct) => (await setupReceiver(skR, enc3, utf8(HPKE_INFO))).open(0, new Uint8Array(0), ct);
-var RECORD_SIZE = 4096;
-var MAX_PLAINTEXT = 3993;
-var p256Public = (raw) => subtle.importKey("raw", raw, { name: "ECDH", namedCurve: "P-256" }, true, []);
-var p256Secret = async (sk, pkRaw) => new Uint8Array(await subtle.deriveBits({ name: "ECDH", public: await p256Public(pkRaw) }, sk, 256));
-var p256Private = (jwk) => subtle.importKey("jwk", { ...jwk, key_ops: void 0, ext: true }, { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
-var keys = async (secret, auth, uaPub, asPub, salt) => {
-  const ikm = await expand(await extract(auth, secret), concat(utf8("WebPush: info\0"), uaPub, asPub), 32);
-  const prk = await extract(salt, ikm);
-  return { cek: await expand(prk, utf8("Content-Encoding: aes128gcm\0"), 16), nonce: await expand(prk, utf8("Content-Encoding: nonce\0"), 12) };
-};
-var gcm = async (k, mode, data) => new Uint8Array(await subtle[mode]({ name: "AES-GCM", iv: k.nonce }, await subtle.importKey("raw", k.cek, "AES-GCM", false, [mode]), data));
-var encryptPush = async (uaPub, auth, plaintext, sender, salt) => {
-  if (plaintext.length > MAX_PLAINTEXT) throw new Error("ERR_SPLIT: over 3993 B of plaintext, so the entry goes as CID-addressed chunks");
-  const as = sender || await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]).then(async (k2) => ({ sk: k2.privateKey, pk: new Uint8Array(await subtle.exportKey("raw", k2.publicKey)) }));
-  const s = salt || globalThis.crypto.getRandomValues(new Uint8Array(16));
-  const k = await keys(await p256Secret(as.sk, uaPub), auth, uaPub, as.pk, s);
-  return concat(s, i2osp(RECORD_SIZE, 4), Uint8Array.of(as.pk.length), as.pk, await gcm(k, "encrypt", concat(plaintext, Uint8Array.of(2))));
-};
-var decryptPush = async (ua, auth, body) => {
-  const salt = body.slice(0, 16), idlen = body[20], asPub = body.slice(21, 21 + idlen);
-  const p = await gcm(await keys(await p256Secret(ua.sk, asPub), auth, ua.pk, asPub, salt), "decrypt", body.slice(21 + idlen));
-  let i = p.length - 1;
-  while (i >= 0 && p[i] === 0) i--;
-  if (p[i] !== 2) throw new Error("ERR_BAD_DELIMITER: the plaintext does not end with padding delimiter 2");
-  return p.slice(0, i);
-};
-var json64 = (o) => b64u(utf8(JSON.stringify(o)));
-var vapidHeader = async (sk, pkRaw, endpoint, subject, now) => {
-  const t = json64({ typ: "JWT", alg: "ES256" }) + "." + json64({ aud: new URL(endpoint).origin, exp: now + 43200, sub: subject });
-  const sig = new Uint8Array(await subtle.sign({ name: "ECDSA", hash: "SHA-256" }, sk, utf8(t)));
-  return `vapid t=${t}.${b64u(sig)}, k=${b64u(pkRaw)}`;
-};
-var vapidCheck = async (header, endpoint, boundKey, now) => {
-  const m = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)$/.exec(header);
-  if (!m) throw new Error("ERR_BAD_VAPID: no vapid t= and k= parameters");
-  if (m[4] !== boundKey) throw new Error("ERR_VAPID_MISMATCH: the sender key is not the key the channel is restricted to");
-  const claims = JSON.parse(new TextDecoder().decode(unb64u2(m[2])));
-  if (claims.aud !== new URL(endpoint).origin) throw new Error("ERR_VAPID_AUDIENCE: aud is not the origin of the push resource");
-  if (!(claims.exp > now && claims.exp <= now + 86400)) throw new Error("ERR_VAPID_EXPIRY: exp is past or more than 24 hours ahead");
-  const pk = await subtle.importKey("raw", unb64u2(m[4]), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-  if (!await subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pk, unb64u2(m[3]), utf8(m[1] + "." + m[2]))) throw new Error("ERR_BAD_SIGNATURE: the VAPID JWT signature does not verify");
-  return claims;
-};
-var B32 = "abcdefghijklmnopqrstuvwxyz234567";
-var base32 = (b) => {
-  let bits = 0, v = 0, o = "";
-  for (const x of b) {
-    v = v << 8 | x;
-    bits += 8;
-    while (bits >= 5) {
-      o += B32[v >>> bits - 5 & 31];
-      bits -= 5;
-    }
-  }
-  if (bits) o += B32[v << 5 - bits & 31];
-  return o;
-};
-var cidOf = async (bytes) => "b" + base32(concat(Uint8Array.of(1, 85, 18, 32), await sha256(bytes)));
-var LIVENESS = { pingMs: 45e3, pongMs: 1e4, silenceMs: 6e4, ageMs: 6e5, jitterMs: 6e4 };
-var listen = (opts) => {
-  const L = { ...LIVENESS, ...opts.liveness || {} }, state = opts.state, seen = /* @__PURE__ */ new Set();
-  let ws = null, timers = [], last = 0, opened = 0, waitingPong = false, stopped = false;
-  const clear = () => {
-    timers.forEach(clearTimeout);
-    timers.forEach(clearInterval);
-    timers = [];
-  };
-  const probe = (why) => {
-    clear();
-    if (opts.onProbe) opts.onProbe(why);
-    try {
-      ws && ws.close();
-    } catch (e) {
-    }
-    ws = null;
-    if (!stopped) timers.push(setTimeout(open, 0));
-  };
-  const open = () => {
-    ws = opts.connect(opts.url || "wss://push.services.mozilla.com/");
-    opened = Date.now();
-    last = opened;
-    waitingPong = false;
-    ws.onopen = () => ws.send(JSON.stringify({ messageType: "hello", use_webpush: true, uaid: state.uaid || "", channelIDs: Object.values(state.channels).map((c) => c.id), broadcasts: {} }));
-    ws.onclose = () => {
-      if (ws) probe("closed");
-    };
-    ws.onmessage = async (m) => {
-      last = Date.now();
-      const text = typeof m.data === "string" ? m.data : new TextDecoder().decode(m.data);
-      if (text === "{}") {
-        waitingPong = false;
-        return;
-      }
-      const j = JSON.parse(text);
-      if (j.messageType === "hello") {
-        if (state.uaid && j.uaid !== state.uaid) state.channels = {};
-        state.uaid = j.uaid;
-        if (opts.onHello) opts.onHello(j);
-        return;
-      }
-      if (j.messageType !== "notification") return;
-      ws.send(JSON.stringify({ messageType: "ack", updates: [{ channelID: j.channelID, version: j.version, code: 100 }] }));
-      const ch = Object.values(state.channels).find((c) => c.id === j.channelID);
-      if (!ch) return;
-      const block2 = await decryptPush(ch.ua, ch.auth, unb64u2(j.data));
-      const cid = await cidOf(block2);
-      const duplicate = seen.has(cid);
-      seen.add(cid);
-      if (opts.onBlock) await opts.onBlock({ cid, block: block2, duplicate, channel: ch.id });
-    };
-    const cap = L.ageMs - L.jitterMs + Math.floor(Math.random() * 2 * L.jitterMs);
-    timers.push(setInterval(() => {
-      const now = Date.now();
-      if (waitingPong) return probe("pong-missed");
-      if (now - last > L.silenceMs) return probe("silence");
-      if (now - opened > cap) return probe("age");
-      waitingPong = true;
-      ws.send("{}");
-      timers.push(setTimeout(() => {
-        if (waitingPong) probe("pong-missed");
-      }, L.pongMs));
-    }, L.pingMs));
-  };
-  open();
-  return { stop: () => {
-    stopped = true;
-    clear();
-    try {
-      ws && ws.close();
-    } catch (e) {
-    }
-    ws = null;
-  } };
-};
-var MANIFEST_DEPTH = 3;
-var TransferRefusal = class extends Error {
-  constructor(code, why) {
-    super("refused " + code + ": " + why);
-    this.code = code;
-  }
-};
-var isManifest = (b) => {
-  try {
-    const m = JSON.parse(new TextDecoder().decode(b));
-    return m && m.schema === "verdant/file-manifest/1" && Array.isArray(m.chunks) ? m : null;
-  } catch {
-    return null;
-  }
-};
-async function gunzip(bytes) {
-  try {
-    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-  } catch {
-    throw new TransferRefusal("ERR_BAD_ENCODING", "the gzip bytes do not decode (RFC 1952)");
-  }
-}
-async function assemble(m, inboxBlock, depth) {
-  const parts = [];
-  for (const [i, c] of m.chunks.entries()) {
-    const b = await inboxBlock(c);
-    if (!b) throw new TransferRefusal("ERR_MISSING_CHUNK", "chunk " + i + " of " + m.chunks.length + " at manifest level " + depth + ", " + c + ", is not in the push inbox");
-    if (await cidOf(b) !== c) throw new TransferRefusal("ERR_CID_MISMATCH", "chunk " + i + " at manifest level " + depth + " does not hash to " + c);
-    parts.push(b);
-  }
-  const file = concat(...parts);
-  const whole = m.fileCid ?? m.cid;
-  if (await cidOf(file) !== whole) throw new TransferRefusal("ERR_CID_MISMATCH", "the bytes of manifest level " + depth + " do not hash to its " + (m.fileCid !== void 0 ? "fileCid" : "cid"));
-  if (file.length !== m.size || hex(await sha256(file)) !== m.sha256) throw new TransferRefusal("ERR_SHA256_MISMATCH", "the bytes of manifest level " + depth + " do not match its size and sha256");
-  if (m.wrapsManifest) {
-    if (depth >= MANIFEST_DEPTH) throw new TransferRefusal("ERR_MANIFEST_DEPTH", "a manifest wraps manifests more than " + MANIFEST_DEPTH + " levels deep");
-    const inner = isManifest(file);
-    if (!inner) throw new TransferRefusal("ERR_BAD_BLOCK", "manifest level " + depth + " wraps bytes that are no verdant/file-manifest/1");
-    return assemble(inner, inboxBlock, depth + 1);
-  }
-  if (m.contentEncoding !== void 0) {
-    if (m.contentEncoding !== "gzip") throw new TransferRefusal("ERR_BAD_ENCODING", m.contentEncoding + " is no content encoding of the push inbox, which is gzip");
-    const plain = await gunzip(file);
-    if (plain.length !== m.uncompressedSize || hex(await sha256(plain)) !== m.uncompressedSha256) throw new TransferRefusal("ERR_SHA256_MISMATCH", "the decoded bytes do not match uncompressedSize and uncompressedSha256");
-    return plain;
-  }
-  return file;
-}
-async function receiveFile(cid, inboxBlock) {
-  const block2 = await inboxBlock(cid);
-  if (!block2) throw new TransferRefusal("ERR_MISSING_SOURCE", cid + " names no block of the push inbox");
-  if (await cidOf(block2) !== cid) throw new TransferRefusal("ERR_CID_MISMATCH", "the block does not hash to " + cid);
-  const m = isManifest(block2);
-  return m ? assemble(m, inboxBlock, 1) : block2;
-}
-
-// src/engine/verdantRootIdentity.ts
+init_push_engine();
 init_verdantOpenTransport();
 
 // src/engine/verdantIpnsMailbox.ts
@@ -5365,6 +5369,7 @@ init_studioGeneratorCatalog();
 init_verdantReleaseDeployer();
 
 // src/engine/verdantEncryptedChat.ts
+init_push_engine();
 var ENCRYPTED_CHAT_SCHEMA = "verdant/encrypted-chat/1";
 var SUBSTRATE_PROFILE_SCHEMA = "verdant/substrate-profile/1";
 var HPKE_SUITE_ID = "DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305";
@@ -7781,6 +7786,7 @@ if (process.argv[1] && resolve3(process.argv[1]) === resolve3(import.meta.filena
 }
 
 // scripts/verdant-mcp-studio-adapter.ts
+init_push_engine();
 import { execFileSync, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash2, randomBytes as randomBytes3, randomUUID } from "node:crypto";
 import {
@@ -7798,6 +7804,7 @@ import { tmpdir } from "node:os";
 import { join as join3 } from "node:path";
 
 // src/generated/studio/push-mcp-handlers.mjs
+init_push_engine();
 var SECRET = ["endpoint", "p256dh", "auth"];
 var scrub = (o) => JSON.parse(JSON.stringify(o, (k, v) => SECRET.includes(k) ? void 0 : v));
 var handlers = (node) => ({
@@ -8054,7 +8061,32 @@ var push_mcp_tools_default = { tools: [
 
 // scripts/verdant-mcp-studio-adapter.ts
 var pushToolsJson = push_mcp_tools_default;
-var STUDIO_PUSH_TOOLS = pushToolsJson.tools;
+var STUDIO_PUSH_TOOLS = pushToolsJson.tools.map(
+  (t) => t.name !== "verdant_push_send" ? t : {
+    ...t,
+    description: `${t.description} This host sends any size: bytes over one record go as CID-addressed chunks and a verdant/file-manifest/1 block, and the answer names the manifest CID and sha256. Give the bytes as blockBase64url, or name a source in this host's custody (capsuleKappa + path, or hostAsset "forge-service").`,
+    inputSchema: {
+      type: "object",
+      required: ["peer"],
+      properties: {
+        ...t.inputSchema.properties ?? {},
+        source: {
+          type: "object",
+          properties: {
+            capsuleKappa: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            branch: { type: "string" },
+            path: { type: "string" },
+            hostAsset: { enum: ["forge-service"] }
+          },
+          additionalProperties: false
+        },
+        label: { type: "string" }
+      },
+      additionalProperties: false
+    }
+  }
+);
+var PUSH_CHUNK_BYTES = 3900;
 var STUDIO_FORGE_HAS_COMMITS_TOOL = tool;
 var STUDIO_CUTOVER_TOOLS = tools.filter(
   (t) => t.name !== "verdant_thread_poll"
@@ -8261,6 +8293,79 @@ var VerdantMcpStudioAdapter = class {
   agentLabel() {
     const env = (process.env.VERDANT_AGENT_LABEL ?? "").trim().slice(0, 64);
     return env || "Verdant Agent";
+  }
+  /**
+   * Sends a file of any size to `peer` through the generated single-block send. Each chunk is a raw
+   * block named by its CIDv1; the manifest lists them in order with the file's sha256 and CID, and
+   * nests itself the same way when it is too large for one block.
+   */
+  async sendPushFile(params) {
+    const E = await Promise.resolve().then(() => (init_push_engine(), push_engine_exports));
+    const bytes = params.bytes ?? (params.blockBase64url ? E.unb64u(params.blockBase64url) : null);
+    if (!bytes || bytes.length === 0) throw new Error("refused ERR_NO_BYTES: give blockBase64url or a source");
+    const extra = {
+      ...params.urgency !== void 0 ? { urgency: params.urgency } : {},
+      ...params.ttl !== void 0 ? { ttl: params.ttl } : {}
+    };
+    const sendBlock = (block2) => this.handlePushTool("verdant_push_send", { peer: params.peer, blockBase64url: E.b64u(block2), ...extra });
+    if (bytes.length <= E.MAX_PLAINTEXT && !params.label) return sendBlock(bytes);
+    const sha2564 = createHash2("sha256").update(bytes).digest("hex");
+    const blocks = [];
+    const chunkCids = [];
+    for (let o = 0; o < bytes.length; o += PUSH_CHUNK_BYTES) {
+      const chunk = bytes.subarray(o, o + PUSH_CHUNK_BYTES);
+      blocks.push(chunk);
+      chunkCids.push(await E.cidOf(chunk));
+    }
+    const fileCid = await E.cidOf(bytes);
+    const label = params.label || `file-${sha2564.slice(0, 12)}`;
+    const path = (params.path || label).split("/").pop() || label;
+    let manifest = new TextEncoder().encode(
+      JSON.stringify({ schema: "verdant/file-manifest/1", label, path, size: bytes.length, sha256: sha2564, cid: fileCid, fileCid, chunks: chunkCids })
+    );
+    for (let depth = 0; manifest.length > PUSH_CHUNK_BYTES; depth++) {
+      if (depth > 2) throw new Error("refused ERR_MANIFEST_DEPTH: file too large for three manifest levels");
+      const inner = [];
+      for (let o = 0; o < manifest.length; o += PUSH_CHUNK_BYTES) {
+        const chunk = manifest.subarray(o, o + PUSH_CHUNK_BYTES);
+        blocks.push(chunk);
+        inner.push(await E.cidOf(chunk));
+      }
+      const mSha = createHash2("sha256").update(manifest).digest("hex");
+      const mCid = await E.cidOf(manifest);
+      manifest = new TextEncoder().encode(
+        JSON.stringify({
+          schema: "verdant/file-manifest/1",
+          wrapsManifest: true,
+          label: `${label} (manifest)`,
+          path: `${path}.manifest.json`,
+          size: manifest.length,
+          sha256: mSha,
+          cid: mCid,
+          fileCid: mCid,
+          chunks: inner
+        })
+      );
+    }
+    blocks.push(manifest);
+    let accepted = 0;
+    const failed = [];
+    for (const block2 of blocks) {
+      const r = await sendBlock(block2);
+      if (r.transport === "accepted") accepted += 1;
+      else failed.push({ cid: r.cid, ...r.status !== void 0 ? { status: r.status } : {} });
+    }
+    return {
+      manifestCid: await E.cidOf(manifest),
+      label,
+      sha256: sha2564,
+      fileCid,
+      size: bytes.length,
+      blocks: blocks.length,
+      accepted,
+      failed,
+      custody: "none"
+    };
   }
   async handlePushTool(name, args) {
     const node = await this.buildPushNode();
@@ -11275,9 +11380,39 @@ var VerdantMcpRuntime = class {
         case "verdant_thread_event":
           out = await this.getStudioAdapter().handleThreadEvent(args);
           break;
+        case "verdant_push_send": {
+          const source = args.source;
+          let bytes = null;
+          let label = typeof args.label === "string" ? args.label : "";
+          let sourcePath = "";
+          if (source && typeof source === "object") {
+            if (source.hostAsset === "forge-service") {
+              sourcePath = join6(this.cwd, ".verdant", "forge", "verdant-vcs.wasm");
+              if (!existsSync6(sourcePath)) throw new Error(`refused ERR_SOURCE_NOT_FOUND: no forge service at ${sourcePath}`);
+              bytes = new Uint8Array(readFileSync6(sourcePath));
+              label ||= "forge-service/verdant-vcs.wasm";
+            } else {
+              const capsuleKappa = String(source.capsuleKappa ?? "").trim().toLowerCase();
+              const branch = typeof source.branch === "string" && source.branch ? source.branch : "refs/heads/main";
+              sourcePath = String(source.path ?? "");
+              const found = await this.getDiskForge().read(capsuleKappa, branch, sourcePath);
+              if (!found) throw new Error(`refused ERR_SOURCE_NOT_FOUND: "${sourcePath}" not in ${capsuleKappa} (${branch})`);
+              bytes = found.bytes;
+              label ||= `${capsuleKappa.slice(0, 8)}:${found.path}@${found.commit.slice(0, 12)}`;
+            }
+          }
+          out = await this.getStudioAdapter().sendPushFile({
+            peer: String(args.peer ?? ""),
+            ...bytes ? { bytes } : { blockBase64url: String(args.blockBase64url ?? "") },
+            label,
+            path: sourcePath,
+            ...args.urgency !== void 0 ? { urgency: args.urgency } : {},
+            ...args.ttl !== void 0 ? { ttl: args.ttl } : {}
+          });
+          break;
+        }
         case "verdant_push_profile":
         case "verdant_push_register":
-        case "verdant_push_send":
         case "verdant_push_inbox":
           out = await this.getStudioAdapter().handlePushTool(name, args);
           break;
@@ -11396,7 +11531,9 @@ var VerdantMcpRuntime = class {
           break;
         }
         case "verdant_forge_inspect": {
-          const framePin = await fetch("https://afflom.github.io/verdant-engine/frame/frame-pin.json").then((r) => r.ok ? r.json() : null).catch(() => null);
+          const framePin = await fetch("https://afflom.github.io/verdant-engine/frame/frame-pin.json", {
+            signal: AbortSignal.timeout(8e3)
+          }).then((r) => r.ok ? r.json() : null).catch(() => null);
           out = {
             forgeUrl: "https://afflom.github.io/verdant-engine/forge/",
             kernelUrl: "https://afflom.github.io/verdant-engine/kernel/",
@@ -11527,7 +11664,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.4" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.5" }
         }
       };
     }
