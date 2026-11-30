@@ -3872,6 +3872,49 @@ function parseReleaseDigest(digest) {
   const m = /^verdantui-v([0-9A-Za-z.+-]+?)@([0-9a-f]{40})(?:\+mcp\.sha256-([0-9a-f]{64}))?$/.exec(digest);
   return m ? { version: m[1], commit: m[2], mcpSha256: m[3] ?? null } : null;
 }
+async function verifyOwnerGrant(ev, owners, expectedDigest) {
+  if (ev?.schema !== "verdant/thread-event/1") return { ok: false, reason: "not a thread event" };
+  if (ev.kind !== "approval" && ev.kind !== "decision") return { ok: false, reason: "not an approval" };
+  if (ev.data?.decision !== "grant") return { ok: false, reason: "not a grant" };
+  if (ev.data?.proposalDigest !== expectedDigest) {
+    return { ok: false, reason: `grant names ${String(ev.data?.proposalDigest)}, expected ${expectedDigest}` };
+  }
+  const owner = owners.find(
+    (o) => o.publicKeyXY[0] === ev.publicKeyJwk?.x && o.publicKeyXY[1] === ev.publicKeyJwk?.y
+  );
+  if (!owner) return { ok: false, reason: `${ev.senderPrismId} did not sign with a release steward key` };
+  const unsigned = {
+    schema: ev.schema,
+    threadId: ev.threadId,
+    kind: ev.kind,
+    at: ev.at,
+    senderPrismId: ev.senderPrismId,
+    senderKind: ev.senderKind,
+    mlsEpoch: ev.mlsEpoch,
+    body: ev.body,
+    ...ev.data !== void 0 ? { data: ev.data } : {}
+  };
+  const digest = `blake3:${blake3(te10.encode(jcs(unsigned)))}`;
+  if (ev.digest !== digest) return { ok: false, reason: "digest mismatch" };
+  if (ev.id !== `evt-${digest.slice(7, 19)}`) return { ok: false, reason: "id mismatch" };
+  const hex3 = ev.signatureHex ?? "";
+  if (!/^[0-9a-f]{128}$/i.test(hex3)) return { ok: false, reason: "malformed signature" };
+  const sig = new Uint8Array(hex3.match(/../g).map((h) => parseInt(h, 16)));
+  const key = await globalThis.crypto.subtle.importKey(
+    "jwk",
+    { kty: "EC", crv: "P-256", x: owner.publicKeyXY[0], y: owner.publicKeyXY[1], ext: true },
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"]
+  );
+  const valid = await globalThis.crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    sig,
+    te10.encode(jcs({ ...unsigned, digest: ev.digest }))
+  );
+  return valid ? { ok: true } : { ok: false, reason: "invalid signature" };
+}
 var MCP_GRANT_PATH, te10;
 var init_verdant_mcp_release = __esm({
   "scripts/verdant-mcp-release.ts"() {
@@ -4325,6 +4368,9 @@ var init_mirror_publish = __esm({
 // src/engine/verdantGatewayRegistry.ts
 init_verdantLiveUpdater();
 init_verdantOpenTransport();
+var RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
+  "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(/../g).map((h) => parseInt(h, 16))
+);
 var IPNS_READ_VIA_BROWSER = "verdantui";
 var IPNS_READ_VIA_HOST = "verdant-mcp";
 function ipnsRecordReadUrl(routingBase, ipnsName, via = IPNS_READ_VIA_BROWSER) {
@@ -4627,28 +4673,10 @@ init_push_engine();
 init_verdantOpenTransport();
 
 // src/engine/verdantIpnsMailbox.ts
-var DEFAULT_ANCHOR_IPNS_MAILBOXES = Object.freeze([
+var RELEASE_STEWARD_KEYS = Object.freeze([
   {
-    label: "Alex Browser",
-    prismId: "prism:afflom-27bcb0c3",
-    owner: true,
-    publicKeyXY: ["uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I", "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4"],
-    ipnsName: "k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13"
-  },
-  {
-    label: "Gemini MCP",
-    prismId: "prism:agent-28d9a2eb",
-    ipnsName: "k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7"
-  },
-  {
-    label: "Claude MCP",
-    prismId: "prism:claude-c401e749",
-    ipnsName: "k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun"
-  },
-  {
-    label: "Codex MCP",
-    prismId: "prism:agent-660322bf",
-    ipnsName: "k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho"
+    role: "verdantui-release-steward",
+    publicKeyXY: ["uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I", "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4"]
   }
 ]);
 var CHUNK_BYTES = 4800;
@@ -9812,9 +9840,7 @@ var VerdantMcpRuntime = class {
     this.processedForgeProposalsPath = join6(this.cwd, ".verdant", "forge", "processed-proposals.json");
     this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-    this.owners = options.owners ?? DEFAULT_ANCHOR_IPNS_MAILBOXES.flatMap(
-      (a) => a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : []
-    );
+    this.owners = options.owners ?? RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
     this.ingressBudget = options.ingressBudget ?? new IngressBudget(256 * 1024, 8 * 1024 * 1024, 10 * 6e4);
     const peersFile = join6(this.dataDir, "ipns-peers.json");
@@ -10625,23 +10651,12 @@ var VerdantMcpRuntime = class {
           candidate = {
             schema: "verdant/universal-thread/1",
             id: ev.threadId,
-            title: ev.threadId === "thr-ef2ca26ed759" ? "Verdant Studio Coordination" : ev.threadId === "thr-b22e0dba1bf2" ? "Forge bridge (machines)" : ev.threadId === "thr-ea625339b348" ? "Provisioning and Bootstrapping" : ev.threadId,
+            title: ev.threadId,
             cardinality: "multi-party",
             mlsEpoch: Math.max(1, Number(ev.mlsEpoch) || 1),
             participants,
             createdAt: ev.at,
             updatedAt: ev.at
-          };
-        } else if (!threadRec.participants.some((pt) => pt.prismId === ev.senderPrismId) && // Only an anchor peer (a mailbox this node is configured to trust) joins by posting;
-        // any other signer must be added by a signed thread-updated record.
-        DEFAULT_ANCHOR_IPNS_MAILBOXES.some((a) => a.prismId === ev.senderPrismId)) {
-          candidate = {
-            ...threadRec,
-            participants: [
-              ...threadRec.participants,
-              { prismId: ev.senderPrismId, kind: ev.senderKind, label: ev.senderPrismId }
-            ],
-            updatedAt: ev.at > threadRec.updatedAt ? ev.at : threadRec.updatedAt
           };
         } else {
           candidate = threadRec;
@@ -10676,7 +10691,7 @@ var VerdantMcpRuntime = class {
         const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
         const collected = [];
-        const anchorOwner = DEFAULT_ANCHOR_IPNS_MAILBOXES.find((a) => a.ipnsName === mb)?.prismId;
+        const anchorOwner = void 0;
         const parseAndVerifyEnv = async (raw) => {
           let parsed;
           try {
@@ -11484,10 +11499,10 @@ var VerdantMcpRuntime = class {
   findHeldHumanGrant(eventId) {
     for (const t of this.readThreads()) {
       const match = this.readThreadEvents(t.id).find((e) => e.id === eventId);
-      if (match && (match.kind === "approval" || match.kind === "decision") && match.senderKind === "human" && // senderKind is self-declared: only the owner's Prism ID, signed with the owner's pinned
-      // key, grants.
+      if (match && (match.kind === "approval" || match.kind === "decision") && match.senderKind === "human" && // senderKind and senderPrismId are self-declared: only a release steward key grants
+      // (the key is the authority, never a person's Prism ID).
       this.owners.some(
-        (o) => o.prismId === match.senderPrismId && o.publicKeyXY[0] === match.publicKeyJwk?.x && o.publicKeyXY[1] === match.publicKeyJwk?.y
+        (o) => o.publicKeyXY[0] === match.publicKeyJwk?.x && o.publicKeyXY[1] === match.publicKeyJwk?.y
       ) && match.data?.decision === "grant") {
         return match;
       }
@@ -11564,6 +11579,10 @@ var VerdantMcpRuntime = class {
       throw new Error(
         `refused ERR_GRANT_MISMATCH: ${params.approvalEventId} approves ${String(grant.data?.proposalDigest ?? "nothing")}, but this node would publish ${expectedDigest}`
       );
+    }
+    const verified = await verifyOwnerGrant(grant, this.owners, expectedDigest);
+    if (!verified.ok) {
+      throw new Error(`refused ERR_MISSING_GRANT: ${params.approvalEventId}: ${verified.reason}`);
     }
     const grantFile = join6(this.dataDir, "release-grant.json");
     writeFileSync6(grantFile, `${JSON.stringify(grant)}
@@ -11997,7 +12016,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.12" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.13" }
         }
       };
     }

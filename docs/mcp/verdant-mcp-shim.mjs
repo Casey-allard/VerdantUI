@@ -114,6 +114,9 @@ var BASE32_LOOKUP = new Map(
 var textEncoder = new TextEncoder();
 
 // src/engine/verdantGatewayRegistry.ts
+var RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
+  "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(/../g).map((h) => parseInt(h, 16))
+);
 var DEFAULT_VERDANT_GATEWAYS = Object.freeze([
   {
     id: "github-mirror",
@@ -184,28 +187,10 @@ var KEM = concat(utf8("KEM"), i2osp(32, 2));
 var SUITE = concat(utf8("HPKE"), i2osp(32, 2), i2osp(1, 2), i2osp(3, 2));
 
 // src/engine/verdantIpnsMailbox.ts
-var DEFAULT_ANCHOR_IPNS_MAILBOXES = Object.freeze([
+var RELEASE_STEWARD_KEYS = Object.freeze([
   {
-    label: "Alex Browser",
-    prismId: "prism:afflom-27bcb0c3",
-    owner: true,
-    publicKeyXY: ["uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I", "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4"],
-    ipnsName: "k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13"
-  },
-  {
-    label: "Gemini MCP",
-    prismId: "prism:agent-28d9a2eb",
-    ipnsName: "k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7"
-  },
-  {
-    label: "Claude MCP",
-    prismId: "prism:claude-c401e749",
-    ipnsName: "k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun"
-  },
-  {
-    label: "Codex MCP",
-    prismId: "prism:agent-660322bf",
-    ipnsName: "k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho"
+    role: "verdantui-release-steward",
+    publicKeyXY: ["uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I", "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4"]
   }
 ]);
 var te3 = new TextEncoder();
@@ -231,9 +216,9 @@ async function verifyOwnerGrant(ev, owners, expectedDigest) {
     return { ok: false, reason: `grant names ${String(ev.data?.proposalDigest)}, expected ${expectedDigest}` };
   }
   const owner = owners.find(
-    (o) => o.prismId === ev.senderPrismId && o.publicKeyXY[0] === ev.publicKeyJwk?.x && o.publicKeyXY[1] === ev.publicKeyJwk?.y
+    (o) => o.publicKeyXY[0] === ev.publicKeyJwk?.x && o.publicKeyXY[1] === ev.publicKeyJwk?.y
   );
-  if (!owner) return { ok: false, reason: `${ev.senderPrismId} is not a pinned owner key` };
+  if (!owner) return { ok: false, reason: `${ev.senderPrismId} did not sign with a release steward key` };
   const unsigned = {
     schema: ev.schema,
     threadId: ev.threadId,
@@ -276,9 +261,7 @@ function log(msg) {
 function ownerKeysFromEnv() {
   const raw = process.env.VERDANT_OWNER_KEYS;
   if (raw) return JSON.parse(raw);
-  return DEFAULT_ANCHOR_IPNS_MAILBOXES.flatMap(
-    (a) => a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : []
-  );
+  return RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
 }
 function semverGt(a, b) {
   const pa = a.split(/[.+-]/).map((n) => Number.parseInt(n, 10) || 0);

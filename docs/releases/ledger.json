@@ -2,6 +2,77 @@
   "schema": "verdant-ui/release-ledger/1",
   "releases": [
     {
+      "version": "0.18.13",
+      "pin": "vrel-7c5eb591c1094e1c",
+      "rev": "cf8c68317c16",
+      "commit": "d3e420bcf0b6db2155dc52198ea89c28591b4991",
+      "issuedAt": "2026-11-30T20:40:02.925Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": [
+        {
+          "name": "prism:build",
+          "ok": true,
+          "ms": 252
+        },
+        {
+          "name": "prism:check",
+          "ok": true,
+          "ms": 294
+        },
+        {
+          "name": "prism:vectors",
+          "ok": true,
+          "ms": 295
+        },
+        {
+          "name": "eval:surface",
+          "ok": true,
+          "ms": 504
+        },
+        {
+          "name": "eval:facets",
+          "ok": true,
+          "ms": 1113
+        },
+        {
+          "name": "ratchet",
+          "ok": true,
+          "ms": 803
+        },
+        {
+          "name": "studio:check",
+          "ok": true,
+          "ms": 214
+        },
+        {
+          "name": "lint",
+          "ok": true,
+          "ms": 1531
+        },
+        {
+          "name": "test",
+          "ok": true,
+          "ms": 20084
+        },
+        {
+          "name": "test:bench",
+          "ok": true,
+          "ms": 1811
+        },
+        {
+          "name": "build:pages",
+          "ok": true,
+          "ms": 6680
+        }
+      ],
+      "mcpSha256": "0577036aa111a09dc22375abb91e68230f277980c10e9111172b6294588e999c",
+      "grant": null,
+      "targets": null,
+      "overall": null
+    },
+    {
       "version": "0.18.12",
       "pin": "vrel-df3998a364e0bf46",
       "rev": "bd37bc385547",
@@ -69,8 +140,35 @@
       ],
       "mcpSha256": "7967f01e616a90b4c085bda79f3a61626f8511b382be2dcb0f362484b7d81875",
       "grant": null,
-      "targets": null,
-      "overall": null
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreihzae3gng4srjvcc3u5aflblxf3udlyvekbyqzyq5aq5z33vw4lym returned HTTP 521 (not yet provided on Amino DHT)",
+          "required": false
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed",
+          "required": false
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified",
+          "required": false
+        }
+      ],
+      "overall": "degraded"
     },
     {
       "version": "0.18.11",
