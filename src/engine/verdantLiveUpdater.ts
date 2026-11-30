@@ -189,10 +189,78 @@ export function isSameBrowserBundle(
 
 interface TimelineScrollState {
   readonly scrollTop: number;
+  readonly scrollHeight: number;
   readonly atBottom: boolean;
 }
 
-function createVisualFreezeCurtain(container: HTMLElement): {
+/** Where the user's caret was, described by attributes the next revision renders the same way. */
+interface FocusState {
+  readonly selector: string;
+  readonly selectionStart: number | null;
+  readonly selectionEnd: number | null;
+  readonly selectionDirection: 'forward' | 'backward' | 'none' | null;
+}
+
+const TIMELINE_SELECTOR = '[data-testid="messaging-timeline"]';
+/** Longest the previous frame stays up while the next revision renders its content. */
+const CURTAIN_MAX_HOLD_MS = 1500;
+/** The next revision counts as settled after this long without DOM changes. */
+const CURTAIN_QUIET_MS = 120;
+const CURTAIN_FADE_MS = 160;
+
+function cssAttr(name: string, value: string): string {
+  return `[${name}="${value.replace(/["\\]/g, '\\$&')}"]`;
+}
+
+function describeFocus(container: HTMLElement): FocusState | null {
+  if (typeof document === 'undefined') return null;
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || el === document.body || !container.contains(el)) return null;
+  const tag = el.tagName.toLowerCase();
+  const keys: [string, string | null][] = [
+    ['data-testid', el.getAttribute('data-testid')],
+    ['id', el.id || null],
+    ['name', el.getAttribute('name')],
+    ['aria-label', el.getAttribute('aria-label')],
+    ['placeholder', el.getAttribute('placeholder')],
+  ];
+  const hit = keys.find(([, v]) => v);
+  if (!hit) return null;
+  const field = el as HTMLInputElement | HTMLTextAreaElement;
+  const hasSelection = (tag === 'textarea' || tag === 'input') && typeof field.selectionStart === 'number';
+  return {
+    selector: `${tag}${cssAttr(hit[0], hit[1]!)}`,
+    selectionStart: hasSelection ? field.selectionStart : null,
+    selectionEnd: hasSelection ? field.selectionEnd : null,
+    selectionDirection: hasSelection ? field.selectionDirection : null,
+  };
+}
+
+function restoreFocus(container: HTMLElement, focus: FocusState): boolean {
+  const el = container.querySelector<HTMLElement>(focus.selector);
+  if (!el) return false;
+  if (document.activeElement !== el) el.focus({ preventScroll: true });
+  if (focus.selectionStart !== null && focus.selectionEnd !== null) {
+    try {
+      (el as HTMLInputElement).setSelectionRange(
+        focus.selectionStart,
+        focus.selectionEnd,
+        focus.selectionDirection ?? undefined,
+      );
+    } catch {
+      // Field type without selection support
+    }
+  }
+  return document.activeElement === el;
+}
+
+/**
+ * Holds the previous revision's last frame over the container while the next one mounts, then
+ * fades it out once the next revision has rendered its content. Keeps the caret, the text
+ * selection and the timeline scroll position across the swap, so an update never reads as a
+ * page reload.
+ */
+export function createVisualFreezeCurtain(container: HTMLElement): {
   readonly timelineScroll: TimelineScrollState | null;
   readonly release: () => void;
   readonly releaseAfterPaint: () => void;
@@ -206,16 +274,15 @@ function createVisualFreezeCurtain(container: HTMLElement): {
   }
 
   let timelineScroll: TimelineScrollState | null = null;
-  const liveTimeline = container.querySelector<HTMLElement>('[data-testid="messaging-timeline"]');
+  const liveTimeline = container.querySelector<HTMLElement>(TIMELINE_SELECTOR);
   if (liveTimeline) {
     const scrollTop = liveTimeline.scrollTop;
-    const atBottom = liveTimeline.scrollHeight - scrollTop - liveTimeline.clientHeight <= 64;
-    timelineScroll = { scrollTop, atBottom };
+    const scrollHeight = liveTimeline.scrollHeight;
+    const atBottom = scrollHeight - scrollTop - liveTimeline.clientHeight <= 64;
+    timelineScroll = { scrollTop, scrollHeight, atBottom };
     if (typeof window !== 'undefined') {
       const win = window as unknown as {
-        __VERDANT_HOT_CONTINUITY__?: {
-          timelineScroll?: { scrollTop: number; atBottom: boolean };
-        };
+        __VERDANT_HOT_CONTINUITY__?: { timelineScroll?: TimelineScrollState };
       };
       win.__VERDANT_HOT_CONTINUITY__ = {
         ...(win.__VERDANT_HOT_CONTINUITY__ ?? {}),
@@ -223,6 +290,7 @@ function createVisualFreezeCurtain(container: HTMLElement): {
       };
     }
   }
+  const focus = describeFocus(container);
 
   let freezeNode: HTMLElement | null = null;
   try {
@@ -237,9 +305,15 @@ function createVisualFreezeCurtain(container: HTMLElement): {
     clone.style.zIndex = '2147483646';
     clone.style.pointerEvents = 'none';
     clone.style.overflow = 'hidden';
+    // cloneNode does not copy form state or scroll offsets, so the frozen frame copies them.
+    const liveFields = container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('textarea, input');
+    const cloneFields = clone.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('textarea, input');
+    liveFields.forEach((f, i) => {
+      if (cloneFields[i] && cloneFields[i].type !== 'file') cloneFields[i].value = f.value;
+    });
     document.body.appendChild(clone);
     if (timelineScroll) {
-      const clonedTimeline = clone.querySelector<HTMLElement>('[data-testid="messaging-timeline"]');
+      const clonedTimeline = clone.querySelector<HTMLElement>(TIMELINE_SELECTOR);
       if (clonedTimeline) {
         clonedTimeline.scrollTop = timelineScroll.scrollTop;
       }
@@ -251,6 +325,16 @@ function createVisualFreezeCurtain(container: HTMLElement): {
 
   let released = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let observer: MutationObserver | null = null;
+  // The next revision may render its tree more than once while it hydrates, so the caret is
+  // put back whenever it is not on the matching field, until the curtain is gone.
+  const tryFocus = () => {
+    if (!focus) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && container.contains(a) && a.matches(focus.selector)) return;
+    if (a && a !== document.body && !container.contains(a)) return;
+    restoreFocus(container, focus);
+  };
   const release = () => {
     if (released) return;
     released = true;
@@ -258,33 +342,78 @@ function createVisualFreezeCurtain(container: HTMLElement): {
       clearTimeout(fallbackTimer);
       fallbackTimer = null;
     }
-    freezeNode?.remove();
+    observer?.disconnect();
+    observer = null;
+    tryFocus();
+    const node = freezeNode;
     freezeNode = null;
+    if (!node) return;
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion || typeof node.animate !== 'function') {
+      node.remove();
+      return;
+    }
+    const fade = node.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: CURTAIN_FADE_MS,
+      easing: 'ease-out',
+      fill: 'forwards',
+    });
+    fade.onfinish = () => node.remove();
+    fade.oncancel = () => node.remove();
+    setTimeout(() => node.remove(), CURTAIN_FADE_MS + 100);
   };
 
   const releaseAfterPaint = () => {
     if (released) return;
-    const finish = () => {
-      if (timelineScroll) {
-        const nextTimeline = container.querySelector<HTMLElement>('[data-testid="messaging-timeline"]');
-        if (nextTimeline) {
-          nextTimeline.scrollTop = timelineScroll.atBottom
-            ? nextTimeline.scrollHeight
-            : timelineScroll.scrollTop;
-        }
+    const startedAt = Date.now();
+    let lastMutationAt = Date.now();
+    let restoredTimeline: HTMLElement | null = null;
+    const contentReady = (): boolean => {
+      if (!timelineScroll) return true;
+      const next = container.querySelector<HTMLElement>(TIMELINE_SELECTOR);
+      if (!next) return false;
+      // Until the curtain lifts, the offset is held: a re-rendered timeline starts at 0 and the
+      // next revision's own auto-scroll would otherwise move it to the bottom.
+      const target = timelineScroll.atBottom ? next.scrollHeight - next.clientHeight : timelineScroll.scrollTop;
+      if (restoredTimeline !== next || Math.abs(next.scrollTop - target) > 1) {
+        // The next revision's timeline is as tall as the previous one, so the old offset is
+        // exact; until then, setting it would be clamped and read as "at bottom".
+        if (!timelineScroll.atBottom && next.scrollHeight < timelineScroll.scrollHeight - 1) return false;
+        next.scrollTop = timelineScroll.atBottom ? next.scrollHeight : timelineScroll.scrollTop;
+        restoredTimeline = next;
       }
-      release();
+      return true;
     };
-    fallbackTimer = setTimeout(finish, 350);
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          finish();
-        });
+    try {
+      observer = new MutationObserver(() => {
+        lastMutationAt = Date.now();
       });
-    } else {
-      finish();
+      observer.observe(container, { childList: true, subtree: true, characterData: true });
+    } catch {
+      observer = null;
     }
+    fallbackTimer = setTimeout(() => {
+      contentReady();
+      release();
+    }, CURTAIN_MAX_HOLD_MS);
+    const tick = () => {
+      if (released) return;
+      tryFocus();
+      const ready = contentReady();
+      if (ready && Date.now() - lastMutationAt >= CURTAIN_QUIET_MS) {
+        release();
+        return;
+      }
+      if (Date.now() - startedAt < CURTAIN_MAX_HOLD_MS) {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(tick);
+        else setTimeout(tick, 16);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(tick);
+    else setTimeout(tick, 16);
   };
 
   return { timelineScroll, release, releaseAfterPaint };

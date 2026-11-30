@@ -321,11 +321,18 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     if (typeof window !== 'undefined') {
       const win = window as unknown as {
         __VERDANT_HOT_CONTINUITY__?: {
-          timelineScroll?: { threadId?: string; scrollTop: number; atBottom: boolean };
+          timelineScroll?: { threadId?: string; scrollTop: number; scrollHeight?: number; atBottom: boolean };
         };
       };
       const saved = win.__VERDANT_HOT_CONTINUITY__?.timelineScroll;
       if (saved && (!saved.threadId || saved.threadId === activeThread?.id)) {
+        // Until the thread's events have rendered back to the height they had, the saved offset
+        // would be clamped; hold position and restore it on the render that reaches that height.
+        if (!saved.atBottom && saved.scrollHeight !== undefined && el.scrollHeight < saved.scrollHeight - 1) {
+          wasAtBottomRef.current = false;
+          prevThreadIdRef.current = activeThread?.id;
+          return;
+        }
         delete win.__VERDANT_HOT_CONTINUITY__!.timelineScroll;
         el.scrollTop = saved.atBottom ? el.scrollHeight : saved.scrollTop;
         wasAtBottomRef.current = saved.atBottom;
