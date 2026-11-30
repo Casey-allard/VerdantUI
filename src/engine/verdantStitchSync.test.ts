@@ -250,6 +250,38 @@ describe('VerdantStitchSyncClient live updates', () => {
     assert.equal(published.length, 1);
     assert.equal(published[0]!.payloadKind, 'mls-ciphertext');
     assert.doesNotMatch(JSON.stringify(published[0]!.payload), /private words/);
+
+    // The audience is frozen when held: a roster change moves the draft to review, never to new members.
+    const p2 = { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'second' } };
+    c.threadsMap.set('thr-held', {
+      id: 'thr-held',
+      participants: [{ prismId: 'prism:me' }, { prismId: 'prism:peer' }, { prismId: 'prism:retired' }],
+    });
+    await c.publishToTransports(null, { prismId: 'prism:me' }, p2);
+    assert.equal(client.getSnapshot().heldDrafts.length, 1);
+    assert.deepEqual(client.getSnapshot().heldDrafts[0]!.waitingFor, ['prism:retired']);
+    c.threadsMap.set('thr-held', {
+      id: 'thr-held',
+      participants: [{ prismId: 'prism:me' }, { prismId: 'prism:peer' }, { prismId: 'prism:newcomer' }],
+    });
+    c.peerProfilesMap.set('prism:newcomer', { prismId: 'prism:newcomer', hpkePublicKey: await kp() });
+    await c.retryHeldThreadPayloads();
+    assert.equal(published.length, 1, 'not sent to a roster it was not written for');
+    const held = client.getSnapshot().heldDrafts[0]!;
+    assert.equal(held.needsReview, true);
+    assert.equal(await client.approveHeldDraft(held.heldId), true);
+    assert.equal(published.length, 2);
+    assert.equal(client.getSnapshot().heldDrafts.length, 0);
+
+    // A cancelled draft is never sent.
+    c.threadsMap.set('thr-held', { id: 'thr-held', participants: [{ prismId: 'prism:me' }, { prismId: 'prism:ghost' }] });
+    await c.publishToTransports(null, { prismId: 'prism:me' }, { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'third' } });
+    const third = client.getSnapshot().heldDrafts[0]!;
+    assert.equal(client.cancelHeldDraft(third.heldId), true);
+    c.peerProfilesMap.set('prism:ghost', { prismId: 'prism:ghost', hpkePublicKey: await kp() });
+    await c.retryHeldThreadPayloads();
+    assert.equal(published.length, 2);
+    assert.equal(client.getSnapshot().heldDrafts.length, 0);
   });
 
   it('accepts a thread record only from a member, and an update only from a member of the held record', () => {

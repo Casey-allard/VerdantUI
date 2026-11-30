@@ -13,6 +13,7 @@
  * Strictly plain-language (`VUI-UX-JARGON-01`).
  */
 
+import { HeldDraftsNotice } from './HeldDraftsNotice';
 import {
   Fragment,
   useEffect,
@@ -1469,6 +1470,11 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
       {activeThread && (
         <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-6 dark:border-slate-800 dark:bg-[#0F141C]">
           <div className="mx-auto max-w-3xl">
+            <HeldDraftsNotice
+              threadId={activeThread.id}
+              nameOf={(pid) => activeThread.participants.find((p) => p.prismId === pid)?.name || pid}
+              onRemoveMember={(pid) => store.removeParticipantFromThread(activeThread.id, pid)}
+            />
             {errorBanner && (
               <div className="mb-2 flex items-center justify-between rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-200">
                 <span>{errorBanner}</span>

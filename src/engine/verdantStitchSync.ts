@@ -126,6 +126,22 @@ export interface StitchRelayPayload {
   readonly signal?: StitchKernelSignal;
 }
 
+/**
+ * A thread payload held on this device because a participant's key is not held yet. Its audience is
+ * frozen when it is held; if the roster changes before it can be sealed, it waits for review instead
+ * of going to a different audience (Codex evt-ec3f08173d29).
+ */
+export interface StitchHeldDraft {
+  readonly heldId: string;
+  readonly threadId: string;
+  readonly kind: 'message' | 'roster-update' | 'thread-create';
+  readonly preview: string;
+  readonly audience: readonly string[];
+  readonly waitingFor: readonly string[];
+  readonly heldAt: string;
+  readonly needsReview: boolean;
+}
+
 export interface StitchSyncSnapshot {
   readonly connected: boolean;
   readonly connecting: boolean;
@@ -148,9 +164,31 @@ export interface StitchSyncSnapshot {
   readonly spacePolicies: Readonly<Record<string, StitchSpacePolicy>>;
   readonly threadSpaceMap: Readonly<Record<string, string>>;
   readonly lastFrameUpdate: StitchThreadEvent | null;
+  readonly heldDrafts: readonly StitchHeldDraft[];
   readonly refusedCount: number;
   readonly lastRefusal: string | null;
   readonly error: string | null;
+}
+
+interface HeldEntry {
+  readonly heldId: string;
+  readonly threadId: string;
+  readonly cfg: StitchStreamConfig | null;
+  readonly id: PrismInstanceIdentity;
+  readonly payload: StitchRelayPayload;
+  readonly deliveryClass: 'ephemeral' | 'persistent';
+  audience: readonly string[];
+  waitingFor: readonly string[];
+  readonly heldAt: string;
+  needsReview: boolean;
+}
+
+function audienceOf(thread: { readonly participants: readonly { readonly prismId: string }[] } | undefined | null): string[] {
+  return thread ? Array.from(new Set(thread.participants.map((p) => p.prismId))).sort() : [];
+}
+
+function sameAudience(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
 const STORAGE_CONFIG_KEY = 'verdant_identity_stream_config_v1';
@@ -407,6 +445,7 @@ export class VerdantStitchSyncClient {
     spacePolicies: {},
     threadSpaceMap: {},
     lastFrameUpdate: null,
+    heldDrafts: [],
     refusedCount: 0,
     lastRefusal: null,
     error: null,
@@ -1096,18 +1135,63 @@ export class VerdantStitchSyncClient {
     }
   }
 
-  private heldThreadPayloads: Array<{
-    readonly cfg: StitchStreamConfig | null;
-    readonly id: PrismInstanceIdentity;
-    readonly payload: StitchRelayPayload;
-    readonly deliveryClass: 'ephemeral' | 'persistent';
-  }> = [];
+  private heldThreadPayloads: HeldEntry[] = [];
+
+  private emitHeld(): void {
+    this.emit({
+      heldDrafts: this.heldThreadPayloads.map((h) => {
+        const p = h.payload;
+        const kind: StitchHeldDraft['kind'] =
+          p.type === 'verdant/thread-event/1' ? 'message' : p.type === 'verdant/thread-updated/1' ? 'roster-update' : 'thread-create';
+        const preview =
+          p.type === 'verdant/thread-event/1'
+            ? String(p.event?.body ?? '').slice(0, 140)
+            : `Members: ${(p.thread?.participants ?? []).map((x) => x.label || x.prismId).join(', ')}`;
+        return {
+          heldId: h.heldId,
+          threadId: h.threadId,
+          kind,
+          preview,
+          audience: h.audience,
+          waitingFor: h.waitingFor,
+          heldAt: h.heldAt,
+          needsReview: h.needsReview,
+        };
+      }),
+    });
+  }
 
   /** Sends held thread payloads whose participants' keys have arrived; the rest stay held. */
   private async retryHeldThreadPayloads(): Promise<void> {
     const held = this.heldThreadPayloads;
     this.heldThreadPayloads = [];
-    for (const h of held) await this.publishToTransports(h.cfg, h.id, h.payload, h.deliveryClass);
+    for (const h of held) {
+      if (h.needsReview) {
+        this.heldThreadPayloads.push(h);
+        continue;
+      }
+      await this.publishToTransports(h.cfg, h.id, h.payload, h.deliveryClass, h);
+    }
+    this.emitHeld();
+  }
+
+  /** Discards a held draft: it is never sent. */
+  cancelHeldDraft(heldId: string): boolean {
+    const before = this.heldThreadPayloads.length;
+    this.heldThreadPayloads = this.heldThreadPayloads.filter((h) => h.heldId !== heldId);
+    this.emitHeld();
+    return this.heldThreadPayloads.length < before;
+  }
+
+  /** The person reviewed a held draft against the current roster: it may now go to that roster. */
+  async approveHeldDraft(heldId: string): Promise<boolean> {
+    const h = this.heldThreadPayloads.find((x) => x.heldId === heldId);
+    if (!h) return false;
+    const t = this.threadsMap.get(h.threadId);
+    h.audience = audienceOf(h.payload.type === 'verdant/thread-event/1' ? t : (h.payload.thread ?? t));
+    h.needsReview = false;
+    await this.retryHeldThreadPayloads();
+    return true;
   }
 
   private async publishToTransports(
@@ -1115,6 +1199,7 @@ export class VerdantStitchSyncClient {
     id: PrismInstanceIdentity,
     payload: StitchRelayPayload,
     deliveryClass: 'ephemeral' | 'persistent' = 'persistent',
+    retry?: HeldEntry,
   ): Promise<{ readonly ok: boolean; readonly error?: string }> {
     const tasks: Array<Promise<{ ok: boolean; err?: string }>> = [];
 
@@ -1131,6 +1216,12 @@ export class VerdantStitchSyncClient {
       const targetThread =
         payload.thread ?? (targetThreadId ? this.threadsMap.get(targetThreadId) : undefined);
       const myHpkePub = this.bootedRoot?.keys.hpke?.x;
+      // A held payload goes only to the audience frozen when it was held.
+      if (retry && targetThread && !sameAudience(retry.audience, audienceOf(targetThread))) {
+        retry.needsReview = true;
+        this.heldThreadPayloads.push(retry);
+        return { ok: false, error: 'Held as a draft: the members changed since you pressed Send; review it before it goes out' };
+      }
       if (targetThread && myHpkePub) {
         const recipientKeys: Record<string, string> = { [id.prismId]: myHpkePub };
         let allResolved = true;
@@ -1162,7 +1253,24 @@ export class VerdantStitchSyncClient {
               .map((p) => p.prismId)
               .filter((pid) => pid !== id.prismId && pid !== 'prism:verdant-assistant' && !this.peerProfilesMap.get(pid)?.hpkePublicKey)
           : [];
-        this.heldThreadPayloads.push({ cfg, id, payload, deliveryClass });
+        if (retry) {
+          retry.waitingFor = waitingForKeys;
+          this.heldThreadPayloads.push(retry);
+        } else {
+          this.heldThreadPayloads.push({
+            heldId: `held-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`,
+            threadId: targetThread?.id ?? targetThreadId ?? '',
+            cfg,
+            id,
+            payload,
+            deliveryClass,
+            audience: audienceOf(targetThread),
+            waitingFor: waitingForKeys,
+            heldAt: new Date().toISOString(),
+            needsReview: false,
+          });
+          this.emitHeld();
+        }
         return {
           ok: false,
           error: waitingForKeys.length
@@ -1643,6 +1751,8 @@ export class VerdantStitchSyncClient {
       if (!pub.ok) return { ok: false, error: pub.error ?? 'Thread update failed.' };
       await this.ingestRelayMessage({ type: 'verdant/thread-updated/1', thread });
       void this.persistEncryptedArchive();
+      // A roster change moves drafts held for this thread to review (their audience was frozen).
+      if (this.heldThreadPayloads.some((h) => h.threadId === thread.id)) void this.retryHeldThreadPayloads();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Thread update failed.' };

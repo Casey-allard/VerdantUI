@@ -1713,6 +1713,29 @@ export class VerdantMcpRuntime {
     return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
   }
 
+  /** Republishes this node's signed substrate profile when the last publish is older than 6 hours. */
+  private async refreshOwnProfileIfStale(id: { readonly prismId: string }): Promise<boolean> {
+    if (!this.getLocalMailboxIpnsName()) return false;
+    const stamp = join(this.dataDir, 'profile-refresh.json');
+    const maxAgeMs = 6 * 60 * 60 * 1000;
+    try {
+      const last = JSON.parse(readFileSync(stamp, 'utf8')) as { at?: string; prismId?: string };
+      if (last.prismId === id.prismId && last.at && Date.now() - Date.parse(last.at) < maxAgeMs) return false;
+    } catch {
+      // no stamp yet: publish
+    }
+    const prof = (await this.getStudioAdapter().handlePushTool('verdant_push_profile', {})) as Record<string, unknown>;
+    if (!prof || prof.prismId !== id.prismId || typeof prof.hpkePublicKey !== 'string') return false;
+    await this.publishRelayPayloadToPublicIpns(
+      id as never,
+      id.prismId,
+      { type: SUBSTRATE_PROFILE_SCHEMA, profile: prof },
+      { payloadKind: 'catalog-pin' },
+    );
+    writeFileSync(stamp, JSON.stringify({ at: new Date().toISOString(), prismId: id.prismId }));
+    return true;
+  }
+
   async syncFromPublicIpnsMailboxes(options?: {
     readonly maxPrevDepth?: number;
   }): Promise<{
@@ -1720,6 +1743,9 @@ export class VerdantMcpRuntime {
     readonly refused: ReadonlyArray<{ readonly eventId: string; readonly reason: string }>;
   }> {
     const id = await this.ensureInitialized();
+    // Keep this node's signed key profile fresh at its mailbox head, so a tab that lost or never
+    // saw it (new device, cleared archive) gets the key and does not hold drafts for it.
+    await this.refreshOwnProfileIfStale(id).catch(() => undefined);
     const maxPrevDepth =
       typeof options?.maxPrevDepth === 'number' && Number.isFinite(options.maxPrevDepth)
         ? Math.max(0, Math.floor(options.maxPrevDepth))
