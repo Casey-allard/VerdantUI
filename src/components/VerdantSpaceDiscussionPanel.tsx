@@ -44,12 +44,17 @@ export const VerdantSpaceDiscussionPanel: FC<{ readonly onOpenThread: (threadId:
             <p className="mt-0.5 text-[11px] text-slate-500">{t.participants.length} members · visible only to them</p>
             <ol className="mt-3 space-y-2">
               {messages.length === 0 ? (
-                <li className="text-xs text-slate-500">No messages yet. Proposal steps appear under Proposals.</li>
+                <li className="text-xs text-slate-500">No messages yet. Each proposal also has its own discussion under Proposals.</li>
               ) : (
                 messages.map((m) => (
                   <li key={m.id} className="text-xs text-slate-800 dark:text-slate-100">
                     <span className="font-semibold">{m.senderPrismId === snap.localPrismId ? 'You' : m.senderPrismId}</span>{' '}
                     <span className="text-slate-500">{new Date(m.at).toLocaleString()}</span>
+                    {typeof (m.data as { proposalId?: unknown } | undefined)?.proposalId === 'string' && (
+                      <span className="ml-1 rounded bg-slate-100 px-1 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        on {(m.data as { proposalId: string }).proposalId}
+                      </span>
+                    )}
                     <p className="mt-0.5 whitespace-pre-wrap">{m.body}</p>
                   </li>
                 ))

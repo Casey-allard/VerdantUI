@@ -99,6 +99,7 @@ import {
   SPACE_REVISION_SCHEMA,
   SPACE_STEWARD_SIGNATURE_SCHEMA,
   SPACE_WITHDRAWAL_SCHEMA,
+  SPACE_COMMENT_SCHEMA,
   foldSpaceProposals,
 } from '../src/engine/verdantSpaceProposals';
 import { foldStewardship, mayAct, signedByKeys, stewardsOf, type StewardshipState } from '../src/engine/verdantStewardship';
@@ -489,11 +490,12 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_space_proposal',
     description:
-      'Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision) or withdraw (proposer only). Each step is a signed event in the Space thread.',
+      'Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Each step is a signed event in the Space thread.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'revise', 'agree', 'promote', 'sign', 'withdraw'] },
+        action: { type: 'string', enum: ['create', 'revise', 'agree', 'promote', 'sign', 'withdraw', 'comment'] },
+        text: { type: 'string', description: 'The comment, for action comment.' },
         threadId: { type: 'string', minLength: 1 },
         proposalId: { type: 'string', minLength: 1 },
         context: { type: 'string' },
@@ -1664,6 +1666,7 @@ export class VerdantMcpRuntime {
       blake3Digest(canonicalJson({ proposalId, title, summary, body: body ?? {}, parent }));
     let data: Record<string, unknown>;
     let text: string;
+    let kind: 'frame-update' | 'message' = 'frame-update';
     if (action === 'create') {
       if (state) throw new Error(`refused ERR_PROPOSAL_EXISTS: ${proposalId}`);
       const refiners = Array.isArray(args.refiners) ? args.refiners.map(String) : [];
@@ -1686,11 +1689,16 @@ export class VerdantMcpRuntime {
       } else if (action === 'withdraw') {
         data = { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId };
         text = `Withdraw ${proposalId}`;
+      } else if (action === 'comment') {
+        text = String(args.text ?? '').trim();
+        if (!text) throw new Error('refused ERR_EMPTY_COMMENT: a comment needs text');
+        data = { schema: SPACE_COMMENT_SCHEMA, proposalId };
+        kind = 'message';
       } else {
         throw new Error(`refused ERR_UNKNOWN_ACTION: ${action}`);
       }
     }
-    const event = await this.sendThreadEvent({ threadId, kind: 'frame-update', body: text, data });
+    const event = await this.sendThreadEvent({ threadId, kind, body: text, data });
     const [after] = foldSpaceProposals(
       [...events, event].filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
       this.stewardLookups(),
@@ -3414,7 +3422,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.14' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.15' },
         },
       };
     }

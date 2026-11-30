@@ -31,6 +31,14 @@ describe('MCP verdant_space_proposal', () => {
       r = await call({ action: 'promote' });
       assert.equal(r.out.status, 'promoted');
       assert.equal((await call({ action: 'create', context: 'releases', refiners: [me.prismId] })).isError, true);
+      // Comments stay with their proposal and leave its state unchanged.
+      assert.equal((await call({ action: 'comment', text: '  ' })).isError, true);
+      r = await call({ action: 'comment', text: 'Why this threshold?' });
+      assert.equal(r.out.status, 'promoted');
+      const { discussionOf } = await import('./verdantSpaceProposals');
+      const held = (rt as unknown as { readThreadEvents(t: string): never[] }).readThreadEvents(thr.id);
+      const d = discussionOf(held, 'observer-1', [me.prismId]);
+      assert.deepEqual(d.filter((x) => x.kind === 'comment').map((x) => x.text), ['Why this threshold?']);
     } finally {
       rt.dispose();
       rmSync(tmp, { recursive: true, force: true });

@@ -160,3 +160,41 @@ export function spaceOfThreadEvents(events: readonly SpaceEvent[], members: read
 export function showsVerdantUiSpace(pinned: boolean, threads: readonly { readonly spaceId?: string | null }[]): boolean {
   return pinned || threads.some((t) => t.spaceId === VERDANT_UI_SPACE);
 }
+
+/** A member's message about one proposal: discussion lives with the proposal it is about. */
+export const SPACE_COMMENT_SCHEMA = 'verdant-ui/space-proposal-comment/1' as const;
+
+export interface DiscussionEntry {
+  readonly id: string;
+  readonly at: string;
+  readonly author: string;
+  readonly kind: 'comment' | 'step';
+  readonly text: string;
+}
+
+const STEP_TEXT: Record<string, (d: Data) => string> = {
+  [SPACE_PROPOSAL_SCHEMA]: () => 'proposed revision 1',
+  [SPACE_REVISION_SCHEMA]: (d) => `revised to revision ${Number(d.revision)}${str(d.summary) ? `: ${str(d.summary)}` : ''}`,
+  [SPACE_AGREEMENT_SCHEMA]: () => 'agreed',
+  [SPACE_PROMOTION_SCHEMA]: () => 'promoted it for steward signature',
+  [SPACE_STEWARD_SIGNATURE_SCHEMA]: () => 'signed as steward',
+  [SPACE_WITHDRAWAL_SCHEMA]: () => 'withdrew it',
+};
+
+/** One proposal's discussion: its comments and its signed steps, in order, from members only. */
+export function discussionOf(
+  events: readonly (SpaceEvent & { readonly body?: string })[],
+  proposalId: string,
+  members: readonly string[],
+): DiscussionEntry[] {
+  return [...events]
+    .filter((e) => str(data(e).proposalId) === proposalId && members.includes(e.senderPrismId))
+    .sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1))
+    .flatMap((e): DiscussionEntry[] => {
+      const d = data(e);
+      const schema = str(d.schema);
+      if (schema === SPACE_COMMENT_SCHEMA) return [{ id: e.id, at: e.at, author: e.senderPrismId, kind: 'comment', text: str(e.body) }];
+      const step = STEP_TEXT[schema];
+      return step ? [{ id: e.id, at: e.at, author: e.senderPrismId, kind: 'step', text: step(d) }] : [];
+    });
+}

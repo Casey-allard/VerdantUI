@@ -105,3 +105,17 @@ describe('VerdantUI Space visibility', () => {
     assert.equal(showsVerdantUiSpace(false, [{ spaceId: null }, {}]), false);
   });
 });
+
+describe('Proposal discussion', () => {
+  it('keeps comments and signed steps with their proposal, in order, from members only', async () => {
+    const { discussionOf, SPACE_COMMENT_SCHEMA } = await import('./verdantSpaceProposals');
+    const say = (who: string, body: string, proposalId = 'p1') => ({ ...ev(who, { schema: SPACE_COMMENT_SCHEMA, proposalId }), body });
+    const evs = [create(), say(G, 'why this digest?'), agree(G, 'd1'), say(M, 'outsider'), say(C, 'other', 'p2')];
+    const d = discussionOf(evs, 'p1', [C, G, X]);
+    assert.deepEqual(d.map((x) => [x.kind, x.author, x.text]), [
+      ['step', C, 'proposed revision 1'],
+      ['comment', G, 'why this digest?'],
+      ['step', G, 'agreed'],
+    ]);
+  });
+});

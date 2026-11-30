@@ -5,12 +5,14 @@
  * declaration by a signer this build already trusts as a release root. Nothing here names a person.
  */
 import { useMemo, useState, useSyncExternalStore, type FC } from 'react';
-import { CheckCircle2, CircleDashed, PenLine, UserPlus } from 'lucide-react';
+import { CheckCircle2, CircleDashed, MessageSquare, PenLine, Send, UserPlus } from 'lucide-react';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 import { releaseGrantKeys } from '../engine/verdantUiProgram';
 import {
   SPACE_AGREEMENT_SCHEMA,
+  SPACE_COMMENT_SCHEMA,
   SPACE_STEWARD_SIGNATURE_SCHEMA,
+  discussionOf,
   foldSpaceProposals,
   type SpaceProposal,
 } from '../engine/verdantSpaceProposals';
@@ -28,6 +30,64 @@ const STATUS_LABEL: Record<SpaceProposal['status'], string> = {
   promoted: 'Ready for steward signature',
   signed: 'Signed',
   withdrawn: 'Withdrawn',
+};
+
+/** A proposal's own discussion: comments and signed steps in order, with a reply box. */
+const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: string | undefined }> = ({ proposalId, threadId }) => {
+  const client = getVerdantStitchSyncClient();
+  const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot());
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const thread = snap.threads.find((t) => t.id === threadId);
+  const members = thread ? thread.participants.map((p) => p.prismId) : [];
+  const entries = threadId ? discussionOf(snap.eventsByThread[threadId] ?? [], proposalId, members) : [];
+  const comments = entries.filter((e) => e.kind === 'comment').length;
+  const name = (id: string) => (id === snap.localPrismId ? 'You' : id);
+  return (
+    <div className="mt-3 border-t border-slate-100 pt-2 dark:border-slate-800">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
+        <MessageSquare className="h-3.5 w-3.5" /> Discussion ({comments})
+      </button>
+      {open && (
+        <div className="mt-2 space-y-2">
+          <ol className="space-y-1.5" aria-label={`Discussion of ${proposalId}`}>
+            {entries.map((e) => (
+              <li key={e.id} className={e.kind === 'step' ? 'text-[11px] text-slate-500' : 'text-xs text-slate-800 dark:text-slate-100'}>
+                <span className="font-semibold">{name(e.author)}</span> {e.kind === 'step' ? e.text : null}
+                <span className="ml-1 text-slate-400">{new Date(e.at).toLocaleString()}</span>
+                {e.kind === 'comment' && <p className="mt-0.5 whitespace-pre-wrap">{e.text}</p>}
+              </li>
+            ))}
+          </ol>
+          {thread && (
+            <form
+              className="flex gap-2"
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                if (!text.trim() || !threadId) return;
+                setBusy(true);
+                void client
+                  .sendEvent({ threadId, kind: 'message', body: text, data: { schema: SPACE_COMMENT_SCHEMA, proposalId } })
+                  .then((res) => {
+                    setBusy(false);
+                    if (res.ok) setText('');
+                    setNote(res.ok ? null : `Not sent: ${res.error ?? 'unknown error'}`);
+                  });
+              }}
+            >
+              <input aria-label={`Comment on ${proposalId}`} value={text} onChange={(ev) => setText(ev.target.value)} placeholder="Comment on this proposal" className="h-8 flex-1 rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-[#141B26]" />
+              <button type="submit" disabled={busy || !text.trim()} className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0F5132] px-3 text-xs font-semibold text-white disabled:opacity-50">
+                <Send className="h-3.5 w-3.5" /> Send
+              </button>
+            </form>
+          )}
+          {note && <p className="text-[11px] text-rose-700">{note}</p>}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export const VerdantSpaceProposalsPanel: FC = () => {
@@ -140,6 +200,7 @@ export const VerdantSpaceProposalsPanel: FC = () => {
                       <span className="text-[11px] text-amber-700 dark:text-amber-300">No signing threshold is recorded for {p.context} yet.</span>
                     )}
                   </div>
+                  <ProposalDiscussion proposalId={p.id} threadId={threadId} />
                 </li>
               );
             })}
