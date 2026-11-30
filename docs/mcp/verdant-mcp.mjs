@@ -3497,6 +3497,75 @@ var init_verdant_mcp_release = __esm({
   }
 });
 
+// scripts/release-ledger.ts
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, readdirSync as readdirSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join4 } from "node:path";
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync4(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function finalTargetStates(receipts) {
+  const last = /* @__PURE__ */ new Map();
+  for (const r of receipts) {
+    const prev = last.get(r.target);
+    if (!prev || r.ordinal >= prev.ordinal) {
+      last.set(r.target, { target: r.target, state: r.state, ordinal: r.ordinal, ...r.reason ? { reason: r.reason } : {} });
+    }
+  }
+  return [...last.values()].map(({ ordinal: _o, ...t }) => t);
+}
+function grantedMcpSha256(grant) {
+  const digest = String(grant?.data?.proposalDigest ?? "");
+  return /\+mcp\.sha256-([0-9a-f]{64})$/.exec(digest)?.[1] ?? null;
+}
+function buildReleaseLedger(releasesDir) {
+  const entries = [];
+  if (existsSync4(releasesDir)) {
+    for (const f of readdirSync3(releasesDir)) {
+      const m = /^(vrel-[0-9a-f]+)\.json$/.exec(f);
+      if (!m) continue;
+      const pin = readJson(join4(releasesDir, f));
+      if (!pin?.version) continue;
+      const rec = readJson(join4(releasesDir, `${m[1]}-receipts.json`));
+      const grant = readJson(join4(releasesDir, `${m[1]}-grant.json`));
+      entries.push({
+        version: pin.version,
+        pin: m[1],
+        rev: pin.rev,
+        commit: pin.commit,
+        issuedAt: pin.issuedAt,
+        stage: pin.stage,
+        gatesPassed: pin.qa?.gatesPassed ?? 0,
+        gatesFailed: pin.qa?.gatesFailed ?? 0,
+        gates: pin.qa?.gates ?? null,
+        mcpSha256: pin.mcpSha256 ?? grantedMcpSha256(grant),
+        grant,
+        targets: rec?.receipts ? finalTargetStates(rec.receipts) : null,
+        overall: rec?.summary?.overall ?? null
+      });
+    }
+  }
+  entries.sort((a, b) => a.issuedAt < b.issuedAt ? 1 : a.issuedAt > b.issuedAt ? -1 : 0);
+  return { schema: RELEASE_LEDGER_SCHEMA, releases: entries };
+}
+function writeReleaseLedger(releasesDir, distDir) {
+  const ledger = buildReleaseLedger(releasesDir);
+  mkdirSync4(join4(distDir, "releases"), { recursive: true });
+  writeFileSync4(join4(distDir, RELEASE_LEDGER_PATH), `${JSON.stringify(ledger, null, 2)}
+`);
+  return ledger;
+}
+var RELEASE_LEDGER_SCHEMA, RELEASE_LEDGER_PATH;
+var init_release_ledger = __esm({
+  "scripts/release-ledger.ts"() {
+    RELEASE_LEDGER_SCHEMA = "verdant-ui/release-ledger/1";
+    RELEASE_LEDGER_PATH = "releases/ledger.json";
+  }
+});
+
 // scripts/mirror-publish.ts
 var mirror_publish_exports = {};
 __export(mirror_publish_exports, {
@@ -3509,8 +3578,8 @@ __export(mirror_publish_exports, {
   verifyMirrorServes: () => verifyMirrorServes
 });
 import { execSync } from "node:child_process";
-import { cpSync, existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync4, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join4, resolve as resolve4 } from "node:path";
+import { cpSync, existsSync as existsSync5, mkdirSync as mkdirSync5, readdirSync as readdirSync4, readFileSync as readFileSync5, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join5, resolve as resolve4 } from "node:path";
 function dirtyPaths(cwd) {
   return execSync("git status --porcelain", { cwd, encoding: "utf8" }).split("\n").map((l) => l.slice(3).trim()).filter(Boolean);
 }
@@ -3537,8 +3606,8 @@ async function verifyMirrorServes(expectedRev, opts = {}) {
 }
 async function judgeMirrorPublish(params) {
   const cwd = resolve4(params.cwd ?? process.cwd());
-  const holoPath = join4(cwd, "app/.prism/build/verdant-ui.holo");
-  if (!existsSync4(holoPath)) {
+  const holoPath = join5(cwd, "app/.prism/build/verdant-ui.holo");
+  if (!existsSync5(holoPath)) {
     return {
       ok: false,
       refused: true,
@@ -3547,7 +3616,7 @@ async function judgeMirrorPublish(params) {
   }
   const bus = new ObserverStreamBus();
   const host = new VerdantHoloHost(bus);
-  await host.loadFromBytes(new Uint8Array(readFileSync4(holoPath)));
+  await host.loadFromBytes(new Uint8Array(readFileSync5(holoPath)));
   const res = await host.verifyMirrorRelease(
     params.viewerPrismId,
     params.maintainerPrismId,
@@ -3567,7 +3636,7 @@ async function runCli() {
     const idx = argv.indexOf(flag);
     return idx >= 0 ? argv[idx + 1] : void 0;
   };
-  const pkg = JSON.parse(readFileSync4(join4(cwd, "package.json"), "utf8"));
+  const pkg = JSON.parse(readFileSync5(join5(cwd, "package.json"), "utf8"));
   const maintainer = argVal("--maintainer") ?? "prism:maintainer";
   const viewer = argVal("--viewer") ?? maintainer;
   if (!dryRun) {
@@ -3592,16 +3661,20 @@ async function runCli() {
   }
   let gatesPassed = 0;
   let gatesFailed = 0;
+  const gateResults = [];
   if (skipGates) {
     gatesPassed = MIRROR_LOCAL_GATES.length;
   } else {
     for (const gate of MIRROR_LOCAL_GATES) {
+      const started = Date.now();
       try {
         console.log(`mirror-publish: running gate [${gate.name}]...`);
         execSync(gate.command, { cwd, stdio: "inherit" });
         gatesPassed++;
+        gateResults.push({ name: gate.name, ok: true, ms: Date.now() - started });
       } catch {
         gatesFailed++;
+        gateResults.push({ name: gate.name, ok: false, ms: Date.now() - started });
         break;
       }
     }
@@ -3637,21 +3710,21 @@ async function runCli() {
   }
   const expectMcp = argVal("--expect-mcp-sha256");
   if (expectMcp) {
-    const lbJson = JSON.parse(readFileSync4(join4(cwd, "dist", "live-bundle.json"), "utf8"));
+    const lbJson = JSON.parse(readFileSync5(join5(cwd, "dist", "live-bundle.json"), "utf8"));
     if (lbJson.mcp?.sha256 !== expectMcp) {
       throw new Error(`refused: built MCP runtime ${lbJson.mcp?.sha256 ?? "none"} is not the granted ${expectMcp}`);
     }
   }
   const grantFile = argVal("--grant-file");
   if (grantFile && !dryRun) {
-    mkdirSync4(join4(cwd, "dist", "mcp"), { recursive: true });
-    cpSync(grantFile, join4(cwd, "dist", MCP_GRANT_PATH));
+    mkdirSync5(join5(cwd, "dist", "mcp"), { recursive: true });
+    cpSync(grantFile, join5(cwd, "dist", MCP_GRANT_PATH));
   }
   const commit = execSync("git rev-parse HEAD", { cwd, encoding: "utf8" }).trim();
-  const liveBundlePath = join4(cwd, "dist", "live-bundle.json");
-  const frameCidPath = join4(cwd, "dist", "verdant-frame-cid.json");
-  const bundle = existsSync4(liveBundlePath) ? parseLiveBundleManifest(JSON.parse(readFileSync4(liveBundlePath, "utf8"))) : null;
-  const blankFrameCar = existsSync4(frameCidPath) ? JSON.parse(readFileSync4(frameCidPath, "utf8")) : void 0;
+  const liveBundlePath = join5(cwd, "dist", "live-bundle.json");
+  const frameCidPath = join5(cwd, "dist", "verdant-frame-cid.json");
+  const bundle = existsSync5(liveBundlePath) ? parseLiveBundleManifest(JSON.parse(readFileSync5(liveBundlePath, "utf8"))) : null;
+  const blankFrameCar = existsSync5(frameCidPath) ? JSON.parse(readFileSync5(frameCidPath, "utf8")) : void 0;
   const releasePin = bundle ? await createReleasePin({
     version: pkg.version,
     rev: bundle.rev,
@@ -3674,14 +3747,22 @@ async function runCli() {
     );
     return;
   }
-  const releasesDir = join4(cwd, ".verdant", "releases");
-  mkdirSync4(releasesDir, { recursive: true });
+  const releasesDir = join5(cwd, ".verdant", "releases");
+  mkdirSync5(releasesDir, { recursive: true });
   const pinId = releasePin?.pinId ?? `vrel-${commit.slice(0, 12)}`;
   const attempt = String(Date.now());
   if (releasePin) {
-    writeFileSync4(join4(releasesDir, `${pinId}.json`), `${JSON.stringify(releasePin, null, 2)}
+    const mcpSha256 = JSON.parse(readFileSync5(liveBundlePath, "utf8")).mcp?.sha256;
+    const record = {
+      ...releasePin,
+      qa: { ...releasePin.qa, gates: gateResults },
+      ...mcpSha256 ? { mcpSha256 } : {}
+    };
+    writeFileSync5(join5(releasesDir, `${pinId}.json`), `${JSON.stringify(record, null, 2)}
 `);
   }
+  if (grantFile) cpSync(grantFile, join5(releasesDir, `${pinId}-grant.json`));
+  writeReleaseLedger(releasesDir, join5(cwd, "dist"));
   const receipts = [];
   const pushReceipt = (target, ordinal, state, reason) => {
     receipts.push({
@@ -3699,18 +3780,18 @@ async function runCli() {
     if (target === "github-mirror") {
       try {
         console.log(`verdant-release: deploying verified dist directly to main /docs (zero GitHub Actions workflows)...`);
-        const distDir = join4(cwd, "dist");
-        const docsDir = join4(cwd, "docs");
-        mkdirSync4(docsDir, { recursive: true });
-        for (const entry of readdirSync3(docsDir)) {
+        const distDir = join5(cwd, "dist");
+        const docsDir = join5(cwd, "docs");
+        mkdirSync5(docsDir, { recursive: true });
+        for (const entry of readdirSync4(docsDir)) {
           if (entry.endsWith(".md")) continue;
-          rmSync2(join4(docsDir, entry), { recursive: true, force: true });
+          rmSync2(join5(docsDir, entry), { recursive: true, force: true });
         }
-        for (const entry of readdirSync3(distDir)) {
+        for (const entry of readdirSync4(distDir)) {
           if (entry === ".vite") continue;
-          cpSync(join4(distDir, entry), join4(docsDir, entry), { recursive: true });
+          cpSync(join5(distDir, entry), join5(docsDir, entry), { recursive: true });
         }
-        writeFileSync4(join4(docsDir, ".nojekyll"), "");
+        writeFileSync5(join5(docsDir, ".nojekyll"), "");
         execSync("git add docs", { cwd, stdio: "inherit" });
         const stagedDiff = execSync("git diff --cached --name-only -- docs", {
           cwd,
@@ -3803,8 +3884,8 @@ async function runCli() {
     optionalTargets,
     observations: receipts
   });
-  writeFileSync4(
-    join4(releasesDir, `${pinId}-receipts.json`),
+  writeFileSync5(
+    join5(releasesDir, `${pinId}-receipts.json`),
     `${JSON.stringify({ releasePin, summary: summary2, receipts }, null, 2)}
 `
   );
@@ -3818,6 +3899,7 @@ async function runCli() {
 var MIRROR_LOCAL_GATES, RELEASE_GENERATED_PATHS, MIRROR_PAGES_URL, isMain;
 var init_mirror_publish = __esm({
   "scripts/mirror-publish.ts"() {
+    init_release_ledger();
     init_observerStreamBus();
     init_verdantLiveUpdater();
     init_verdantOpenTransport();
@@ -4642,14 +4724,14 @@ init_verdantHoloHost();
 import { execFileSync as execFileSync2 } from "node:child_process";
 import {
   appendFileSync as appendFileSync2,
-  existsSync as existsSync5,
-  mkdirSync as mkdirSync5,
-  readdirSync as readdirSync4,
-  readFileSync as readFileSync5,
+  existsSync as existsSync6,
+  mkdirSync as mkdirSync6,
+  readdirSync as readdirSync5,
+  readFileSync as readFileSync6,
   statSync as statSync2,
-  writeFileSync as writeFileSync5
+  writeFileSync as writeFileSync6
 } from "node:fs";
-import { join as join5, resolve as resolve5 } from "node:path";
+import { join as join6, resolve as resolve5 } from "node:path";
 
 // src/engine/stitchKernelCustody.ts
 var te4 = new TextEncoder();
@@ -6099,11 +6181,11 @@ async function runWebRtcSelfTest() {
     totalShardsN: 8,
     shardFiles: shards.map((s) => `shard-${s.index}.stch`)
   };
-  const { writeFileSync: writeFileSync6, rmSync: rmSync3 } = await import("node:fs");
-  writeFileSync6(join(capDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
+  const { writeFileSync: writeFileSync7, rmSync: rmSync3 } = await import("node:fs");
+  writeFileSync7(join(capDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
 `);
   for (const s of shards) {
-    writeFileSync6(join(capDir, `shard-${s.index}.stch`), s.rawBytes);
+    writeFileSync7(join(capDir, `shard-${s.index}.stch`), s.rawBytes);
   }
   const token = randomBytes(16).toString("hex");
   const queues = /* @__PURE__ */ new Map();
@@ -9427,22 +9509,22 @@ var VerdantMcpRuntime = class {
     this.cwd = resolve5(options.cwd ?? process.cwd());
     this.dataDir = resolve5(this.cwd, options.dataDir ?? ".verdant/mcp");
     this.custodyDir = resolve5(this.cwd, options.custodyDir ?? ".verdant/custody");
-    this.threadsDir = join5(this.dataDir, "threads");
-    this.telemetryPath = join5(this.dataDir, "telemetry.jsonl");
-    this.identityPath = join5(this.dataDir, "identity.json");
-    this.streamStatePath = join5(this.dataDir, "github-stream.json");
-    this.kernelCatalogPath = join5(this.dataDir, "kernel-catalog.json");
-    this.processedForgeProposalsPath = join5(this.cwd, ".verdant", "forge", "processed-proposals.json");
+    this.threadsDir = join6(this.dataDir, "threads");
+    this.telemetryPath = join6(this.dataDir, "telemetry.jsonl");
+    this.identityPath = join6(this.dataDir, "identity.json");
+    this.streamStatePath = join6(this.dataDir, "github-stream.json");
+    this.kernelCatalogPath = join6(this.dataDir, "kernel-catalog.json");
+    this.processedForgeProposalsPath = join6(this.cwd, ".verdant", "forge", "processed-proposals.json");
     this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.owners = options.owners ?? DEFAULT_ANCHOR_IPNS_MAILBOXES.flatMap(
       (a) => a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : []
     );
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
-    const peersFile = join5(this.dataDir, "ipns-peers.json");
-    if (existsSync5(peersFile)) {
+    const peersFile = join6(this.dataDir, "ipns-peers.json");
+    if (existsSync6(peersFile)) {
       try {
-        const extra = JSON.parse(readFileSync5(peersFile, "utf8"));
+        const extra = JSON.parse(readFileSync6(peersFile, "utf8"));
         const list = Array.isArray(extra) ? extra : extra && typeof extra === "object" && "peers" in extra && Array.isArray(extra.peers) ? extra.peers : [];
         for (const name of list) {
           if (typeof name === "string" && /^k51[a-z0-9]+$/i.test(name.trim())) {
@@ -9469,17 +9551,17 @@ var VerdantMcpRuntime = class {
     }
     this.bus = new ObserverStreamBus();
     this.holoHost = new VerdantHoloHost(this.bus);
-    mkdirSync5(this.threadsDir, { recursive: true });
-    mkdirSync5(this.custodyDir, { recursive: true });
-    if (existsSync5(this.streamStatePath)) {
+    mkdirSync6(this.threadsDir, { recursive: true });
+    mkdirSync6(this.custodyDir, { recursive: true });
+    if (existsSync6(this.streamStatePath)) {
       try {
-        this.streamState = JSON.parse(readFileSync5(this.streamStatePath, "utf8"));
+        this.streamState = JSON.parse(readFileSync6(this.streamStatePath, "utf8"));
       } catch {
         this.streamState = null;
       }
     }
-    const holoPath = options.holoPath ?? join5(this.cwd, "app/.prism/build/verdant-ui.holo");
-    if (existsSync5(holoPath)) {
+    const holoPath = options.holoPath ?? join6(this.cwd, "app/.prism/build/verdant-ui.holo");
+    if (existsSync6(holoPath)) {
       this.holoPathToLoad = holoPath;
     }
   }
@@ -9487,26 +9569,26 @@ var VerdantMcpRuntime = class {
     if (this.identity && (!this.holoPathToLoad || this.holoReady)) return this.identity;
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        if (!this.holoReady && this.holoPathToLoad && existsSync5(this.holoPathToLoad)) {
-          await this.holoHost.loadFromBytes(new Uint8Array(readFileSync5(this.holoPathToLoad)));
+        if (!this.holoReady && this.holoPathToLoad && existsSync6(this.holoPathToLoad)) {
+          await this.holoHost.loadFromBytes(new Uint8Array(readFileSync6(this.holoPathToLoad)));
           this.holoReady = true;
         }
-        const mbKeyPath = join5(this.dataDir, "ipns-mailbox-key.json");
-        if (!existsSync5(mbKeyPath) && process.env.VERDANT_AGENT_MAILBOX_KEY?.trim()) {
+        const mbKeyPath = join6(this.dataDir, "ipns-mailbox-key.json");
+        if (!existsSync6(mbKeyPath) && process.env.VERDANT_AGENT_MAILBOX_KEY?.trim()) {
           try {
             const parsedMb = JSON.parse(process.env.VERDANT_AGENT_MAILBOX_KEY.trim());
             if (parsedMb?.ipnsName?.startsWith("k51") && parsedMb.privateKeyJwk) {
-              writeFileSync5(mbKeyPath, `${JSON.stringify(parsedMb, null, 2)}
+              writeFileSync6(mbKeyPath, `${JSON.stringify(parsedMb, null, 2)}
 `);
             }
           } catch {
           }
         }
-        if (!existsSync5(this.identityPath) && process.env.VERDANT_AGENT_IDENTITY?.trim()) {
+        if (!existsSync6(this.identityPath) && process.env.VERDANT_AGENT_IDENTITY?.trim()) {
           try {
             const envId = JSON.parse(process.env.VERDANT_AGENT_IDENTITY.trim());
             if (envId?.prismId?.startsWith("prism:")) {
-              writeFileSync5(this.identityPath, `${JSON.stringify(envId, null, 2)}
+              writeFileSync6(this.identityPath, `${JSON.stringify(envId, null, 2)}
 `);
               this.identity = envId;
               return envId;
@@ -9514,15 +9596,15 @@ var VerdantMcpRuntime = class {
           } catch {
           }
         }
-        if (existsSync5(this.identityPath)) {
-          const parsed = JSON.parse(readFileSync5(this.identityPath, "utf8"));
+        if (existsSync6(this.identityPath)) {
+          const parsed = JSON.parse(readFileSync6(this.identityPath, "utf8"));
           if (parsed?.prismId?.startsWith("prism:")) {
             this.identity = parsed;
             return parsed;
           }
         }
         const created = await createPrismIdentity({ slug: "agent", carrier: "local" });
-        writeFileSync5(this.identityPath, `${JSON.stringify(created, null, 2)}
+        writeFileSync6(this.identityPath, `${JSON.stringify(created, null, 2)}
 `);
         this.identity = created;
         return created;
@@ -9541,18 +9623,18 @@ var VerdantMcpRuntime = class {
     }
   }
   readThreads() {
-    if (!existsSync5(this.threadsDir)) return [];
-    return readdirSync4(this.threadsDir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync5(join5(this.threadsDir, f), "utf8")));
+    if (!existsSync6(this.threadsDir)) return [];
+    return readdirSync5(this.threadsDir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync6(join6(this.threadsDir, f), "utf8")));
   }
   readThread(threadId) {
-    const p = join5(this.threadsDir, `${threadId}.json`);
-    if (!existsSync5(p)) return null;
-    return JSON.parse(readFileSync5(p, "utf8"));
+    const p = join6(this.threadsDir, `${threadId}.json`);
+    if (!existsSync6(p)) return null;
+    return JSON.parse(readFileSync6(p, "utf8"));
   }
   readThreadEvents(threadId) {
-    const p = join5(this.threadsDir, `${threadId}.jsonl`);
-    if (!existsSync5(p)) return [];
-    return readFileSync5(p, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l));
+    const p = join6(this.threadsDir, `${threadId}.jsonl`);
+    if (!existsSync6(p)) return [];
+    return readFileSync6(p, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l));
   }
   isThreadMember(thread, viewerPrismId) {
     if (!viewerPrismId) return true;
@@ -9569,19 +9651,19 @@ var VerdantMcpRuntime = class {
       participants: [...participants],
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
-    writeFileSync5(join5(this.threadsDir, `${threadId}.json`), `${JSON.stringify(updated, null, 2)}
+    writeFileSync6(join6(this.threadsDir, `${threadId}.json`), `${JSON.stringify(updated, null, 2)}
 `);
     return updated;
   }
   appendThreadEvent(threadId, ev) {
     const existing = this.readThreadEvents(threadId);
     if (existing.some((e) => e.id === ev.id)) return;
-    appendFileSync2(join5(this.threadsDir, `${threadId}.jsonl`), `${JSON.stringify(ev)}
+    appendFileSync2(join6(this.threadsDir, `${threadId}.jsonl`), `${JSON.stringify(ev)}
 `);
     const t = this.readThread(threadId);
     if (t) {
-      writeFileSync5(
-        join5(this.threadsDir, `${threadId}.json`),
+      writeFileSync6(
+        join6(this.threadsDir, `${threadId}.json`),
         `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}
 `
       );
@@ -9859,7 +9941,7 @@ var VerdantMcpRuntime = class {
     await this.github.updateStreamGist(gistId, `${JSON.stringify(doc, null, 2)}
 `);
     this.streamState = { gistId, doc, lastPollId: this.streamState?.lastPollId };
-    writeFileSync5(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
+    writeFileSync6(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
 `);
     try {
       await this.relay.publish(syncTopic, {
@@ -9906,7 +9988,7 @@ var VerdantMcpRuntime = class {
       createdAt: now,
       updatedAt: now
     };
-    writeFileSync5(join5(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}
+    writeFileSync6(join6(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}
 `);
     this.emitResourcesListChanged(`thread-created:${threadId}`);
     await this.publishRelayPayloadToPublicIpns(id, threadId, {
@@ -9925,15 +10007,15 @@ var VerdantMcpRuntime = class {
     return record;
   }
   async publishRelayPayloadToPublicIpns(id, destinationKeyId, relayPayload, opts) {
-    const keyPath = join5(this.dataDir, "ipns-mailbox-key.json");
-    if (!existsSync5(keyPath)) return;
+    const keyPath = join6(this.dataDir, "ipns-mailbox-key.json");
+    if (!existsSync6(keyPath)) return;
     try {
-      const mbKey = JSON.parse(readFileSync5(keyPath, "utf8"));
-      const headPath = join5(this.dataDir, "ipns-mailbox-head.json");
+      const mbKey = JSON.parse(readFileSync6(keyPath, "utf8"));
+      const headPath = join6(this.dataDir, "ipns-mailbox-head.json");
       let prevState = null;
-      if (existsSync5(headPath)) {
+      if (existsSync6(headPath)) {
         try {
-          prevState = JSON.parse(readFileSync5(headPath, "utf8"));
+          prevState = JSON.parse(readFileSync6(headPath, "utf8"));
         } catch {
           prevState = null;
         }
@@ -10020,7 +10102,7 @@ var VerdantMcpRuntime = class {
         });
       }
       if (putRes.ok) {
-        writeFileSync5(
+        writeFileSync6(
           headPath,
           `${JSON.stringify(
             {
@@ -10109,29 +10191,29 @@ var VerdantMcpRuntime = class {
         return;
       }
       if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1") && msg.thread?.id) {
-        const p = join5(this.threadsDir, `${msg.thread.id}.json`);
-        if (!existsSync5(p)) {
-          writeFileSync5(p, `${JSON.stringify(msg.thread, null, 2)}
+        const p = join6(this.threadsDir, `${msg.thread.id}.json`);
+        if (!existsSync6(p)) {
+          writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
           this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
           ingested += 1;
         } else if (msg.type === "verdant/thread-updated/1") {
           try {
-            const cur = JSON.parse(readFileSync5(p, "utf8"));
+            const cur = JSON.parse(readFileSync6(p, "utf8"));
             if (msg.thread.mlsEpoch > cur.mlsEpoch || msg.thread.mlsEpoch === cur.mlsEpoch && msg.thread.updatedAt >= cur.updatedAt) {
-              writeFileSync5(p, `${JSON.stringify(msg.thread, null, 2)}
+              writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
               ingested += 1;
             }
           } catch {
-            writeFileSync5(p, `${JSON.stringify(msg.thread, null, 2)}
+            writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
             ingested += 1;
           }
         }
       } else if (msg?.type === "verdant/thread-event/1" && msg.event?.threadId) {
-        const thrPath = join5(this.threadsDir, `${msg.event.threadId}.json`);
-        let threadRec = existsSync5(thrPath) ? JSON.parse(readFileSync5(thrPath, "utf8")) : void 0;
+        const thrPath = join6(this.threadsDir, `${msg.event.threadId}.json`);
+        let threadRec = existsSync6(thrPath) ? JSON.parse(readFileSync6(thrPath, "utf8")) : void 0;
         const ev = msg.event;
         let candidate;
         if (!threadRec) {
@@ -10178,7 +10260,7 @@ var VerdantMcpRuntime = class {
           return;
         }
         if (candidate !== threadRec) {
-          writeFileSync5(thrPath, `${JSON.stringify(candidate, null, 2)}
+          writeFileSync6(thrPath, `${JSON.stringify(candidate, null, 2)}
 `);
           if (!threadRec) this.emitResourcesListChanged(`thread-discovered:${ev.threadId}`);
           threadRec = candidate;
@@ -10315,7 +10397,7 @@ var VerdantMcpRuntime = class {
     const threads = threadIdFilter ? [this.readThread(threadIdFilter)].filter((t) => t !== null) : this.readThreads();
     const advanced = [];
     const refused = [];
-    const kcFile = existsSync5(this.kernelCatalogPath) ? JSON.parse(readFileSync5(this.kernelCatalogPath, "utf8")) : { lineage: [] };
+    const kcFile = existsSync6(this.kernelCatalogPath) ? JSON.parse(readFileSync6(this.kernelCatalogPath, "utf8")) : { lineage: [] };
     const kernelCatalog = createKernelCatalog(kcFile.lineage);
     for (const thread of threads) {
       const events = this.readThreadEvents(thread.id);
@@ -10384,12 +10466,12 @@ var VerdantMcpRuntime = class {
           refused.push({ proposalDigest: pDigest, reason: admitted.message });
           continue;
         }
-        const pkgDir = join5(this.custodyDir, kernelKappa);
-        mkdirSync5(pkgDir, { recursive: true });
+        const pkgDir = join6(this.custodyDir, kernelKappa);
+        mkdirSync6(pkgDir, { recursive: true });
         const shardFiles = [];
         for (const s of shards) {
           const fname = `shard-${s.index}.stch`;
-          writeFileSync5(join5(pkgDir, fname), s.rawBytes);
+          writeFileSync6(join6(pkgDir, fname), s.rawBytes);
           shardFiles.push(fname);
         }
         const pinDoc = {
@@ -10402,7 +10484,7 @@ var VerdantMcpRuntime = class {
           shardFiles,
           kernel: kernelRecord
         };
-        writeFileSync5(join5(pkgDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
+        writeFileSync6(join6(pkgDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
 `);
         const catalogPin = parseCatalogPin({
           spec: CATALOG_PIN_SPEC,
@@ -10432,7 +10514,7 @@ var VerdantMcpRuntime = class {
           headCommit: kernelKappa.slice(0, 40),
           parentKappa: head
         });
-        writeFileSync5(
+        writeFileSync6(
           this.kernelCatalogPath,
           `${JSON.stringify({ lineage: kernelCatalog.lineage() }, null, 2)}
 `
@@ -10515,8 +10597,8 @@ var VerdantMcpRuntime = class {
                 return p;
               });
               if (changed) {
-                writeFileSync5(
-                  join5(this.threadsDir, `${thr.id}.json`),
+                writeFileSync6(
+                  join6(this.threadsDir, `${thr.id}.json`),
                   `${JSON.stringify({ ...thr, participants: nextParts }, null, 2)}
 `
                 );
@@ -10525,29 +10607,29 @@ var VerdantMcpRuntime = class {
           }
           ingested += 1;
         } else if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1") && msg.thread?.id) {
-          const p = join5(this.threadsDir, `${msg.thread.id}.json`);
-          if (!existsSync5(p)) {
-            writeFileSync5(p, `${JSON.stringify(msg.thread, null, 2)}
+          const p = join6(this.threadsDir, `${msg.thread.id}.json`);
+          if (!existsSync6(p)) {
+            writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
             this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
             ingested += 1;
           } else if (msg.type === "verdant/thread-updated/1") {
             try {
-              const cur = JSON.parse(readFileSync5(p, "utf8"));
+              const cur = JSON.parse(readFileSync6(p, "utf8"));
               if (msg.thread.mlsEpoch > cur.mlsEpoch || msg.thread.mlsEpoch === cur.mlsEpoch && msg.thread.updatedAt >= cur.updatedAt) {
-                writeFileSync5(p, `${JSON.stringify(msg.thread, null, 2)}
+                writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
                 ingested += 1;
               }
             } catch {
-              writeFileSync5(p, `${JSON.stringify(msg.thread, null, 2)}
+              writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
               ingested += 1;
             }
           }
         } else if (msg?.type === "verdant/thread-event/1" && msg.event?.threadId) {
-          const thrPath = join5(this.threadsDir, `${msg.event.threadId}.json`);
-          const threadRec = existsSync5(thrPath) ? JSON.parse(readFileSync5(thrPath, "utf8")) : void 0;
+          const thrPath = join6(this.threadsDir, `${msg.event.threadId}.json`);
+          const threadRec = existsSync6(thrPath) ? JSON.parse(readFileSync6(thrPath, "utf8")) : void 0;
           const verdict = await verifyStitchThreadEvent({
             event: msg.event,
             thread: threadRec,
@@ -10593,7 +10675,7 @@ var VerdantMcpRuntime = class {
           }
         }
       }
-      writeFileSync5(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
+      writeFileSync6(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
 `);
     }
     const closure = await this.advanceClosure(threadIdFilter);
@@ -10610,16 +10692,16 @@ var VerdantMcpRuntime = class {
     if (!this.diskForge) {
       this.diskForge = new VerdantDiskForge({
         custodyDir: this.custodyDir,
-        wasmPath: join5(this.cwd, ".verdant", "forge", "verdant-vcs.wasm")
+        wasmPath: join6(this.cwd, ".verdant", "forge", "verdant-vcs.wasm")
       });
     }
     return this.diskForge;
   }
   getLocalMailboxIpnsName() {
-    const keyPath = join5(this.dataDir, "ipns-mailbox-key.json");
-    if (!existsSync5(keyPath)) return null;
+    const keyPath = join6(this.dataDir, "ipns-mailbox-key.json");
+    if (!existsSync6(keyPath)) return null;
     try {
-      const parsed = JSON.parse(readFileSync5(keyPath, "utf8"));
+      const parsed = JSON.parse(readFileSync6(keyPath, "utf8"));
       return typeof parsed.ipnsName === "string" && parsed.ipnsName.startsWith("k51") ? parsed.ipnsName : null;
     } catch {
       return null;
@@ -10658,8 +10740,8 @@ var VerdantMcpRuntime = class {
         onEncryptedChatReceived: async (inner) => {
           const msg = inner;
           if ((msg.type === "verdant/thread-created/1" || msg.type === "verdant/thread-updated/1") && msg.thread?.id) {
-            writeFileSync5(
-              join5(this.threadsDir, `${msg.thread.id}.json`),
+            writeFileSync6(
+              join6(this.threadsDir, `${msg.thread.id}.json`),
               `${JSON.stringify(msg.thread, null, 2)}
 `
             );
@@ -10691,9 +10773,9 @@ var VerdantMcpRuntime = class {
     return false;
   }
   readProcessedForgeProposals() {
-    if (!existsSync5(this.processedForgeProposalsPath)) return /* @__PURE__ */ new Set();
+    if (!existsSync6(this.processedForgeProposalsPath)) return /* @__PURE__ */ new Set();
     try {
-      const arr = JSON.parse(readFileSync5(this.processedForgeProposalsPath, "utf8"));
+      const arr = JSON.parse(readFileSync6(this.processedForgeProposalsPath, "utf8"));
       return new Set(Array.isArray(arr) ? arr : []);
     } catch {
       return /* @__PURE__ */ new Set();
@@ -10702,8 +10784,8 @@ var VerdantMcpRuntime = class {
   markProcessedForgeProposal(key) {
     const set = this.readProcessedForgeProposals();
     set.add(key);
-    mkdirSync5(join5(this.cwd, ".verdant", "forge"), { recursive: true });
-    writeFileSync5(this.processedForgeProposalsPath, `${JSON.stringify(Array.from(set), null, 2)}
+    mkdirSync6(join6(this.cwd, ".verdant", "forge"), { recursive: true });
+    writeFileSync6(this.processedForgeProposalsPath, `${JSON.stringify(Array.from(set), null, 2)}
 `);
   }
   async maybeProcessForgeQuery(ev) {
@@ -10923,15 +11005,15 @@ var VerdantMcpRuntime = class {
   }
   getCustodyInventory() {
     const packages = [];
-    if (existsSync5(this.custodyDir)) {
-      for (const entry of readdirSync4(this.custodyDir).sort()) {
-        const dir = join5(this.custodyDir, entry);
+    if (existsSync6(this.custodyDir)) {
+      for (const entry of readdirSync5(this.custodyDir).sort()) {
+        const dir = join6(this.custodyDir, entry);
         if (!statSync2(dir).isDirectory()) continue;
-        const pinFile = join5(dir, "pin.json");
-        if (!existsSync5(pinFile)) continue;
+        const pinFile = join6(dir, "pin.json");
+        if (!existsSync6(pinFile)) continue;
         try {
-          const pin = parseKernelPin(readFileSync5(pinFile, "utf8"));
-          const held = readdirSync4(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).length;
+          const pin = parseKernelPin(readFileSync6(pinFile, "utf8"));
+          const held = readdirSync5(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).length;
           packages.push({
             name: pin.name,
             capsuleKappa: pin.capsuleKappa,
@@ -10942,7 +11024,7 @@ var VerdantMcpRuntime = class {
         }
       }
     }
-    const kc = existsSync5(this.kernelCatalogPath) ? JSON.parse(readFileSync5(this.kernelCatalogPath, "utf8")) : { lineage: [] };
+    const kc = existsSync6(this.kernelCatalogPath) ? JSON.parse(readFileSync6(this.kernelCatalogPath, "utf8")) : { lineage: [] };
     return {
       packages,
       kernelLineageDepth: kc.lineage.length,
@@ -10979,15 +11061,15 @@ var VerdantMcpRuntime = class {
   }
   /** The digest a release proposal and its grant must both name: version and exact commit. */
   uiReleaseDigest() {
-    const pkg = JSON.parse(readFileSync5(join5(this.cwd, "package.json"), "utf8"));
+    const pkg = JSON.parse(readFileSync6(join6(this.cwd, "package.json"), "utf8"));
     return uiReleaseDigestOf(pkg.version, this.gitOut(["rev-parse", "HEAD"]), this.builtMcpSha256());
   }
   /** sha256 of the MCP runtime bundle the last gated build produced (dist/live-bundle.json). */
   builtMcpSha256() {
-    const lb = join5(this.cwd, "dist", "live-bundle.json");
-    if (!existsSync5(lb)) return null;
+    const lb = join6(this.cwd, "dist", "live-bundle.json");
+    if (!existsSync6(lb)) return null;
     try {
-      const sha = JSON.parse(readFileSync5(lb, "utf8")).mcp?.sha256;
+      const sha = JSON.parse(readFileSync6(lb, "utf8")).mcp?.sha256;
       return typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha) ? sha : null;
     } catch {
       return null;
@@ -11022,7 +11104,7 @@ var VerdantMcpRuntime = class {
     }
     const stdout = execFileSync2(
       process.execPath,
-      ["--import", "tsx", join5(this.cwd, "scripts", "mirror-publish.ts"), "--dry-run", "--maintainer", id.prismId],
+      ["--import", "tsx", join6(this.cwd, "scripts", "mirror-publish.ts"), "--dry-run", "--maintainer", id.prismId],
       { cwd: this.cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 3e5 }
     );
     const verdict = [...stdout.trim().split("\n")].reverse().find((l) => l.startsWith("verdant-release:")) ?? "";
@@ -11081,14 +11163,14 @@ var VerdantMcpRuntime = class {
         `refused ERR_GRANT_MISMATCH: ${params.approvalEventId} approves ${String(grant.data?.proposalDigest ?? "nothing")}, but this node would publish ${expectedDigest}`
       );
     }
-    const grantFile = join5(this.dataDir, "release-grant.json");
-    writeFileSync5(grantFile, `${JSON.stringify(grant)}
+    const grantFile = join6(this.dataDir, "release-grant.json");
+    writeFileSync6(grantFile, `${JSON.stringify(grant)}
 `);
     const stage = params.stage === "canary" ? "canary" : "production";
     const includeGitHubMirror = params.includeGitHubMirror !== false;
     const dryRun = params.dryRun === true;
-    const scriptPath = join5(this.cwd, "scripts", "mirror-publish.ts");
-    if (!existsSync5(scriptPath)) {
+    const scriptPath = join6(this.cwd, "scripts", "mirror-publish.ts");
+    if (!existsSync6(scriptPath)) {
       throw new Error("refused ERR_MISSING_PUBLISHER: scripts/mirror-publish.ts not found");
     }
     const cliArgs = [
@@ -11445,7 +11527,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.3" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.4" }
         }
       };
     }

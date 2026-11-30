@@ -1,0 +1,519 @@
+{
+  "schema": "verdant-ui/release-ledger/1",
+  "releases": [
+    {
+      "version": "0.18.4",
+      "pin": "vrel-a09e43c31998728a",
+      "rev": "a99b11e44171",
+      "commit": "7db3a78af9dc57a49ff3eadf7cc4c173c8220702",
+      "issuedAt": "2026-11-30T17:48:34.785Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": [
+        {
+          "name": "prism:build",
+          "ok": true,
+          "ms": 226
+        },
+        {
+          "name": "prism:check",
+          "ok": true,
+          "ms": 303
+        },
+        {
+          "name": "prism:vectors",
+          "ok": true,
+          "ms": 318
+        },
+        {
+          "name": "eval:surface",
+          "ok": true,
+          "ms": 539
+        },
+        {
+          "name": "eval:facets",
+          "ok": true,
+          "ms": 1135
+        },
+        {
+          "name": "ratchet",
+          "ok": true,
+          "ms": 835
+        },
+        {
+          "name": "studio:check",
+          "ok": true,
+          "ms": 235
+        },
+        {
+          "name": "lint",
+          "ok": true,
+          "ms": 1584
+        },
+        {
+          "name": "test",
+          "ok": true,
+          "ms": 36145
+        },
+        {
+          "name": "test:bench",
+          "ok": true,
+          "ms": 1951
+        },
+        {
+          "name": "build:pages",
+          "ok": true,
+          "ms": 6971
+        }
+      ],
+      "mcpSha256": "ba45ebd508cecb864a85969b8472167712e86a6755678b3f86e6442d34aecf89",
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T17:45:46.586Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.18.4@7db3a78af9dc57a49ff3eadf7cc4c173c8220702+mcp.sha256-ba45ebd508cecb864a85969b8472167712e86a6755678b3f86e6442d34aecf89",
+          "decision": "grant"
+        },
+        "id": "evt-7e2b0649055b",
+        "digest": "blake3:7e2b0649055b6c6ce8c10c2f594f5268f7ec6e40c6012cfacc04d77bc6cc964f",
+        "signatureHex": "27faae7946b16eee32e48dc33ad382d47eac613253e96207e22381800a9ca6c0b75b85f1d6b390d4f48f77aef94a0cb15a590adc0f0b72be3770a7a6dab3ad03",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": null,
+      "overall": null
+    },
+    {
+      "version": "0.18.3",
+      "pin": "vrel-ee7bc37b55feac79",
+      "rev": "77e29c5005f9",
+      "commit": "3a059174c85e4ff54b953121611ed8d633ef5a92",
+      "issuedAt": "2026-11-30T16:15:03.316Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": null,
+      "mcpSha256": "bd6526029c6a0699f6682dbb969923c4b6654185235b0b4eac6034183cc53bc5",
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T16:13:31.825Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.18.3@3a059174c85e4ff54b953121611ed8d633ef5a92+mcp.sha256-bd6526029c6a0699f6682dbb969923c4b6654185235b0b4eac6034183cc53bc5",
+          "decision": "grant"
+        },
+        "id": "evt-7f3424334ac3",
+        "digest": "blake3:7f3424334ac33e1599332e9155064854d4553b83c4ce4f6aadf1ae90412119f7",
+        "signatureHex": "514402e0b7242abbc98f8dc8e0ecff9d4d151a7b2ae6a8ea949a274ca976692a25110d7ac6cedbc0b719630731ba4f3836b76ca8c544b566546dd60cd7734366",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link failed: This operation was aborted"
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed"
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified"
+        }
+      ],
+      "overall": "degraded"
+    },
+    {
+      "version": "0.18.2",
+      "pin": "vrel-e750737dcf952831",
+      "rev": "a4f9d91f00e3",
+      "commit": "d50b088f8fe7bf4627565207ef0964ad21750654",
+      "issuedAt": "2026-11-30T16:01:59.582Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": null,
+      "mcpSha256": "cacc885d7b60291289a52a9d2e1ce50bcb904a76485b690c0e831f1514f9adc7",
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T15:59:06.891Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.18.2@d50b088f8fe7bf4627565207ef0964ad21750654+mcp.sha256-cacc885d7b60291289a52a9d2e1ce50bcb904a76485b690c0e831f1514f9adc7",
+          "decision": "grant"
+        },
+        "id": "evt-e89e2d08aa44",
+        "digest": "blake3:e89e2d08aa4493aea72281ef5d5b6a7074c908158b96f763afa7af2d9dd8c207",
+        "signatureHex": "d7358ddd267e374d7f43db7df6dc0414ab97f4c4fed9f1796ca4a40a7fbac0f63eceef412ab5c559224992b090d78222a635841434ea8ce3416f253c4cd18702",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreifsq36wwrfkztdykmlkanl66t5vhgq7ctitvyintt2d5zsdhaa6bu returned HTTP 521 (not yet provided on Amino DHT)"
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed"
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified"
+        }
+      ],
+      "overall": "degraded"
+    },
+    {
+      "version": "0.18.1",
+      "pin": "vrel-cbd60ce5a956e0af",
+      "rev": "31d92538cb73",
+      "commit": "eb9d3405e6a24de669360064acda768fa5c26148",
+      "issuedAt": "2026-11-30T15:53:55.440Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": null,
+      "mcpSha256": "d60bd10f11fc93e41e52a7bf4e841a0ea0fff69461f735b3c45ee57bebdd8a1e",
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T15:52:30.002Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.18.1@eb9d3405e6a24de669360064acda768fa5c26148+mcp.sha256-d60bd10f11fc93e41e52a7bf4e841a0ea0fff69461f735b3c45ee57bebdd8a1e",
+          "decision": "grant"
+        },
+        "id": "evt-952b0784692b",
+        "digest": "blake3:952b0784692b4d8c2cc6a3e85bec0a223c42e9e9d025f3da2d801a9809941726",
+        "signatureHex": "87930db435dcf3821e6759777814f2fc87a76ebfd2cf8edf1c36ec53c6d469000c5bb36bcb16397c3352ee647e1ca94613771f5281a355add9c8acde94f90585",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreihqfp3gk6k5iwdfb5pgtwo424oxfiy6xih3yljyyzcbj3sqipmohm returned HTTP 525 (not yet provided on Amino DHT)"
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed"
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified"
+        }
+      ],
+      "overall": "degraded"
+    },
+    {
+      "version": "0.18.0",
+      "pin": "vrel-17c3f589953624eb",
+      "rev": "f721416bf59d",
+      "commit": "5a1365766ec4b6cf9c45b3472570cf8e676cab09",
+      "issuedAt": "2026-11-30T15:49:39.672Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": null,
+      "mcpSha256": "35d73d641bec1140914cd7fb77ba848ee2a15bc63d377e79ebd76b8458dc4844",
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T15:46:54.217Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.18.0@5a1365766ec4b6cf9c45b3472570cf8e676cab09+mcp.sha256-35d73d641bec1140914cd7fb77ba848ee2a15bc63d377e79ebd76b8458dc4844",
+          "decision": "grant"
+        },
+        "id": "evt-9c36933eabc4",
+        "digest": "blake3:9c36933eabc450d8935ac2391c8683413f5f9e41b8ab361dc9176d38899b56ee",
+        "signatureHex": "096b26644fb907beb8ad055264eb2110e59840c3b51a39bff12dd7037626f3c20d6dae894bbab120493673aac33a9e4b493f884173f21c563ae0d1b7a1b8cab9",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreiakrnoflgraqgxpq626q6m7m566sm57ixjxec3a6ydb3eggeyf564 returned HTTP 521 (not yet provided on Amino DHT)"
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed"
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified"
+        }
+      ],
+      "overall": "degraded"
+    },
+    {
+      "version": "0.17.3",
+      "pin": "vrel-da0ecbfd76e167ea",
+      "rev": "998e5948db7e",
+      "commit": "7b808562ee0a92ff1755b2a99238254165a23bac",
+      "issuedAt": "2026-11-30T15:04:37.981Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": null,
+      "mcpSha256": null,
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T15:02:21.063Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.17.3@7b808562ee0a92ff1755b2a99238254165a23bac",
+          "decision": "grant"
+        },
+        "id": "evt-ee9cd90e2bcc",
+        "digest": "blake3:ee9cd90e2bcc3804f3d16841900bf67165c3863cd403bcb780208506c585eea3",
+        "signatureHex": "6918a507b5b82c483d79b6dd64c04dccf9ebcbc905f1b1b11aaefe6f3ebca9a6e1e5b044751b1c8d5b756b6adee4acd72655e578c663fe0a2318310ae9c8221c",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreicoy24hieckl6xgbxi7lfu43iwoqgsgyjivvkg55coezpoxoslgvq returned HTTP 521 (not yet provided on Amino DHT)"
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed"
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified"
+        }
+      ],
+      "overall": "degraded"
+    },
+    {
+      "version": "0.17.2",
+      "pin": "vrel-a7dcac18b4627c5f",
+      "rev": "c8a4e94d7b83",
+      "commit": "6a8cc0be0995363438cc187019f5299380f0b63f",
+      "issuedAt": "2026-11-30T14:39:28.830Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": null,
+      "mcpSha256": null,
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T14:14:33.798Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.17.2@6a8cc0be0995363438cc187019f5299380f0b63f",
+          "decision": "grant"
+        },
+        "id": "evt-ae5aa9c69a10",
+        "digest": "blake3:ae5aa9c69a10c972b7024485df66a1524289ae124d0d1c8dd8dab85809da6ade",
+        "signatureHex": "f2b097349fa29be58ef8ac7973a46d7c08b27d3b57be70280a62abc536b30902555e234316cd1320401286d0d160b26c0770a2e2f04f0a6475a7b4800041bbfd",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreihrg5x7ex7onmmkoxtkbwauj56hgviufnsqgwwv3pcasooimi7wcm returned HTTP 525 (not yet provided on Amino DHT)"
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed"
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified"
+        }
+      ],
+      "overall": "degraded"
+    },
+    {
+      "version": "0.17.1",
+      "pin": "vrel-9606b137f3daabd0",
+      "rev": "411e9c1f2e1f",
+      "commit": "f37ecafe6f1b1d98d588c0197df3837b268a46d2",
+      "issuedAt": "2026-11-30T13:31:31.696Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": null,
+      "mcpSha256": null,
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T13:26:49.863Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.17.1@42afa0800b99f60161ed978e189a1ec626375574",
+          "decision": "grant"
+        },
+        "id": "evt-edec748c9a45",
+        "digest": "blake3:edec748c9a459f3510cd41fdfa001845e5d164ef9dcbf6e40554cacbc93010cb",
+        "signatureHex": "8131210443431430dc7f398a280e3821e0f06d6b805d406dae4a9bbd06caeae700e94d67485ab923c1d063a1b4efde53783570116a4f2e1202333625ddf90808",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed"
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreiasxjnf4jcwfhlujfuxlnztomkxkp6tfp3z7bosczvlbpt7vd5rpu returned HTTP 525 (not yet provided on Amino DHT)"
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed"
+        },
+        {
+          "target": "github-mirror",
+          "state": "deployed"
+        }
+      ],
+      "overall": "degraded"
+    }
+  ]
+}
