@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { blake3 as studioBlake3, jcs as studioJcs } from '../generated/studio/history-envelope.mjs';
+import { McpSessionProxy, resolveRelease } from '../../scripts/verdant-mcp-shim';
+import {
+  MCP_BUNDLE_PATH,
+  MCP_GRANT_PATH,
+  sha256Hex,
+  uiReleaseDigestOf,
+  verifyOwnerGrant,
+  type GrantEvent,
+  type OwnerKey,
+} from '../../scripts/verdant-mcp-release';
+
+const te = new TextEncoder();
+
+async function signGrant(
+  keys: CryptoKeyPair,
+  prismId: string,
+  proposalDigest: string,
+  decision = 'grant',
+): Promise<GrantEvent> {
+  const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
+  const unsigned = {
+    schema: 'verdant/thread-event/1' as const,
+    threadId: 'thr-test',
+    kind: 'approval',
+    at: '2026-11-30T15:00:00.000Z',
+    senderPrismId: prismId,
+    senderKind: 'human',
+    mlsEpoch: 1,
+    body: 'Approved',
+    data: { proposalDigest, decision },
+  };
+  const digest = `blake3:${studioBlake3(te.encode(studioJcs(unsigned)))}`;
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keys.privateKey,
+      te.encode(studioJcs({ ...unsigned, digest })),
+    ),
+  );
+  return {
+    ...unsigned,
+    id: `evt-${digest.slice(7, 19)}`,
+    digest,
+    signatureHex: Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join(''),
+    publicKeyJwk: { x: jwk.x, y: jwk.y },
+  };
+}
+
+/** A minimal MCP stdio runtime: answers initialize and tools/list with its own version. */
+function stubRuntime(version: string): Uint8Array {
+  return te.encode(`import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l);
+  if (m.id === undefined) return;
+  const result = m.method === 'initialize'
+    ? { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'stub', version: '${version}' } }
+    : { tools: [{ name: 'tool_${version.replace(/\./g, '_')}' }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+});
+`);
+}
+
+async function release(
+  keys: CryptoKeyPair,
+  owner: OwnerKey,
+  version: string,
+  bytes: Uint8Array,
+): Promise<Map<string, Uint8Array>> {
+  const sha = await sha256Hex(bytes);
+  const digest = uiReleaseDigestOf(version, 'a'.repeat(40), sha);
+  const grant = await signGrant(keys, owner.prismId, digest);
+  return new Map<string, Uint8Array>([
+    ['live-bundle.json', te.encode(JSON.stringify({ version, mcp: { path: `./${MCP_BUNDLE_PATH}`, sha256: sha } }))],
+    [MCP_GRANT_PATH, te.encode(JSON.stringify(grant))],
+    [MCP_BUNDLE_PATH, bytes],
+  ]);
+}
+
+function fetchFrom(files: () => Map<string, Uint8Array>): typeof fetch {
+  return (async (input: URL | string) => {
+    const path = new URL(String(input)).pathname.replace(/^\/rel\//, '');
+    const body = files().get(path);
+    return body ? new Response(body.slice(), { status: 200 }) : new Response('nf', { status: 404 });
+  }) as typeof fetch;
+}
+
+describe('verdant-mcp shim', () => {
+  it('runs only a runtime whose sha256 the pinned owner granted', async () => {
+    const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
+    const owner: OwnerKey = { prismId: 'prism:owner-test', publicKeyXY: [jwk.x!, jwk.y!] };
+    const other = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const home = mkdtempSync(join(tmpdir(), 'shim-'));
+    try {
+      const good = await release(keys, owner, '0.18.0', stubRuntime('0.18.0'));
+      const ok = await resolveRelease({ sources: ['https://peer.test/rel/'], owners: [owner], home, fetchImpl: fetchFrom(() => good) });
+      assert.equal(ok.runtime?.version, '0.18.0');
+
+      // Same release signed by a key that is not the owner's: refused.
+      const forged = await release(other, owner, '0.18.1', stubRuntime('0.18.1'));
+      const r1 = await resolveRelease({ sources: ['https://peer.test/rel/'], owners: [owner], home, fetchImpl: fetchFrom(() => forged) });
+      assert.equal(r1.runtime, null);
+      assert.match(r1.refusals[0], /not a pinned owner key/);
+
+      // Granted release whose runtime bytes were swapped in transit: refused.
+      const swapped = new Map(good);
+      swapped.set(MCP_BUNDLE_PATH, stubRuntime('evil'));
+      const home2 = mkdtempSync(join(tmpdir(), 'shim-'));
+      const r2 = await resolveRelease({ sources: ['https://peer.test/rel/'], owners: [owner], home: home2, fetchImpl: fetchFrom(() => swapped) });
+      rmSync(home2, { recursive: true, force: true });
+      assert.equal(r2.runtime, null);
+      assert.match(r2.refusals[0], /do not match the grant/);
+
+      // A decline never authorizes.
+      const declined = await signGrant(keys, owner.prismId, 'verdantui-v0.18.0@' + 'a'.repeat(40), 'decline');
+      assert.equal((await verifyOwnerGrant(declined, [owner], declined.data!.proposalDigest as string)).ok, false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('moves a live session to a new runtime and tells the client its tools changed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'shim-rt-'));
+    const lines: Record<string, unknown>[] = [];
+    try {
+      const v1 = join(dir, 'v1.mjs');
+      const v2 = join(dir, 'v2.mjs');
+      writeFileSync(v1, stubRuntime('1.0.0'));
+      writeFileSync(v2, stubRuntime('2.0.0'));
+      // The runtime children must not inherit the test runner's child-process context.
+      const { NODE_TEST_CONTEXT: _ctx, ...env } = process.env;
+      const proxy = new McpSessionProxy((l) => lines.push(JSON.parse(l)), env, dir);
+      await proxy.start({ version: '1.0.0', digest: 'd1', sha256: '1'.repeat(64), path: v1 });
+      const waitFor = async (pred: (m: Record<string, unknown>) => boolean) => {
+        for (let i = 0; i < 200 && !lines.some(pred); i++) await new Promise((r) => setTimeout(r, 25));
+        return lines.find(pred);
+      };
+      proxy.fromClient({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
+      const init = await waitFor((m) => m.id === 1);
+      assert.equal(((init!.result as { capabilities: { tools: { listChanged: boolean } } }).capabilities.tools.listChanged), true);
+      proxy.fromClient({ jsonrpc: '2.0', method: 'notifications/initialized' });
+      proxy.fromClient({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+      const l1 = await waitFor((m) => m.id === 2);
+      assert.equal((l1!.result as { tools: { name: string }[] }).tools[0].name, 'tool_1_0_0');
+
+      await proxy.swapTo({ version: '2.0.0', digest: 'd2', sha256: '2'.repeat(64), path: v2 });
+      assert.ok(lines.some((m) => m.method === 'notifications/tools/list_changed'));
+      assert.equal(lines.filter((m) => m.id === 'verdant-shim-init').length, 0);
+      proxy.fromClient({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+      const l2 = await waitFor((m) => m.id === 3);
+      assert.equal((l2!.result as { tools: { name: string }[] }).tools[0].name, 'tool_2_0_0');
+      (proxy as unknown as { child: { removeAllListeners(e: string): void; kill(): void } }).child.removeAllListeners('exit');
+      (proxy as unknown as { child: { kill(): void } }).child.kill();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

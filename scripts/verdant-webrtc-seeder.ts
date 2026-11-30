@@ -41,6 +41,7 @@ import {
   type KernelInventoryEntry,
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
+import { isEntryModule } from './entry-module';
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const SHARD_FILE_RE = /^shard-(\d+)\.stch$/;
@@ -1021,6 +1022,6 @@ async function main(): Promise<void> {
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+if (isEntryModule(import.meta.url, 'verdant-webrtc-seeder')) {
   void main();
 }

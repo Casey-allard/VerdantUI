@@ -1,0 +1,66 @@
+/**
+ * Builds the self-contained MCP runtime (`mcp/verdant-mcp.mjs`) and the fixed host shim
+ * (`mcp/verdant-mcp-shim.mjs`) into a Pages dist, and records both by sha256 in
+ * `live-bundle.json` (`mcp`). The runtime's sha256 is part of the release digest the owner
+ * signs, so hosts run it only when the owner granted exactly those bytes.
+ *
+ * Usage: tsx scripts/build-mcp-bundle.ts dist
+ */
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { isEntryModule } from './entry-module';
+import { MCP_BUNDLE_PATH } from './verdant-mcp-release';
+
+export const MCP_SHIM_PATH = 'mcp/verdant-mcp-shim.mjs';
+
+const REQUIRE_BANNER = "import{createRequire as __vcr}from'node:module';const require=__vcr(import.meta.url);";
+
+async function bundle(entry: string, outfile: string): Promise<{ sha256: string; bytes: number }> {
+  await build({
+    entryPoints: [entry],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    legalComments: 'none',
+    banner: { js: REQUIRE_BANNER },
+    logLevel: 'warning',
+  });
+  const bytes = readFileSync(outfile);
+  return { sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.byteLength };
+}
+
+export async function buildMcpBundle(cwd: string, distDir: string) {
+  mkdirSync(join(distDir, 'mcp'), { recursive: true });
+  const runtime = await bundle(join(cwd, 'scripts/verdant-mcp-server.ts'), join(distDir, MCP_BUNDLE_PATH));
+  const shim = await bundle(join(cwd, 'scripts/verdant-mcp-shim.ts'), join(distDir, MCP_SHIM_PATH));
+  const lbPath = join(distDir, 'live-bundle.json');
+  const lb = JSON.parse(readFileSync(lbPath, 'utf8')) as Record<string, unknown>;
+  lb.mcp = {
+    path: `./${MCP_BUNDLE_PATH}`,
+    sha256: runtime.sha256,
+    bytes: runtime.bytes,
+    shimPath: `./${MCP_SHIM_PATH}`,
+    shimSha256: shim.sha256,
+  };
+  writeFileSync(lbPath, `${JSON.stringify(lb, null, 2)}\n`);
+  return { runtime, shim };
+}
+
+if (isEntryModule(import.meta.url, 'build-mcp-bundle')) {
+  const cwd = process.cwd();
+  const dist = resolve(cwd, process.argv[2] ?? 'dist');
+  buildMcpBundle(cwd, dist)
+    .then(({ runtime, shim }) =>
+      console.log(
+        `build-mcp-bundle: runtime ${runtime.bytes} B sha256 ${runtime.sha256.slice(0, 16)}… · shim ${shim.bytes} B`,
+      ),
+    )
+    .catch((err) => {
+      console.error(`build-mcp-bundle: FAILED — ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    });
+}

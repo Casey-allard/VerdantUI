@@ -35,7 +35,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
 import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 import {
@@ -89,6 +88,8 @@ import {
   STUDIO_PUSH_TOOLS,
   VerdantMcpStudioAdapter,
 } from './verdant-mcp-studio-adapter';
+import { isEntryModule } from './entry-module';
+import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
 
 export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
 export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
@@ -2639,7 +2640,19 @@ export class VerdantMcpRuntime {
   /** The digest a release proposal and its grant must both name: version and exact commit. */
   private uiReleaseDigest(): string {
     const pkg = JSON.parse(readFileSync(join(this.cwd, 'package.json'), 'utf8')) as { version: string };
-    return `verdantui-v${pkg.version}@${this.gitOut(['rev-parse', 'HEAD'])}`;
+    return uiReleaseDigestOf(pkg.version, this.gitOut(['rev-parse', 'HEAD']), this.builtMcpSha256());
+  }
+
+  /** sha256 of the MCP runtime bundle the last gated build produced (dist/live-bundle.json). */
+  private builtMcpSha256(): string | null {
+    const lb = join(this.cwd, 'dist', 'live-bundle.json');
+    if (!existsSync(lb)) return null;
+    try {
+      const sha = (JSON.parse(readFileSync(lb, 'utf8')) as { mcp?: { sha256?: unknown } }).mcp?.sha256;
+      return typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha) ? sha : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -2753,6 +2766,9 @@ export class VerdantMcpRuntime {
         `refused ERR_GRANT_MISMATCH: ${params.approvalEventId} approves ${String(grant.data?.proposalDigest ?? 'nothing')}, but this node would publish ${expectedDigest}`,
       );
     }
+    // The owner's signed grant ships with the release so MCP hosts can verify the runtime.
+    const grantFile = join(this.dataDir, 'release-grant.json');
+    writeFileSync(grantFile, `${JSON.stringify(grant)}\n`);
     const stage = params.stage === 'canary' ? 'canary' : 'production';
     const includeGitHubMirror = params.includeGitHubMirror !== false;
     const dryRun = params.dryRun === true;
@@ -2772,6 +2788,11 @@ export class VerdantMcpRuntime {
       ...(dryRun ? ['--dry-run'] : []),
       '--expect-commit',
       this.gitOut(['rev-parse', 'HEAD']),
+      ...(parseReleaseDigest(expectedDigest)?.mcpSha256
+        ? ['--expect-mcp-sha256', parseReleaseDigest(expectedDigest)!.mcpSha256!]
+        : []),
+      '--grant-file',
+      grantFile,
     ];
     const stdout = execFileSync(process.execPath, cliArgs, {
       cwd: this.cwd,
@@ -3142,7 +3163,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.17.3' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.0' },
         },
       };
     }
@@ -3588,9 +3609,7 @@ function runStdioServer(runtime: VerdantMcpRuntime): void {
   });
 }
 
-const isMain =
-  process.argv[1] !== undefined &&
-  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+const isMain = isEntryModule(import.meta.url, 'verdant-mcp-server', 'verdant-mcp');
 
 if (isMain) {
   const runtime = new VerdantMcpRuntime({

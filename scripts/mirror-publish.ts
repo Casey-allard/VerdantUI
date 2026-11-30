@@ -16,7 +16,6 @@
 import { execSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
 import { parseLiveBundleManifest } from '../src/engine/verdantLiveUpdater';
 import { verifyCidV1RawBytes } from '../src/engine/verdantOpenTransport';
@@ -28,6 +27,8 @@ import {
   type RolloutStage,
 } from '../src/engine/verdantReleaseDeployer';
 import { VerdantHoloHost } from '../src/host/verdantHoloHost';
+import { isEntryModule } from './entry-module';
+import { MCP_GRANT_PATH } from './verdant-mcp-release';
 
 export interface MirrorGateStep {
   readonly name: string;
@@ -217,6 +218,22 @@ async function runCli(): Promise<void> {
         { cwd, stdio: 'inherit' },
       );
     }
+  }
+
+  // The rebuilt MCP runtime must be byte-identical to the one the owner granted.
+  const expectMcp = argVal('--expect-mcp-sha256');
+  if (expectMcp) {
+    const lbJson = JSON.parse(readFileSync(join(cwd, 'dist', 'live-bundle.json'), 'utf8')) as {
+      mcp?: { sha256?: string };
+    };
+    if (lbJson.mcp?.sha256 !== expectMcp) {
+      throw new Error(`refused: built MCP runtime ${lbJson.mcp?.sha256 ?? 'none'} is not the granted ${expectMcp}`);
+    }
+  }
+  const grantFile = argVal('--grant-file');
+  if (grantFile && !dryRun) {
+    mkdirSync(join(cwd, 'dist', 'mcp'), { recursive: true });
+    cpSync(grantFile, join(cwd, 'dist', MCP_GRANT_PATH));
   }
 
   const commit = execSync('git rev-parse HEAD', { cwd, encoding: 'utf8' }).trim();
@@ -413,9 +430,7 @@ async function runCli(): Promise<void> {
   }
 }
 
-const isMain =
-  process.argv[1] !== undefined &&
-  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+const isMain = isEntryModule(import.meta.url, 'mirror-publish');
 
 if (isMain) {
   runCli().catch((err) => {

@@ -70,12 +70,11 @@ import {
   type SealedChatEnvelopePayload,
   type SubstrateProfileRecord,
 } from '../src/engine/verdantEncryptedChat';
+import pushToolsManifest from '../src/generated/studio/push-mcp-tools.json' with { type: 'json' };
 
 export { pushEngine, studioHistoryKappa, studioCompactReceipt };
 
-const pushToolsJson = JSON.parse(
-  readFileSync(new URL('../src/generated/studio/push-mcp-tools.json', import.meta.url), 'utf8'),
-) as { readonly tools: ReadonlyArray<{ readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown> }> };
+const pushToolsJson = pushToolsManifest as { readonly tools: ReadonlyArray<{ readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown> }> };
 
 export const STUDIO_PUSH_TOOLS = pushToolsJson.tools;
 export const STUDIO_FORGE_HAS_COMMITS_TOOL = forgeHasCommitsTool;
