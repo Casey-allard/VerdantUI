@@ -4277,7 +4277,7 @@ async function runCli() {
                 target,
                 1,
                 "failed",
-                `smoke-boot probe ${gwBase}/ipfs/${blankFrameCar.rootCid} returned HTTP ${resp.status} (not yet provided on Amino DHT)`
+                `smoke-boot probe ${gwBase}/ipfs/${blankFrameCar.rootCid} returned HTTP ${resp.status}`
               );
             } else {
               const bytes = new Uint8Array(await resp.arrayBuffer());
@@ -12173,7 +12173,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.16" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.17" }
         }
       };
     }
