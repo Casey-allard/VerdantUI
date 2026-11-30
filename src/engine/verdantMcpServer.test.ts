@@ -222,7 +222,7 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       const pollData = JSON.parse(pollRes.content[0].text) as {
         ingested: number;
         advanced: Array<{ kernelKappa: string; catalogKappa: string; frameUpdateEventId: string }>;
-        events: UniversalThreadEvent[];
+        events: Array<{ id: string; kind: string; body: string; bodyLength: number }>;
       };
       assert.equal(pollData.advanced.length, 1);
       const { kernelKappa } = pollData.advanced[0];
@@ -235,9 +235,18 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       const rebuilt = await recoverStch2KofN(parityShards);
       assert.equal(rebuilt.manifestRootHex, kernelKappa);
 
-      const frameUpdate = pollData.events.find((e) => e.kind === 'frame-update');
-      assert.ok(frameUpdate);
-      const parsedPin = parseCatalogPin(frameUpdate.data?.catalogPin as Record<string, unknown>);
+      const frameSummary = pollData.events.find((e) => e.kind === 'frame-update');
+      assert.ok(frameSummary);
+      const fullEventRes = await runtime.callTool('verdant_thread_event', {
+        threadId,
+        eventId: frameSummary.id,
+      });
+      assert.equal(fullEventRes.isError, false);
+      const fullEventData = JSON.parse(fullEventRes.content[0].text) as {
+        event: UniversalThreadEvent;
+        body: string;
+      };
+      const parsedPin = parseCatalogPin(fullEventData.event.data?.catalogPin as Record<string, unknown>);
       const checkedPin = await checkCatalogPin(parsedPin as CatalogPin, kernelKappa);
       assert.equal(checkedPin.ok, true);
 

@@ -17,8 +17,13 @@
  *     durability. Private signing keys never leave local custody.
  */
 
-import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
+import { blake3, jcs, keyOrderConflict } from '../generated/studio/history-envelope.mjs';
 import type { PrismInstanceIdentity } from './stitchKernelCustody';
+
+const teEnv = new TextEncoder();
+function blake3JcsDigest(value: unknown): string {
+  return `blake3:${blake3(teEnv.encode(jcs(value)))}`;
+}
 
 export const ENVELOPE_V2_SCHEMA = 'verdant/envelope/2' as const;
 
@@ -40,7 +45,8 @@ export type EnvelopeRejectCode =
   | 'ERR_NON_MEMBER'
   | 'ERR_STALE_NONCE'
   | 'ERR_EXPIRED'
-  | 'ERR_DIGEST_MISMATCH';
+  | 'ERR_DIGEST_MISMATCH'
+  | 'ERR_KEY_ORDER';
 
 export interface EnvelopeV2Signatures {
   readonly p256Hex: string;
@@ -175,7 +181,7 @@ export async function createSignedEnvelopeV2(
     ...(expiresAt ? { expiresAt } : {}),
     payload: params.payload,
   };
-  const digest = blake3Digest(canonicalJson(unsigned));
+  const digest = blake3JcsDigest(unsigned);
   const id = `env-${digest.slice(7, 19)}`;
   const privateKey = await subtle.importKey(
     'jwk',
@@ -305,7 +311,15 @@ export async function verifyEnvelopeV2(
     ...(env.expiresAt !== undefined ? { expiresAt: env.expiresAt } : {}),
     payload: env.payload,
   };
-  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  const conflict = keyOrderConflict(unsigned);
+  if (conflict) {
+    return {
+      ok: false,
+      code: 'ERR_KEY_ORDER',
+      reason: `locale-ambiguous JSON key pair (${conflict[0]}, ${conflict[1]}) refused before hashing`,
+    };
+  }
+  const expectedDigest = blake3JcsDigest(unsigned);
   const expectedId = `env-${expectedDigest.slice(7, 19)}`;
   if (env.digest !== expectedDigest || env.id !== expectedId) {
     return { ok: false, code: 'ERR_DIGEST_MISMATCH', reason: 'canonical BLAKE3 digest mismatch' };

@@ -16,6 +16,8 @@
  *     and delivers verified envelopes chronologically.
  */
 
+import { CHUNK, walkChunk } from '../generated/studio/history-walk.mjs';
+import { verifyEnvelope as studioVerifyEnvelope } from '../generated/studio/history-envelope.mjs';
 import type { PrismInstanceIdentity } from './stitchKernelCustody';
 import {
   createSignedEnvelopeV2,
@@ -33,6 +35,10 @@ import {
   type VerifiedIpnsV2Record,
 } from './verdantOpenTransport';
 import { raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
+import {
+  bootBrowserRootIdentity,
+  updateRootMailboxProgress,
+} from './verdantRootIdentity';
 
 export const DEFAULT_IPNS_ROUTING_URL = 'https://delegated-ipfs.dev';
 
@@ -95,7 +101,6 @@ export interface IpnsMailboxPollResult {
   readonly refused: readonly string[];
 }
 
-const STORAGE_KEY = 'verdant_public_ipns_mailbox_v1';
 const CHUNK_BYTES = 4800;
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -136,43 +141,6 @@ async function publishV2OnlyParts(
   return { sha256: await sha256HexBytes(bytes), parts };
 }
 
-async function fetchAndVerifyParts(
-  routingUrl: string,
-  expectedSha256: string,
-  parts: readonly IpnsPartRef[],
-  fetchImpl: typeof fetch,
-): Promise<Uint8Array> {
-  const base = routingUrl.replace(/\/+$/, '');
-  const chunks: Uint8Array[] = [];
-  for (const p of parts) {
-    const res = await fetchImpl(`${base}/routing/v1/ipns/${encodeURIComponent(p.ipns)}`, {
-      headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status} fetching IPNS part ${p.ipns}`);
-    const dec = await verifyAndDecodeIpnsV2Record(p.ipns, new Uint8Array(await res.arrayBuffer()));
-    if (!dec.ok || !dec.embeddedBytes) {
-      throw new Error(`IPNS V2 verification failed on part ${p.ipns}: ${dec.reason}`);
-    }
-    const partSha = await sha256HexBytes(dec.embeddedBytes);
-    if (dec.embeddedBytes.byteLength !== p.bytes || partSha !== p.sha256) {
-      throw new Error(`IPNS part ${p.ipns} SHA-256 or byte length mismatch`);
-    }
-    chunks.push(dec.embeddedBytes);
-  }
-  const total = new Uint8Array(chunks.reduce((s, c) => s + c.byteLength, 0));
-  let off = 0;
-  for (const c of chunks) {
-    total.set(c, off);
-    off += c.byteLength;
-  }
-  const wholeSha = await sha256HexBytes(total);
-  if (wholeSha !== expectedSha256) {
-    throw new Error(`Reassembled IPNS bundle SHA-256 mismatch (${wholeSha} != ${expectedSha256})`);
-  }
-  return total;
-}
-
 export interface IpnsReadGateway {
   readonly url: string;
   readonly kind?: 'delegated-routing' | 'trustless-gateway';
@@ -183,6 +151,7 @@ export class VerdantIpnsMailboxClient {
   private readonly fetchImpl: typeof fetch;
   private readGateways: readonly IpnsReadGateway[] | null = null;
   private state: PersistedIpnsMailboxState | null = null;
+  private readonly usesInjectedState: boolean;
   private readonly seenDigestsByPeer = new Map<string, Set<string>>();
   private readonly lastSeqByPeer = new Map<string, number>();
   private readonly cachedHeadBytesByPeer = new Map<string, Uint8Array>();
@@ -195,6 +164,7 @@ export class VerdantIpnsMailboxClient {
   }) {
     this.routingUrl = (opts?.routingUrl || DEFAULT_IPNS_ROUTING_URL).replace(/\/+$/, '');
     this.fetchImpl = opts?.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.usesInjectedState = Boolean(opts?.initialState);
     if (opts?.readGateways && opts.readGateways.length > 0) {
       this.readGateways = [...opts.readGateways];
     }
@@ -209,37 +179,32 @@ export class VerdantIpnsMailboxClient {
 
   async ensureMailboxState(): Promise<PersistedIpnsMailboxState> {
     if (this.state) return this.state;
-    if (typeof localStorage !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as PersistedIpnsMailboxState;
-          if (parsed?.schema === 'verdant/ipns-mailbox-state/1' && parsed.keypair?.ipnsName?.startsWith('k51')) {
-            this.state = parsed;
-            return parsed;
-          }
-        }
-      } catch {
-        // Generate fresh keypair below
-      }
-    }
-    const keypair = await createEd25519IpnsKeypair();
+    const booted = await bootBrowserRootIdentity({
+      routingUrl: this.routingUrl,
+      fetchImpl: this.fetchImpl,
+    });
     this.state = {
       schema: 'verdant/ipns-mailbox-state/1',
-      keypair,
-      sequence: 0,
+      keypair: booted.mailboxKeypair,
+      sequence: booted.mailboxSequence,
+      ...(booted.mailboxLastEnvelopeJson ? { lastEnvelopeJson: booted.mailboxLastEnvelopeJson } : {}),
+      ...(booted.mailboxLastEnvelopeId ? { lastEnvelopeId: booted.mailboxLastEnvelopeId } : {}),
+      ...(booted.mailboxLastEnvelopeDigest
+        ? { lastEnvelopeDigest: booted.mailboxLastEnvelopeDigest }
+        : {}),
     };
-    this.persistState();
     return this.state;
   }
 
-  private persistState(): void {
-    if (!this.state || typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
-    } catch {
-      // Ignore storage quota
-    }
+  private async persistState(): Promise<void> {
+    if (!this.state || this.usesInjectedState) return;
+    await updateRootMailboxProgress({
+      keypair: this.state.keypair,
+      sequence: this.state.sequence,
+      lastEnvelopeJson: this.state.lastEnvelopeJson,
+      lastEnvelopeId: this.state.lastEnvelopeId,
+      lastEnvelopeDigest: this.state.lastEnvelopeDigest,
+    });
   }
 
   getLocalIpnsName(): string | null {
@@ -311,7 +276,7 @@ export class VerdantIpnsMailboxClient {
       lastEnvelopeId: envelope.id,
       lastEnvelopeDigest: envelope.digest,
     };
-    this.persistState();
+    await this.persistState();
 
     return { ipnsName: st.keypair.ipnsName, seq: nextSeq, envelope };
   }
@@ -451,28 +416,62 @@ export class VerdantIpnsMailboxClient {
     if (headEnv) {
       collected.push(headEnv);
 
-      // Walk `prev` hash-chain to recover any missed envelopes while offline!
-      const maxDepth = Math.max(0, opts?.maxPrevDepth ?? 16);
-      let cursor = (headEnv.payload as { prev?: IpnsPrevLocator })?.prev;
-      let depth = 0;
-      while (cursor && cursor.parts?.length && depth < maxDepth) {
-        if (cursor.digest && seenDigests.has(cursor.digest)) break;
-        depth += 1;
-        try {
-          const prevBytes = await fetchAndVerifyParts(
-            this.routingUrl,
-            cursor.sha256,
-            cursor.parts,
-            this.fetchImpl,
-          );
-          const prevEnv = await ingestRaw(prevBytes, cursor.digest);
-          if (!prevEnv) break;
-          collected.push(prevEnv);
-          recoveredFromPrev += 1;
-          cursor = (prevEnv.payload as { prev?: IpnsPrevLocator })?.prev;
-        } catch (err) {
-          refused.push(`prev recovery failed: ${err instanceof Error ? err.message : String(err)}`);
-          break;
+      // Unbounded `prev` hash-chain walk via Studio's `walkChunk` (chunks of CHUNK=16, no 16-item cap!)
+      const maxDepth =
+        typeof opts?.maxPrevDepth === 'number' && Number.isFinite(opts.maxPrevDepth)
+          ? Math.max(0, Math.floor(opts.maxPrevDepth))
+          : Number.POSITIVE_INFINITY;
+      const startPrev = (headEnv.payload as { prev?: IpnsPrevLocator })?.prev;
+      if (startPrev && startPrev.parts?.length && maxDepth > 0) {
+        let cursor: IpnsPrevLocator | null | undefined = startPrev;
+        const base = this.routingUrl.replace(/\/+$/, '');
+        const walkStore = {
+          has: async (digest: string) => seenDigests.has(digest),
+          cursor: async () => cursor,
+          commit: async (
+            _id: string,
+            events: Array<{ digest: string; envelope: VerdantEnvelopeV2 }>,
+            nextAt: IpnsPrevLocator | null,
+          ) => {
+            for (const item of events) {
+              if (!seenDigests.has(item.digest)) {
+                seenDigests.add(item.digest);
+                collected.push(item.envelope);
+                recoveredFromPrev += 1;
+              }
+            }
+            cursor = nextAt;
+          },
+        };
+        const fetchPart = async (part: IpnsPartRef): Promise<Uint8Array | null> => {
+          try {
+            const res = await this.fetchImpl(`${base}/routing/v1/ipns/${encodeURIComponent(part.ipns)}`, {
+              headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+              cache: 'no-store',
+            });
+            if (!res.ok) return null;
+            const dec = await verifyAndDecodeIpnsV2Record(part.ipns, new Uint8Array(await res.arrayBuffer()));
+            return dec.ok && dec.embeddedBytes ? dec.embeddedBytes : null;
+          } catch {
+            return null;
+          }
+        };
+        let remaining = maxDepth;
+        while (cursor && remaining > 0) {
+          const stepChunk = Number.isFinite(remaining) ? Math.min(CHUNK, remaining) : CHUNK;
+          const res = (await walkChunk({
+            mailbox: { id: peerIpnsName, resolveHead: async () => cursor },
+            store: walkStore,
+            fetchPart,
+            verifyEnvelope: studioVerifyEnvelope,
+            chunk: stepChunk,
+          })) as { state: 'continue' | 'stop' | 'refused'; code?: string; why?: string; kept: number };
+          if (Number.isFinite(remaining)) remaining -= res.kept;
+          if (res.state === 'refused') {
+            refused.push(`prev recovery refused (${res.code ?? 'ERR_PREV_MISMATCH'}): ${res.why ?? 'verification failed'}`);
+            break;
+          }
+          if (res.state === 'stop') break;
         }
       }
     }

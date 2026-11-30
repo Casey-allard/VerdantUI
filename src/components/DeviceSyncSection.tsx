@@ -24,7 +24,6 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
-  createPrismIdentity,
   signJournalBatch,
   verifyJournalBatch,
   type KernelCustody,
@@ -32,6 +31,7 @@ import {
   type PrismInstanceIdentity,
   type SignedJournalBatch,
 } from '../engine/stitchKernelCustody';
+import { bootBrowserRootIdentity } from '../engine/verdantRootIdentity';
 import {
   loadMintedAgentRecords,
   mintDelegatedAgentIdentity,
@@ -67,28 +67,9 @@ import {
   type PrismSession,
 } from '../engine/verdantIdentityV4';
 
-const IDENTITY_STORAGE_KEY = 'verdant-ui:device-identity:v1';
-
-async function loadOrCreateDeviceIdentity(): Promise<PrismInstanceIdentity> {
-  try {
-    const raw = window.localStorage.getItem(IDENTITY_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as PrismInstanceIdentity;
-      if (parsed?.schema === 'verdant/prism-identity/1' && parsed.prismId?.startsWith('prism:')) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Fall through to generate fresh local identity
-  }
-  const isPhone = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent || '');
-  const fresh = await createPrismIdentity({ slug: 'device', carrier: isPhone ? 'phone' : 'browser' });
-  try {
-    window.localStorage.setItem(IDENTITY_STORAGE_KEY, JSON.stringify(fresh));
-  } catch {
-    // Restricted storage mode
-  }
-  return fresh;
+async function loadOrBootRootIdentity(): Promise<PrismInstanceIdentity> {
+  const booted = await bootBrowserRootIdentity();
+  return booted.instanceIdentity;
 }
 
 export const DeviceSyncSection: React.FC = () => {
@@ -134,11 +115,17 @@ export const DeviceSyncSection: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    void loadOrCreateDeviceIdentity()
+    void loadOrBootRootIdentity()
       .then((id) => {
         if (active) setIdentity(id);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) {
+          setStatusMessage(
+            'Your saved identity could not be loaded from browser storage. Recover it from your backup file or a linked device rather than creating a replacement.',
+          );
+        }
+      });
 
     const stitch = getVerdantStitchSyncClient();
     void stitch

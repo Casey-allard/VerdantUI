@@ -70,6 +70,12 @@ import {
   VerdantDiskForge,
   type ForgePutSpec,
 } from './verdant-forge-bridge';
+import {
+  STUDIO_CUTOVER_TOOLS,
+  STUDIO_FORGE_HAS_COMMITS_TOOL,
+  STUDIO_PUSH_TOOLS,
+  VerdantMcpStudioAdapter,
+} from './verdant-mcp-studio-adapter';
 
 export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
 export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
@@ -462,11 +468,15 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_thread_poll',
     description:
-      'Poll the synced Stitch relay for new browser messages, approvals, and peer presence, ingesting them into local Universal Threads and automatically running the mechanical advance closure on approved proposals.',
+      'Sync peer mailboxes and read one bounded page of compact thread event summaries (default limit 20, max 50, <= 8 KB, never offloads) plus mechanical advance status. Give threadId with at most one cursor (sinceEventId, afterIso, or beforeEventId), or omit threadId to list synced threads.',
     inputSchema: {
       type: 'object',
       properties: {
-        threadId: { type: 'string', description: 'Optional thread ID filter to inspect' },
+        threadId: { type: 'string', description: 'Optional thread ID to read a bounded event page for' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+        sinceEventId: { type: 'string' },
+        afterIso: { type: 'string', format: 'date-time' },
+        beforeEventId: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -560,7 +570,7 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_forge_write',
     description:
-      'Perform a Studio-gated branching write (non-main refs/heads/<agent>/… only) against a peer-held capsule via verdant-vcs.wasm + studioGate (raised V8 stack), saving new shards into desktop custody and optionally posting a frame-update pin.',
+      'Perform a Studio-gated branching write (non-main refs/heads/<agent>/… only) against a peer-held capsule via verdant-vcs.wasm + studioGate (raised V8 stack), saving new shards into local custody and optionally posting a frame-update pin.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -599,6 +609,9 @@ export const VERDANT_MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  ...STUDIO_PUSH_TOOLS,
+  STUDIO_FORGE_HAS_COMMITS_TOOL,
+  ...STUDIO_CUTOVER_TOOLS,
 ] as const;
 
 export class VerdantMcpRuntime {
@@ -617,6 +630,7 @@ export class VerdantMcpRuntime {
   private readonly holoHost: VerdantHoloHost;
   private readonly forgeProposalAssembler = new ForgeProposalAssembler();
   private diskForge: VerdantDiskForge | null = null;
+  private studioAdapter: VerdantMcpStudioAdapter | null = null;
   private readonly processedForgeProposalsPath: string;
   private holoReady = false;
   private identity: PrismInstanceIdentity | null = null;
@@ -1358,12 +1372,19 @@ export class VerdantMcpRuntime {
     readonly refused: ReadonlyArray<{ readonly eventId: string; readonly reason: string }>;
   }> {
     const id = await this.ensureInitialized();
-    const maxPrevDepth = Math.max(0, options?.maxPrevDepth ?? 16);
+    const maxPrevDepth =
+      typeof options?.maxPrevDepth === 'number' && Number.isFinite(options.maxPrevDepth)
+        ? Math.max(0, Math.floor(options.maxPrevDepth))
+        : Number.POSITIVE_INFINITY;
     const refused: Array<{ readonly eventId: string; readonly reason: string }> = [];
     let ingested = 0;
 
-    // Always prioritize Alex's verified browser mailbox first, then all followed mailboxes
+    // Always prioritize Alex's verified browser mailbox first, plus our own local mailbox and all followed mailboxes
     const mailboxes = Array.from(this.followedMailboxes);
+    const localIpns = this.getLocalMailboxIpnsName();
+    if (localIpns && !mailboxes.includes(localIpns)) {
+      mailboxes.push(localIpns);
+    }
     const alexMb = 'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13';
     const ordered = mailboxes.includes(alexMb)
       ? [alexMb, ...mailboxes.filter((m) => m !== alexMb)]
@@ -1991,6 +2012,54 @@ export class VerdantMcpRuntime {
     return this.diskForge;
   }
 
+  getLocalMailboxIpnsName(): string | null {
+    const keyPath = join(this.dataDir, 'ipns-mailbox-key.json');
+    if (!existsSync(keyPath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(keyPath, 'utf8')) as { ipnsName?: string };
+      return typeof parsed.ipnsName === 'string' && parsed.ipnsName.startsWith('k51')
+        ? parsed.ipnsName
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  getStudioAdapter(): VerdantMcpStudioAdapter {
+    if (!this.studioAdapter) {
+      this.studioAdapter = new VerdantMcpStudioAdapter({
+        cwd: this.cwd,
+        dataDir: this.dataDir,
+        custodyDir: this.custodyDir,
+        fetchImpl: this.fetchImpl,
+        getIdentity: () => this.ensureInitialized(),
+        getLocalIpnsName: async () => this.getLocalMailboxIpnsName(),
+        publishProfileToIpns: async (profile) => {
+          const id = await this.ensureInitialized();
+          await this.publishRelayPayloadToPublicIpns(id, id.prismId, {
+            type: 'verdant/substrate-profile/1',
+            profile,
+          });
+        },
+        getThreadEvents: (threadId) => {
+          const thread = this.readThread(threadId);
+          if (!thread) return null;
+          return this.readThreadEvents(threadId) as unknown as readonly Record<string, unknown>[];
+        },
+        hasHeldGrantEvent: (eventId) => {
+          for (const t of this.readThreads()) {
+            const evs = this.readThreadEvents(t.id);
+            if (evs.some((e) => e.id === eventId && (e.kind === 'approval' || e.kind === 'decision'))) {
+              return true;
+            }
+          }
+          return false;
+        },
+      });
+    }
+    return this.studioAdapter;
+  }
+
   private readProcessedForgeProposals(): Set<string> {
     if (!existsSync(this.processedForgeProposalsPath)) return new Set();
     try {
@@ -2221,7 +2290,7 @@ export class VerdantMcpRuntime {
       await this.sendThreadEvent({
         threadId: ev.threadId,
         kind: 'frame-update',
-        body: `Forge write committed on ${req.branch} (commit ${result.commit?.slice(0, 8)}): new capsule ${result.pin.capsuleKappa} (${result.pin.name}, shards persisted in desktop custody).`,
+        body: `Forge write committed on ${req.branch} (commit ${result.commit?.slice(0, 8)}): new capsule ${result.pin.capsuleKappa} (${result.pin.name}, shards persisted in local custody).`,
         data: {
           proposalEventId: ev.id,
           branch: req.branch,
@@ -2323,10 +2392,54 @@ export class VerdantMcpRuntime {
             }),
           };
           break;
-        case 'verdant_thread_poll':
-          out = await this.pollAndAdvance(
-            typeof args.threadId === 'string' && args.threadId ? args.threadId : undefined,
-          );
+        case 'verdant_thread_poll': {
+          const threadId =
+            typeof args.threadId === 'string' && args.threadId ? args.threadId : undefined;
+          const synced = await this.pollAndAdvance(threadId);
+          if (threadId) {
+            const page = (await this.getStudioAdapter().handleThreadPoll({
+              threadId,
+              ...(args.limit !== undefined ? { limit: args.limit } : {}),
+              ...(args.sinceEventId !== undefined ? { sinceEventId: args.sinceEventId } : {}),
+              ...(args.afterIso !== undefined ? { afterIso: args.afterIso } : {}),
+              ...(args.beforeEventId !== undefined ? { beforeEventId: args.beforeEventId } : {}),
+            })) as Record<string, unknown>;
+            out = {
+              ...page,
+              ingested: synced.ingested,
+              advanced: synced.advanced,
+              refused: synced.refused,
+            };
+          } else {
+            out = {
+              ingested: synced.ingested,
+              advanced: synced.advanced,
+              refused: synced.refused,
+              threads: synced.threads,
+            };
+          }
+          break;
+        }
+        case 'verdant_thread_event':
+          out = await this.getStudioAdapter().handleThreadEvent(args);
+          break;
+        case 'verdant_push_profile':
+        case 'verdant_push_register':
+        case 'verdant_push_send':
+        case 'verdant_push_inbox':
+          out = await this.getStudioAdapter().handlePushTool(name, args);
+          break;
+        case 'verdant_forge_has_commits':
+          out = await this.getStudioAdapter().handleForgeHasCommits(args);
+          break;
+        case 'verdant_custody_put_authority':
+          out = await this.getStudioAdapter().handlePutAuthority(args);
+          break;
+        case 'verdant_forge_run_queue':
+          out = await this.getStudioAdapter().handleRunQueue(args);
+          break;
+        case 'verdant_forge_receipt':
+          out = await this.getStudioAdapter().handleForgeReceipt(args);
           break;
         case 'verdant_advance':
           out = await this.advanceClosure(
@@ -2795,32 +2908,33 @@ export class VerdantMcpRuntime {
       }
       if (uri.startsWith('verdant://capsule/')) {
         const kappa = uri.slice('verdant://capsule/'.length).toLowerCase();
-        const pinPath = join(this.custodyDir, kappa, 'pin.json');
-        if (!existsSync(pinPath)) {
+        const includeShards = req.params?.includeShards === true;
+        try {
+          const summary = await this.getStudioAdapter().handleCapsuleSummary(kappa, includeShards);
           return {
             jsonrpc: '2.0',
             id,
-            error: { code: -32002, message: `Capsule resource not found: ${uri}` },
+            result: {
+              contents: [
+                {
+                  uri,
+                  mimeType: 'application/json',
+                  _meta: { sequence: 1, etag: '1' },
+                  text: JSON.stringify(summary, null, 2),
+                },
+              ],
+            },
+          };
+        } catch (err) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32002,
+              message: err instanceof Error ? err.message : `Capsule resource not found: ${uri}`,
+            },
           };
         }
-        const pin = JSON.parse(readFileSync(pinPath, 'utf8'));
-        const heldShards = readdirSync(join(this.custodyDir, kappa)).filter((f) =>
-          f.endsWith('.stch'),
-        ).length;
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            contents: [
-              {
-                uri,
-                mimeType: 'application/json',
-                _meta: { sequence: 1, etag: '1' },
-                text: JSON.stringify({ capsuleKappa: kappa, heldShards, pin }, null, 2),
-              },
-            ],
-          },
-        };
       }
       if (uri.startsWith('verdant://mailbox/')) {
         const ipnsName = uri.slice('verdant://mailbox/'.length);

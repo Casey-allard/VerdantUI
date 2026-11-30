@@ -1,0 +1,56 @@
+{
+  "schema": "verdant/studio-generated-manifest/1",
+  "studioCommit": "347b245c18826267dc3536719fbd11fe3327f89f",
+  "studioCapsuleKappa": "25f03d52b210b273642645eac236afdcaeb92f88d78ad97b48bd7a08f85d7364",
+  "studioHolo": "blake3:7c997907d08a60f47a598f8d2f9594ef5fc2a6dfa026a4a711f1699261cb4ca0",
+  "studioSemanticId": "sha256:438df0beb907d3a3b986c2e53789338da7d89d3d16204f5e9b0ce936c7b0a55f",
+  "theoremsProved": 630,
+  "vectorsPassed": 500,
+  "requestsPassed": 30130,
+  "files": {
+    "push-engine.mjs": {
+      "bytes": 18970,
+      "sha256": "c3c7fe00adcaba7b120320c55bd136bc2de7337f561ebf3cf8caed58f0753fbf"
+    },
+    "push-mcp-handlers.mjs": {
+      "bytes": 2094,
+      "sha256": "3b309d38002a90623ea940c90a34b41a534f93c078be93b82d9bd69d2ac1d5d6"
+    },
+    "history-walk.mjs": {
+      "bytes": 3550,
+      "sha256": "c61babb9b2c78db1a80978683d0c9caaf97e4c080cbef5c539e9d826607e16f9"
+    },
+    "history-envelope.mjs": {
+      "bytes": 6832,
+      "sha256": "47533f468c6e9f768df1acdf4de1e87b19ddec8815664d50379108055aa1b2db"
+    },
+    "history-identity.mjs": {
+      "bytes": 9343,
+      "sha256": "c33c46a1c3f404201e5f5cf9896999526ccd91cd243a80033d2832921ce51961"
+    },
+    "history-trial.mjs": {
+      "bytes": 14461,
+      "sha256": "6159ea1aedd876cb22d6f7710cae92afdc073196a1c870a2471589a4d0b70896"
+    },
+    "forge-has-commits.mjs": {
+      "bytes": 2931,
+      "sha256": "019a20756199761e6613c9089b2cd433a4c1cf0ca3db0fb444bffa8e75a0e271"
+    },
+    "cutover-tools.mjs": {
+      "bytes": 12739,
+      "sha256": "126de8a7c7c2266c887e7520c9800285d18899b5567ab47a8e63391e41cd6bc0"
+    },
+    "history-kappa.mjs": {
+      "bytes": 5076,
+      "sha256": "3c352b47ea95260206d4ca032862ee2c1eef951c7c539c79be173052c14e488d"
+    },
+    "push-flow.mjs": {
+      "bytes": 3577,
+      "sha256": "8483f079b9c558adf428c06b436bdaa6c9ffc5d759b509df587f6d875bf21ef9"
+    },
+    "push-mcp-tools.json": {
+      "bytes": 1603,
+      "sha256": "23ac8c6cb14e1624120a35e60382ec2ca76b1168dbc225c65f5fb4278e5ea3c3"
+    }
+  }
+}

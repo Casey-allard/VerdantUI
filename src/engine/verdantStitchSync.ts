@@ -13,7 +13,8 @@
  *   - Zero-reload live `EventSource` updates pushed from `verdant-mcp`'s mechanical `advance` closure.
  */
 
-import { createPrismIdentity, type PrismInstanceIdentity } from './stitchKernelCustody';
+import { blake3 as studioBlake3, jcs as studioJcs, keyOrderConflict } from '../generated/studio/history-envelope.mjs';
+import type { PrismInstanceIdentity } from './stitchKernelCustody';
 import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
 import { createSignedEnvelopeV2, verifyEnvelopeV2, type VerdantEnvelopeV2 } from './verdantEnvelopeV2';
 import {
@@ -24,6 +25,7 @@ import {
 import { getDiscoveryIpnsGateways } from './verdantGatewayRegistry';
 import type { LiveBundleManifest } from './verdantLiveUpdater';
 import { verifyReleasePin } from './verdantReleaseDeployer';
+import { bootBrowserRootIdentity, Refusal as IdentityRefusal } from './verdantRootIdentity';
 
 export type StitchThreadCardinality = 'self' | 'dyadic' | 'multi-party';
 export type StitchEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
@@ -114,6 +116,8 @@ export interface StitchSyncSnapshot {
   readonly connecting: boolean;
   readonly config: StitchStreamConfig | null;
   readonly localPrismId: string | null;
+  readonly linkedPrismIds: readonly string[];
+  readonly identityRefusal: string | null;
   readonly localIpnsName: string | null;
   readonly ipnsConnected: boolean;
   readonly ipnsPeerMailboxes: readonly string[];
@@ -129,7 +133,6 @@ export interface StitchSyncSnapshot {
 }
 
 const STORAGE_CONFIG_KEY = 'verdant_identity_stream_config_v1';
-const STORAGE_IDENTITY_KEY = 'verdant_browser_prism_identity_v1';
 const DEFAULT_RELAY = 'https://ntfy.sh';
 
 const te = new TextEncoder();
@@ -242,7 +245,7 @@ export async function verifyStitchThreadEvent(params: {
     }
   }
 
-  // 3. BLAKE3 digest & deterministic ID verification
+  // 3. BLAKE3 digest & deterministic ID verification (Studio RFC 8785 JCS)
   const unsigned = {
     schema: 'verdant/thread-event/1' as const,
     threadId: ev.threadId,
@@ -254,7 +257,14 @@ export async function verifyStitchThreadEvent(params: {
     body: ev.body,
     ...(ev.data !== undefined ? { data: ev.data } : {}),
   };
-  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  const orderConflict = keyOrderConflict(unsigned);
+  if (orderConflict) {
+    return {
+      ok: false,
+      reason: `refused ERR_KEY_ORDER: locale-ambiguous key pair (${orderConflict[0]}, ${orderConflict[1]})`,
+    };
+  }
+  const expectedDigest = `blake3:${studioBlake3(te.encode(studioJcs(unsigned)))}`;
   if (ev.digest !== expectedDigest) {
     return { ok: false, reason: `refused: BLAKE3 digest mismatch on ${ev.id}` };
   }
@@ -280,7 +290,7 @@ export async function verifyStitchThreadEvent(params: {
       { name: 'ECDSA', hash: 'SHA-256' },
       verifyKey,
       new Uint8Array(sigBytes),
-      te.encode(canonicalJson({ ...unsigned, digest: ev.digest })),
+      te.encode(studioJcs({ ...unsigned, digest: ev.digest })),
     );
     if (!valid) {
       return { ok: false, reason: `refused: invalid ECDSA P-256 signature on ${ev.id}` };
@@ -342,6 +352,8 @@ export class VerdantStitchSyncClient {
     connecting: false,
     config: null,
     localPrismId: null,
+    linkedPrismIds: [],
+    identityRefusal: null,
     localIpnsName: null,
     ipnsConnected: false,
     ipnsPeerMailboxes: DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.ipnsName),
@@ -429,30 +441,34 @@ export class VerdantStitchSyncClient {
     }
   }
 
-  async ensureIdentity(handle = 'human'): Promise<PrismInstanceIdentity> {
+  async ensureIdentity(handle = 'owner'): Promise<PrismInstanceIdentity> {
     if (this.identity) return this.identity;
-    if (typeof localStorage !== 'undefined') {
-      try {
-        const saved = JSON.parse(localStorage.getItem(STORAGE_IDENTITY_KEY) || 'null') as PrismInstanceIdentity | null;
-        if (saved?.prismId?.startsWith('prism:') && saved.privateKeyJwk) {
-          this.identity = saved;
-          return saved;
-        }
-      } catch {
-        // Regenerate
+    const slug = handle.replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'owner';
+    try {
+      const booted = await bootBrowserRootIdentity({
+        slug,
+        routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
+      });
+      this.identity = booted.instanceIdentity;
+      if (
+        this.snapshot.localPrismId !== booted.prismId ||
+        this.snapshot.linkedPrismIds.length !== booted.linked.length ||
+        this.snapshot.identityRefusal !== null
+      ) {
+        this.emit({
+          localPrismId: booted.prismId,
+          linkedPrismIds: booted.linked,
+          localIpnsName: booted.mailboxKeypair.ipnsName,
+          identityRefusal: null,
+        });
       }
+      return booted.instanceIdentity;
+    } catch (err) {
+      const msg =
+        err instanceof IdentityRefusal || err instanceof Error ? err.message : String(err);
+      this.emit({ identityRefusal: msg, error: msg });
+      throw err;
     }
-    const slug = handle.replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'human';
-    const created = await createPrismIdentity({ slug, carrier: 'browser' });
-    this.identity = created;
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem(STORAGE_IDENTITY_KEY, JSON.stringify(created));
-      } catch {
-        // Ignore storage quota
-      }
-    }
-    return created;
   }
 
   async ensureLocalIpnsName(routingUrl = DEFAULT_IPNS_ROUTING_URL): Promise<string> {
@@ -485,10 +501,16 @@ export class VerdantStitchSyncClient {
     } else {
       this.ipnsMailbox.setReadGateways(readGateways);
     }
-    const peers =
+    const configuredPeers =
       this.activeConfig?.ipnsPeerMailboxes && this.activeConfig.ipnsPeerMailboxes.length > 0
         ? this.activeConfig.ipnsPeerMailboxes
         : DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.ipnsName);
+    // Always include our own local mailbox so the user's own sent history is recovered on refresh!
+    const selfIpns = this.ipnsMailbox.getLocalIpnsName() ?? this.snapshot.localIpnsName;
+    const peers =
+      selfIpns && !configuredPeers.includes(selfIpns)
+        ? [selfIpns, ...configuredPeers]
+        : [...configuredPeers];
     let ingested = 0;
     let anyOk = false;
     for (const peerName of peers) {
@@ -547,6 +569,8 @@ export class VerdantStitchSyncClient {
   async autoRestore(): Promise<void> {
     if (this.started || typeof window === 'undefined') return;
     this.started = true;
+    // Boot single durable root identity first (migrating legacy split localStorage keys cleanly)
+    await this.ensureIdentity().catch(() => {});
     this.startIpnsPolling();
 
     // 1. Check URL hash params (`#sync=prism-sync-...&handle=afflom&mailbox=https://...`) for 1-click pairing

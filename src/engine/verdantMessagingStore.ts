@@ -36,6 +36,7 @@ import {
   type StitchThreadCardinality,
   type StitchThreadEvent,
 } from './verdantStitchSync';
+import { isThreadVisibleForLinkedIds } from './verdantRootIdentity';
 
 export type MessagingTopology = '1-way' | '2-way' | 'n-way';
 export type ActorMatrix = 'Self' | 'H2H' | 'H2M' | 'M2M';
@@ -192,15 +193,20 @@ export function projectParticipantInbox<M extends ParticipantInboxMessageInput>(
 }
 
 function isLocalUserCurrentMember(
+  threadId: string,
   participants: readonly StitchParticipant[],
   localUser: MessagingParticipant,
+  linkedPrismIds: readonly string[] = [],
 ): boolean {
+  const allIds = Array.from(new Set([localUser.prismId, ...linkedPrismIds].filter(Boolean)));
+  if (isThreadVisibleForLinkedIds({ id: threadId, participants }, allIds)) {
+    return true;
+  }
   return participants.some(
     (p) =>
-      p.prismId === localUser.prismId ||
-      (Boolean(localUser.handle) &&
-        p.kind === 'human' &&
-        (p.githubHandle === localUser.handle || p.prismId === `prism:${localUser.handle}`)),
+      Boolean(localUser.handle) &&
+      p.kind === 'human' &&
+      (p.githubHandle === localUser.handle || p.prismId === `prism:${localUser.handle}`),
   );
 }
 
@@ -500,6 +506,7 @@ export class VerdantMessagingStore {
     for (const p of thread.participants) {
       nameMap.set(p.prismId, p.label || (p.kind === 'agent' ? 'Verdant Agent' : p.prismId));
     }
+    const localIds = new Set([localUser.prismId, ...(this.stitchSnap?.linkedPrismIds ?? [])]);
     const mapped: MessagingEvent[] = rawEvents.map((ev) => ({
       id: ev.id,
       threadId: ev.threadId,
@@ -507,7 +514,7 @@ export class VerdantMessagingStore {
       at: ev.at,
       senderPrismId: ev.senderPrismId,
       senderName:
-        ev.senderPrismId === localUser.prismId
+        localIds.has(ev.senderPrismId)
           ? 'You'
           : nameMap.get(ev.senderPrismId) ?? (ev.senderKind === 'human' ? 'You' : 'Verdant Agent'),
       senderKind: ev.senderKind,
@@ -568,9 +575,10 @@ export class VerdantMessagingStore {
 
     const candidateActiveId = this.state.activeThreadId;
 
-    // 1. Live Stitch threads — participant-scoped projection (only threads where localUser is a current member)
+    // 1. Live Stitch threads — participant-scoped projection (Studio threadVisible over linked IDs)
+    const linkedPrismIds = this.stitchSnap?.linkedPrismIds ?? [];
     for (const st of this.stitchSnap?.threads ?? []) {
-      if (!isLocalUserCurrentMember(st.participants, localUser)) continue;
+      if (!isLocalUserCurrentMember(st.id, st.participants, localUser, linkedPrismIds)) continue;
       const participants: MessagingParticipant[] = st.participants.map((p) => ({
         prismId: p.prismId,
         name: p.label || (p.kind === 'agent' ? 'Verdant Agent' : p.prismId),
