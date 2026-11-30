@@ -394,16 +394,22 @@ export class VerdantMessagingStore {
           this.stitchSnap.threads.length > 0 &&
           this.state.activeThreadId === 'local-notes-self'
         ) {
-          const firstId = this.stitchSnap.threads[0].id;
-          this.state = {
-            ...this.state,
-            activeThreadId: firstId,
-            lastReadAtByThread: {
-              ...(this.state.lastReadAtByThread ?? {}),
-              [firstId]: new Date().toISOString(),
-            },
-          };
-          this.savePersisted();
+          const localUser = this.resolveLocalUser();
+          const linked = this.stitchSnap.linkedPrismIds ?? [];
+          const firstVisible = this.stitchSnap.threads.find((t) =>
+            isLocalUserCurrentMember(t.id, t.participants, localUser, linked),
+          );
+          if (firstVisible) {
+            this.state = {
+              ...this.state,
+              activeThreadId: firstVisible.id,
+              lastReadAtByThread: {
+                ...(this.state.lastReadAtByThread ?? {}),
+                [firstVisible.id]: new Date().toISOString(),
+              },
+            };
+            this.savePersisted();
+          }
         }
         this.recompute();
       });
@@ -457,24 +463,30 @@ export class VerdantMessagingStore {
 
   private buildContacts(localUser: MessagingParticipant): MessagingContact[] {
     const byPrismId = new Map<string, MessagingContact>();
+    const localIds = new Set([localUser.prismId, ...(this.stitchSnap?.linkedPrismIds ?? [])]);
+    const isOnline = Boolean(this.stitchSnap?.ipnsConnected || this.stitchSnap?.connected);
     for (const c of BUILTIN_CONTACTS) byPrismId.set(c.prismId, c);
     for (const peer of this.stitchSnap?.peers ?? []) {
-      if (peer.prismId === localUser.prismId) continue;
+      if (localIds.has(peer.prismId)) continue;
+      const hasEncryptedKey = Boolean(
+        peer.hpkePublicKey || this.stitchSnap?.peerProfiles?.[peer.prismId]?.hpkePublicKey,
+      );
       byPrismId.set(peer.prismId, {
         id: `peer-${peer.prismId}`,
         prismId: peer.prismId,
         name: peer.label || (peer.role === 'agent' ? 'Verdant Agent' : peer.prismId),
         kind: peer.role === 'agent' ? 'agent' : 'human',
-        tagline:
-          peer.role === 'agent'
-            ? 'Connected live agent on your identity stream.'
-            : 'Synced person on your identity stream.',
-        online: this.stitchSnap?.connected ?? false,
+        tagline: hasEncryptedKey
+          ? 'Encrypted messaging ready.'
+          : peer.role === 'agent'
+            ? 'Connected helper ready for threads.'
+            : 'Connected person ready for threads.',
+        online: isOnline || hasEncryptedKey,
       });
     }
     for (const t of this.stitchSnap?.threads ?? []) {
       for (const p of t.participants) {
-        if (p.prismId === localUser.prismId || byPrismId.has(p.prismId)) continue;
+        if (localIds.has(p.prismId) || byPrismId.has(p.prismId)) continue;
         byPrismId.set(p.prismId, {
           id: `thread-peer-${p.prismId}`,
           prismId: p.prismId,
@@ -483,13 +495,14 @@ export class VerdantMessagingStore {
           ...(p.githubHandle ? { handle: p.githubHandle } : {}),
           tagline:
             p.kind === 'agent'
-              ? 'Linked studio helper connected over your identity stream.'
+              ? 'Connected helper ready for threads.'
               : 'Synced contact.',
-          online: this.stitchSnap?.connected ?? false,
+          online: isOnline,
         });
       }
     }
     for (const custom of this.state.customContacts) {
+      if (localIds.has(custom.prismId)) continue;
       byPrismId.set(custom.prismId, custom);
     }
     return Array.from(byPrismId.values());
@@ -670,7 +683,7 @@ export class VerdantMessagingStore {
       activeEvents,
       reactionsByEventId,
       spacePolicies: mergedSpacePolicies,
-      stitchConnected: this.stitchSnap?.connected ?? false,
+      stitchConnected: Boolean(this.stitchSnap?.connected || this.stitchSnap?.ipnsConnected),
       stitchHandle: this.stitchSnap?.config?.handle ?? null,
       inviteUrl,
       pendingContactInvite: this.pendingContactInvite,
@@ -927,8 +940,8 @@ export class VerdantMessagingStore {
     const title = params.title?.trim() || defaultTitle;
     const now = new Date().toISOString();
 
-    // If connected to GitHub Identity Stream and syncToStitch is enabled, publish live to Stitch
-    if (params.syncToStitch && this.stitchSnap?.connected) {
+    // If connected over IPNS/Push or legacy stream and syncToStitch is enabled, publish live
+    if (params.syncToStitch && (this.stitchSnap?.connected || this.stitchSnap?.ipnsConnected)) {
       const stitchParticipants: StitchParticipant[] = list.map((p) => ({
         prismId: p.prismId,
         kind: p.kind,

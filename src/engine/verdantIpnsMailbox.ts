@@ -223,12 +223,20 @@ export class VerdantIpnsMailboxClient {
       readonly payload: Readonly<Record<string, unknown>>;
       readonly payloadKind?: EnvelopePayloadKind;
       readonly inReplyTo?: string;
+      /** When true, omits `prev` so legacy plaintext chains are unlinked while keeping monotonic sequence. */
+      readonly unlinkPrev?: boolean;
     },
   ): Promise<{ readonly ipnsName: string; readonly seq: number; readonly envelope: VerdantEnvelopeV2 }> {
     const st = await this.ensureMailboxState();
     let prev: IpnsPrevLocator | undefined;
 
-    if (st.sequence > 0 && st.lastEnvelopeJson && st.lastEnvelopeId && st.lastEnvelopeDigest) {
+    if (
+      !params.unlinkPrev &&
+      st.sequence > 0 &&
+      st.lastEnvelopeJson &&
+      st.lastEnvelopeId &&
+      st.lastEnvelopeDigest
+    ) {
       const archived = await publishV2OnlyParts(
         this.routingUrl,
         te.encode(st.lastEnvelopeJson),

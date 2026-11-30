@@ -71,6 +71,12 @@ import {
   type ForgePutSpec,
 } from './verdant-forge-bridge';
 import {
+  ENCRYPTED_CHAT_SCHEMA,
+  SUBSTRATE_PROFILE_SCHEMA,
+  type SealedChatEnvelopePayload,
+  type SubstrateProfileRecord,
+} from '../src/engine/verdantEncryptedChat';
+import {
   STUDIO_CUTOVER_TOOLS,
   STUDIO_FORGE_HAS_COMMITS_TOOL,
   STUDIO_PUSH_TOOLS,
@@ -496,8 +502,16 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_custody_status',
     description:
-      'Inspect local STCH2_RS custody shards, VE-85 keyless kernel lineage, and strict VE-86 verdant/catalog-pin/1 status without opening a browser.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      'Inspect local STCH2_RS custody shards, VE-85 keyless kernel lineage, and strict VE-86 verdant/catalog-pin/1 status (paginated and strictly <= 8 KB so it never offloads).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+        offset: { type: 'integer', minimum: 0, default: 0 },
+        query: { type: 'string', description: 'Optional substring filter on capsule name or kappa' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'verdant_studio_propose',
@@ -612,6 +626,73 @@ export const VERDANT_MCP_TOOLS = [
   ...STUDIO_PUSH_TOOLS,
   STUDIO_FORGE_HAS_COMMITS_TOOL,
   ...STUDIO_CUTOVER_TOOLS,
+  {
+    name: 'verdant_push_listen',
+    description:
+      'Start or inspect this node\'s in-process Mozilla Autopush WebSocket listener (45s keepalive, RFC 8291 decryption, idempotent CIDv1 inbox acceptance, and live encrypted chat ingestion).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rotate: { type: 'boolean', description: 'Rotate to a fresh Autopush UAID and channel' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_push_offer',
+    description:
+      'Create an HPKE-sealed verdant/hpke-push-offer/1 for this node\'s active Autopush channel addressed to a peer\'s HPKE public key; never exposes endpoint or keys in clear.',
+    inputSchema: {
+      type: 'object',
+      required: ['peer'],
+      properties: {
+        peer: { type: 'string', pattern: '^prism:[a-z0-9-]+$' },
+        peerHpkePublicKey: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_forge_job_status',
+    description:
+      'Inspect the live stage, status, and compact receipt of a queued or running verdant_forge_run_queue job.',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId'],
+      properties: {
+        jobId: { type: 'string', minLength: 1 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_history_migrate',
+    description:
+      'Archive verified plaintext bootstrapping threads into an encrypted STCH2_RS-sharded custody package sealed with HPKE and optionally publish a clean verdant/substrate-profile/1 IPNS head with no prev pointer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        publishCleanProfile: { type: 'boolean', default: true },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_ui_publish',
+    description:
+      'Gated MCP release publisher for VerdantUI: requires a human-signed approvalEventId (refuses missing or agent self-approval with ERR_MISSING_GRANT), runs all 11 mirror-publish gates, and returns a compact 3-reference release receipt.',
+    inputSchema: {
+      type: 'object',
+      required: ['approvalEventId'],
+      properties: {
+        approvalEventId: { type: 'string', minLength: 1 },
+        stage: { type: 'string', enum: ['canary', 'production'], default: 'production' },
+        includeGitHubMirror: { type: 'boolean', default: true },
+        dryRun: { type: 'boolean', default: false },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export class VerdantMcpRuntime {
@@ -1083,6 +1164,7 @@ export class VerdantMcpRuntime {
       this.subscriptionTimer = null;
     }
     this.subscriptions.clear();
+    this.studioAdapter?.dispose();
   }
 
   async syncGitHubIdentityStream(label = 'verdant-mcp-agent'): Promise<{
@@ -1252,6 +1334,7 @@ export class VerdantMcpRuntime {
     id: PrismInstanceIdentity,
     destinationKeyId: string,
     relayPayload: Readonly<Record<string, unknown>>,
+    opts?: { readonly unlinkPrev?: boolean; readonly payloadKind?: 'thread-event' | 'mls-ciphertext' | 'catalog-pin' },
   ): Promise<void> {
     const keyPath = join(this.dataDir, 'ipns-mailbox-key.json');
     if (!existsSync(keyPath)) return;
@@ -1275,7 +1358,7 @@ export class VerdantMcpRuntime {
         }
       }
       let prevField: Record<string, unknown> | undefined;
-      if (prevState?.envelopeJson && prevState.sequence > 0) {
+      if (!opts?.unlinkPrev && prevState?.envelopeJson && prevState.sequence > 0) {
         const prevRaw = te.encode(prevState.envelopeJson);
         const kpPrev = await createEd25519IpnsKeypair();
         const prevRec = await createSignedIpnsV2Record({
@@ -1304,7 +1387,7 @@ export class VerdantMcpRuntime {
       const env = await createSignedEnvelopeV2(id, {
         destinationKeyId,
         deliveryClass: 'persistent',
-        payloadKind: 'thread-event',
+        payloadKind: opts?.payloadKind ?? 'thread-event',
         payload: {
           ipnsMailbox: mbKey.ipnsName,
           ...(prevField ? { prev: prevField } : {}),
@@ -1352,10 +1435,28 @@ export class VerdantMcpRuntime {
     id: PrismInstanceIdentity,
     event: UniversalThreadEvent,
   ): Promise<void> {
-    await this.publishRelayPayloadToPublicIpns(id, event.threadId, {
+    const inner = {
       type: 'verdant/thread-event/1',
       event,
-    });
+    };
+    const thread = this.readThread(event.threadId);
+    if (thread) {
+      const sealed = await this.getStudioAdapter().sealChatForParticipants({
+        threadId: thread.id,
+        participantPrismIds: thread.participants.map((p) => p.prismId),
+        innerPayload: inner,
+      });
+      if (sealed) {
+        await this.publishRelayPayloadToPublicIpns(
+          id,
+          event.threadId,
+          { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
+          { payloadKind: 'mls-ciphertext' },
+        );
+        return;
+      }
+    }
+    await this.publishRelayPayloadToPublicIpns(id, event.threadId, inner);
   }
 
   private readonly seenIpnsEnvelopeDigests = new Set<string>();
@@ -1405,9 +1506,27 @@ export class VerdantMcpRuntime {
 
     const ingestRelayPayload = async (msg: {
       readonly type?: string;
+      readonly profile?: SubstrateProfileRecord;
+      readonly sealedChat?: SealedChatEnvelopePayload;
       readonly thread?: UniversalThreadRecord;
       readonly event?: UniversalThreadEvent;
     }) => {
+      if (msg?.type === ENCRYPTED_CHAT_SCHEMA || msg?.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA) {
+        const sealed = (msg.sealedChat ?? msg) as SealedChatEnvelopePayload;
+        try {
+          const opened = await this.getStudioAdapter().tryOpenEncryptedChat(sealed);
+          if (opened) {
+            await ingestRelayPayload(opened as typeof msg);
+          }
+        } catch {
+          // Not addressed to this node
+        }
+        return;
+      }
+      if (msg?.type === SUBSTRATE_PROFILE_SCHEMA && msg.profile?.prismId) {
+        this.getStudioAdapter().storePeerProfile(msg.profile);
+        return;
+      }
       if (
         (msg?.type === 'verdant/thread-created/1' || msg?.type === 'verdant/thread-updated/1') &&
         msg.thread?.id
@@ -2034,30 +2153,68 @@ export class VerdantMcpRuntime {
         fetchImpl: this.fetchImpl,
         getIdentity: () => this.ensureInitialized(),
         getLocalIpnsName: async () => this.getLocalMailboxIpnsName(),
-        publishProfileToIpns: async (profile) => {
+        publishProfileToIpns: async (profile, opts) => {
           const id = await this.ensureInitialized();
-          await this.publishRelayPayloadToPublicIpns(id, id.prismId, {
-            type: 'verdant/substrate-profile/1',
-            profile,
-          });
+          await this.publishRelayPayloadToPublicIpns(
+            id,
+            id.prismId,
+            {
+              type: SUBSTRATE_PROFILE_SCHEMA,
+              profile,
+            },
+            { unlinkPrev: opts?.unlinkPrev, payloadKind: 'catalog-pin' },
+          );
         },
         getThreadEvents: (threadId) => {
           const thread = this.readThread(threadId);
           if (!thread) return null;
           return this.readThreadEvents(threadId) as unknown as readonly Record<string, unknown>[];
         },
-        hasHeldGrantEvent: (eventId) => {
-          for (const t of this.readThreads()) {
-            const evs = this.readThreadEvents(t.id);
-            if (evs.some((e) => e.id === eventId && (e.kind === 'approval' || e.kind === 'decision'))) {
-              return true;
+        hasHeldGrantEvent: (eventId) => this.hasHeldHumanGrantEvent(eventId),
+        onForgeJobEnqueued: (job) => {
+          this.studioAdapter?.launchBackgroundQueueExecutor(job);
+        },
+        onEncryptedChatReceived: async (inner) => {
+          const msg = inner as {
+            type?: string;
+            thread?: UniversalThreadRecord;
+            event?: UniversalThreadEvent;
+          };
+          if (
+            (msg.type === 'verdant/thread-created/1' || msg.type === 'verdant/thread-updated/1') &&
+            msg.thread?.id
+          ) {
+            writeFileSync(
+              join(this.threadsDir, `${msg.thread.id}.json`),
+              `${JSON.stringify(msg.thread, null, 2)}\n`,
+            );
+            this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
+          } else if (msg.type === 'verdant/thread-event/1' && msg.event?.threadId) {
+            const threadRec = this.readThread(msg.event.threadId) ?? undefined;
+            const verdict = await verifyStitchThreadEvent({
+              event: msg.event,
+              thread: threadRec,
+              pinnedKeys: new Map(),
+            });
+            if (verdict.ok) {
+              this.appendThreadEvent(msg.event.threadId, msg.event);
             }
           }
-          return false;
         },
       });
     }
     return this.studioAdapter;
+  }
+
+  private hasHeldHumanGrantEvent(eventId: string, requireHuman = false): boolean {
+    for (const t of this.readThreads()) {
+      const evs = this.readThreadEvents(t.id);
+      const match = evs.find((e) => e.id === eventId);
+      if (match && (match.kind === 'approval' || match.kind === 'decision')) {
+        if (!requireHuman || match.senderKind === 'human') return true;
+      }
+    }
+    return false;
   }
 
   private readProcessedForgeProposals(): Set<string> {
@@ -2349,6 +2506,86 @@ export class VerdantMcpRuntime {
     };
   }
 
+  getCustodyInventoryPage(opts?: {
+    readonly limit?: number;
+    readonly offset?: number;
+    readonly query?: string;
+  }) {
+    const full = this.getCustodyInventory();
+    const query = typeof opts?.query === 'string' ? opts.query.trim().toLowerCase() : '';
+    const filtered = query
+      ? full.packages.filter(
+          (p) => p.name.toLowerCase().includes(query) || p.capsuleKappa.toLowerCase().includes(query),
+        )
+      : full.packages;
+    const limit = Math.max(1, Math.min(50, Math.floor(opts?.limit ?? 20)));
+    const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
+    const slice = filtered.slice(offset, offset + limit);
+    const build = (pkgs: typeof slice) => ({
+      totalPackages: filtered.length,
+      offset,
+      limit,
+      nextOffset: offset + pkgs.length < filtered.length ? offset + pkgs.length : null,
+      kernelLineageDepth: full.kernelLineageDepth,
+      kernelHead: full.kernelHead,
+      packages: pkgs,
+    });
+    const out = build(slice);
+    while (Buffer.byteLength(JSON.stringify(out), 'utf8') > 8192 && out.packages.length > 1) {
+      out.packages.pop();
+      out.nextOffset = offset + out.packages.length < filtered.length ? offset + out.packages.length : null;
+    }
+    return out;
+  }
+
+  async runGatedUiPublish(params: {
+    readonly approvalEventId: string;
+    readonly stage?: 'canary' | 'production';
+    readonly includeGitHubMirror?: boolean;
+    readonly dryRun?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const id = await this.ensureInitialized();
+    if (!this.hasHeldHumanGrantEvent(params.approvalEventId, true)) {
+      throw new Error(
+        `refused ERR_MISSING_GRANT: ${params.approvalEventId} is not a verified human-signed approval event held by this node`,
+      );
+    }
+    const stage = params.stage === 'canary' ? 'canary' : 'production';
+    const includeGitHubMirror = params.includeGitHubMirror !== false;
+    const dryRun = params.dryRun === true;
+    const scriptPath = join(this.cwd, 'scripts', 'mirror-publish.ts');
+    if (!existsSync(scriptPath)) {
+      throw new Error('refused ERR_MISSING_PUBLISHER: scripts/mirror-publish.ts not found');
+    }
+    const cliArgs = [
+      '--import',
+      'tsx',
+      scriptPath,
+      `--stage`,
+      stage,
+      `--maintainer`,
+      id.prismId,
+      ...(includeGitHubMirror ? ['--include-github-mirror'] : []),
+      ...(dryRun ? ['--dry-run'] : []),
+    ];
+    const stdout = execFileSync(process.execPath, cliArgs, {
+      cwd: this.cwd,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 300_000,
+    });
+    const lines = stdout.trim().split('\n');
+    const summaryLine = [...lines].reverse().find((l) => l.startsWith('verdant-release:')) ?? lines[lines.length - 1] ?? '';
+    return {
+      ok: true,
+      approvalEventId: params.approvalEventId,
+      stage,
+      dryRun,
+      includeGitHubMirror,
+      summary: summaryLine.slice(0, 512),
+    };
+  }
+
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<{
     readonly content: readonly [{ readonly type: 'text'; readonly text: string }];
     readonly isError: boolean;
@@ -2441,13 +2678,65 @@ export class VerdantMcpRuntime {
         case 'verdant_forge_receipt':
           out = await this.getStudioAdapter().handleForgeReceipt(args);
           break;
+        case 'verdant_push_listen':
+          out = await this.getStudioAdapter().startAutopushListener({
+            rotate: args.rotate === true,
+          });
+          break;
+        case 'verdant_push_offer':
+          out = await this.getStudioAdapter().createSealedOfferForPeer({
+            peer: String(args.peer ?? ''),
+            ...(typeof args.peerHpkePublicKey === 'string'
+              ? { peerHpkePublicKey: args.peerHpkePublicKey }
+              : {}),
+          });
+          break;
+        case 'verdant_forge_job_status':
+          out = await this.getStudioAdapter().handleJobStatus(String(args.jobId ?? ''));
+          break;
+        case 'verdant_history_migrate': {
+          const threads = this.readThreads();
+          const eventsByThread: Record<string, UniversalThreadEvent[]> = {};
+          for (const t of threads) {
+            eventsByThread[t.id] = this.readThreadEvents(t.id);
+          }
+          const archive = await this.getStudioAdapter().archivePlaintextHistoryEncrypted({
+            threads: threads as unknown as readonly Record<string, unknown>[],
+            eventsByThread: eventsByThread as unknown as Readonly<Record<string, readonly Record<string, unknown>[]>>,
+          });
+          let profilePublished = false;
+          if (args.publishCleanProfile !== false) {
+            const prof = (await this.getStudioAdapter().handlePushTool('verdant_push_profile', {})) as Record<string, unknown>;
+            await this.publishRelayPayloadToPublicIpns(
+              id,
+              id.prismId,
+              { type: SUBSTRATE_PROFILE_SCHEMA, profile: prof },
+              { unlinkPrev: true, payloadKind: 'catalog-pin' },
+            );
+            profilePublished = true;
+          }
+          out = { ...archive, profilePublished, unlinkedPlaintextPrev: profilePublished };
+          break;
+        }
+        case 'verdant_ui_publish':
+          out = await this.runGatedUiPublish({
+            approvalEventId: String(args.approvalEventId ?? ''),
+            stage: args.stage === 'canary' ? 'canary' : 'production',
+            includeGitHubMirror: args.includeGitHubMirror !== false,
+            dryRun: args.dryRun === true,
+          });
+          break;
         case 'verdant_advance':
           out = await this.advanceClosure(
             typeof args.threadId === 'string' && args.threadId ? args.threadId : undefined,
           );
           break;
         case 'verdant_custody_status':
-          out = this.getCustodyInventory();
+          out = this.getCustodyInventoryPage({
+            ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+            ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+            ...(typeof args.query === 'string' ? { query: args.query } : {}),
+          });
           break;
         case 'verdant_studio_propose': {
           const proposalBody = {
@@ -2499,7 +2788,7 @@ export class VerdantMcpRuntime {
                   capsuleByteLen: (framePin as { capsuleByteLen?: number }).capsuleByteLen,
                 }
               : null,
-            custody: this.getCustodyInventory(),
+            custody: this.getCustodyInventoryPage({ limit: 10, offset: 0 }),
           };
           break;
         }
@@ -2637,7 +2926,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.16.0' },
+          serverInfo: { name: 'verdant-mcp', version: '0.17.0' },
         },
       };
     }

@@ -13,9 +13,10 @@
  * to the Studio-generated modules from commit `347b245c…` (630/630 LexLean theorems).
  */
 
-import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -49,8 +50,16 @@ import * as studioHistoryKappa from '../src/generated/studio/history-kappa.mjs';
 import {
   parseKernelPin,
   recoverStch2KofN,
+  shardStch2KofN,
   type PrismInstanceIdentity,
 } from '../src/engine/stitchKernelCustody';
+import {
+  ENCRYPTED_CHAT_SCHEMA,
+  openChatPayload,
+  sealChatPayload,
+  type SealedChatEnvelopePayload,
+  type SubstrateProfileRecord,
+} from '../src/engine/verdantEncryptedChat';
 
 export { pushEngine, studioHistoryKappa, studioCompactReceipt };
 
@@ -89,11 +98,12 @@ export interface StudioAdapterHost {
   readonly fetchImpl: typeof fetch;
   getIdentity(): Promise<PrismInstanceIdentity>;
   getLocalIpnsName(): Promise<string | null>;
-  publishProfileToIpns?(profile: Record<string, unknown>): Promise<void>;
+  publishProfileToIpns?(profile: Record<string, unknown>, opts?: { readonly unlinkPrev?: boolean }): Promise<void>;
   isAuthorizedPeerKey?(peer: string, signedBy: string): Promise<boolean>;
   getThreadEvents(threadId: string): readonly Record<string, unknown>[] | null;
   hasHeldGrantEvent(eventId: string): boolean;
   onForgeJobEnqueued?(job: EnqueuedForgeJob): Promise<void> | void;
+  onEncryptedChatReceived?(innerPayload: Record<string, unknown>): Promise<void> | void;
 }
 
 export interface EnqueuedForgeJob {
@@ -144,9 +154,13 @@ export class VerdantMcpStudioAdapter {
   private readonly pushInboxDir: string;
   private readonly pushBindingsPath: string;
   private readonly pushIndexPath: string;
+  private readonly peerProfilesPath: string;
+  private readonly autopushStatePath: string;
   private readonly authoritiesDir: string;
   private readonly forgeJobsDir: string;
   private readonly forgeReceiptsDir: string;
+  private autopushStop: (() => void) | null = null;
+  private autopushConnected = false;
   private derivedKeyCache: {
     readonly prismId: string;
     readonly vapidJwk: JsonWebKey;
@@ -163,6 +177,8 @@ export class VerdantMcpStudioAdapter {
     this.pushInboxDir = join(this.pushDir, 'inbox');
     this.pushBindingsPath = join(this.pushDir, 'bindings.json');
     this.pushIndexPath = join(this.pushDir, 'inbox-index.json');
+    this.peerProfilesPath = join(this.pushDir, 'peer-profiles.json');
+    this.autopushStatePath = join(this.pushDir, 'autopush-state.json');
     this.authoritiesDir = join(host.custodyDir, 'authorities');
     this.forgeJobsDir = join(host.cwd, '.verdant', 'forge', 'jobs');
     this.forgeReceiptsDir = join(host.cwd, '.verdant', 'forge', 'receipts');
@@ -276,6 +292,8 @@ export class VerdantMcpStudioAdapter {
         schema: 'verdant/substrate-profile/1',
         prismId: id.prismId,
         peerId: id.serviceInstanceId,
+        label: 'Verdant Agent',
+        kind: 'agent',
         substrates: ['web-push', 'ipns-v2'],
         transports: ['https-443'],
         inboundReach: 'push',
@@ -615,5 +633,490 @@ export class VerdantMcpStudioAdapter {
 
   async handleThreadEvent(args: Record<string, unknown>): Promise<unknown> {
     return studioThreadEvent(this.buildCutoverNode(), args);
+  }
+
+  // -------------------------------------------------------------------------
+  // Peer Profile Registry & End-to-End Encrypted Chat (RFC 9180 HPKE)
+  // -------------------------------------------------------------------------
+
+  readPeerProfiles(): Record<string, SubstrateProfileRecord> {
+    if (!existsSync(this.peerProfilesPath)) return {};
+    try {
+      return JSON.parse(readFileSync(this.peerProfilesPath, 'utf8')) as Record<
+        string,
+        SubstrateProfileRecord
+      >;
+    } catch {
+      return {};
+    }
+  }
+
+  storePeerProfile(profile: SubstrateProfileRecord): void {
+    if (!profile?.prismId || !profile.hpkePublicKey) return;
+    const all = this.readPeerProfiles();
+    const cur = all[profile.prismId];
+    if (!cur || profile.updatedAt >= cur.updatedAt) {
+      all[profile.prismId] = profile;
+      writeJsonAtomic(this.peerProfilesPath, all);
+    }
+  }
+
+  async tryOpenEncryptedChat(
+    sealed: SealedChatEnvelopePayload,
+  ): Promise<Record<string, unknown> | null> {
+    const id = await this.host.getIdentity();
+    const keys = await this.ensureDerivedPushKeys();
+    return openChatPayload({
+      sealed,
+      recipientPrismIds: [id.prismId],
+      hpkePrivateJwk: keys.hpkeJwk,
+    });
+  }
+
+  async sealChatForParticipants(params: {
+    readonly threadId: string;
+    readonly participantPrismIds: readonly string[];
+    readonly innerPayload: Readonly<Record<string, unknown>>;
+  }): Promise<SealedChatEnvelopePayload | null> {
+    const id = await this.host.getIdentity();
+    const keys = await this.ensureDerivedPushKeys();
+    const profiles = this.readPeerProfiles();
+    const recipientHpkeKeys: Record<string, string> = {
+      [id.prismId]: pushEngine.b64u(keys.hpkePk),
+    };
+    let allResolved = true;
+    for (const pid of params.participantPrismIds) {
+      if (pid === id.prismId || pid === 'prism:verdant-assistant') continue;
+      const pk = profiles[pid]?.hpkePublicKey;
+      if (pk) {
+        recipientHpkeKeys[pid] = pk;
+      } else {
+        allResolved = false;
+      }
+    }
+    if (!allResolved) return null;
+    return sealChatPayload({
+      threadId: params.threadId,
+      senderPrismId: id.prismId,
+      innerPayload: params.innerPayload,
+      recipientHpkeKeys,
+    });
+  }
+
+  /**
+   * Archives verified plaintext bootstrapping threads/events into an encrypted STCH2_RS-sharded
+   * custody package sealed via Studio HPKE (`sealOffer`) so public IPNS heads can be unlinked safely.
+   */
+  async archivePlaintextHistoryEncrypted(params: {
+    readonly threads: readonly Record<string, unknown>[];
+    readonly eventsByThread: Readonly<Record<string, readonly Record<string, unknown>[]>>;
+  }): Promise<{
+    readonly archiveKappa: string;
+    readonly threadCount: number;
+    readonly eventCount: number;
+    readonly sealedFor: readonly string[];
+  }> {
+    const id = await this.host.getIdentity();
+    const keys = await this.ensureDerivedPushKeys();
+    const profiles = this.readPeerProfiles();
+    const recipientHpkeKeys: Record<string, string> = {
+      [id.prismId]: pushEngine.b64u(keys.hpkePk),
+    };
+    for (const [pid, prof] of Object.entries(profiles)) {
+      if (prof?.hpkePublicKey) recipientHpkeKeys[pid] = prof.hpkePublicKey;
+    }
+    const eventCount = Object.values(params.eventsByThread).reduce((sum, l) => sum + l.length, 0);
+    const sealed = await sealChatPayload({
+      threadId: 'migrated-bootstrap-history',
+      senderPrismId: id.prismId,
+      innerPayload: {
+        schema: 'verdant/migrated-history-archive/1',
+        migratedAt: new Date().toISOString(),
+        threads: params.threads,
+        eventsByThread: params.eventsByThread,
+      },
+      recipientHpkeKeys,
+    });
+    const archiveBytes = new TextEncoder().encode(`${JSON.stringify(sealed, null, 2)}\n`);
+    const archiveKappa = sha256HexNode(archiveBytes);
+    const shards = await shardStch2KofN(archiveBytes, 4, 8);
+    const pkgDir = join(this.host.custodyDir, archiveKappa);
+    mkdirSync(pkgDir, { recursive: true });
+    for (const s of shards) {
+      writeBytesAtomic(join(pkgDir, `shard-${s.index}.stch`), s.rawBytes);
+    }
+    writeJsonAtomic(join(pkgDir, 'pin.json'), {
+      spec: 'verdant/git-history-pin/2',
+      name: 'stitch://verdant/migrated-bootstrap-history',
+      capsuleKappa: archiveKappa,
+      capsuleByteLen: archiveBytes.byteLength,
+      dataShardsK: 4,
+      totalShardsN: 8,
+      createdAt: new Date().toISOString(),
+      sealedFor: Object.keys(recipientHpkeKeys),
+      threadCount: params.threads.length,
+      eventCount,
+    });
+    return {
+      archiveKappa,
+      threadCount: params.threads.length,
+      eventCount,
+      sealedFor: Object.keys(recipientHpkeKeys),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // In-Process Autopush WebSocket Listener (Studio push-engine.mjs `listen`)
+  // -------------------------------------------------------------------------
+
+  private loadOrCreateAutopushState(rotate = false): Promise<{
+    uaid?: string;
+    channelId: string;
+    endpoint?: string;
+    uaJwk: JsonWebKey;
+    uaPkB64u: string;
+    authB64u: string;
+  }> {
+    return (async () => {
+      if (!rotate && existsSync(this.autopushStatePath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(this.autopushStatePath, 'utf8')) as {
+            uaid?: string;
+            channelId?: string;
+            endpoint?: string;
+            uaJwk?: JsonWebKey;
+            uaPkB64u?: string;
+            authB64u?: string;
+          };
+          if (parsed.channelId && parsed.uaJwk && parsed.uaPkB64u && parsed.authB64u) {
+            return {
+              uaid: parsed.uaid,
+              channelId: parsed.channelId,
+              endpoint: parsed.endpoint,
+              uaJwk: parsed.uaJwk,
+              uaPkB64u: parsed.uaPkB64u,
+              authB64u: parsed.authB64u,
+            };
+          }
+        } catch {
+          // Recreate below
+        }
+      }
+      const pair = await globalThis.crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits'],
+      );
+      const uaJwk = await globalThis.crypto.subtle.exportKey('jwk', pair.privateKey);
+      const uaPk = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', pair.publicKey));
+      const auth = randomBytes(16);
+      const fresh = {
+        channelId: randomUUID(),
+        uaJwk,
+        uaPkB64u: pushEngine.b64u(uaPk),
+        authB64u: pushEngine.b64u(auth),
+      };
+      writeJsonAtomic(this.autopushStatePath, fresh, 0o600);
+      return fresh;
+    })();
+  }
+
+  getAutopushStatus(): { readonly connected: boolean; readonly hasChannel: boolean } {
+    return {
+      connected: this.autopushConnected,
+      hasChannel: existsSync(this.autopushStatePath),
+    };
+  }
+
+  /**
+   * Starts the in-process Mozilla Autopush WebSocket listener using Studio's `pushEngine.listen`
+   * (45s `{}` keepalive pings, RFC 8291 decryption, idempotent CIDv1 inbox acceptance).
+   */
+  async startAutopushListener(opts?: {
+    readonly wsUrl?: string;
+    readonly rotate?: boolean;
+  }): Promise<{ readonly connected: boolean; readonly channelReady: boolean; readonly uaid?: string }> {
+    const wsUrl = opts?.wsUrl ?? 'wss://push.services.mozilla.com/';
+    if (this.autopushStop && !opts?.rotate) {
+      const st = await this.loadOrCreateAutopushState(false);
+      return { connected: this.autopushConnected, channelReady: Boolean(st.endpoint), uaid: st.uaid };
+    }
+    this.stopAutopushListener();
+
+    const stored = await this.loadOrCreateAutopushState(Boolean(opts?.rotate));
+    const uaSk = await pushEngine.p256Private(stored.uaJwk);
+    const uaPk = pushEngine.unb64u(stored.uaPkB64u);
+    const auth = pushEngine.unb64u(stored.authB64u);
+    const liveState: {
+      uaid?: string;
+      channels: Record<string, { id: string; ua: { sk: CryptoKey; pk: Uint8Array }; auth: Uint8Array }>;
+    } = {
+      ...(stored.uaid ? { uaid: stored.uaid } : {}),
+      channels: {
+        primary: { id: stored.channelId, ua: { sk: uaSk, pk: uaPk }, auth },
+      },
+    };
+
+    const keys = await this.ensureDerivedPushKeys();
+    const vapidPubB64u = pushEngine.b64u(keys.vapidPk);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (res: { connected: boolean; channelReady: boolean; uaid?: string }) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+      const timer = setTimeout(() => {
+        done({ connected: this.autopushConnected, channelReady: Boolean(stored.endpoint), uaid: liveState.uaid });
+      }, 6_000);
+
+      let activeWs: WebSocket | null = null;
+      const handle = pushEngine.listen({
+        url: wsUrl,
+        state: liveState,
+        connect: (u: string) => {
+          const ws = new WebSocket(u);
+          activeWs = ws;
+          ws.addEventListener('message', (ev: MessageEvent) => {
+            try {
+              const j = JSON.parse(String(ev.data)) as {
+                messageType?: string;
+                channelID?: string;
+                pushEndpoint?: string;
+                status?: number;
+              };
+              if (j.messageType === 'register' && j.status === 200 && j.pushEndpoint) {
+                stored.endpoint = j.pushEndpoint;
+                writeJsonAtomic(this.autopushStatePath, stored, 0o600);
+                clearTimeout(timer);
+                done({ connected: true, channelReady: true, uaid: stored.uaid });
+              }
+            } catch {
+              // Ignore non-JSON frames
+            }
+          });
+          return ws;
+        },
+        onHello: (msg: { uaid?: string }) => {
+          this.autopushConnected = true;
+          if (msg.uaid) {
+            stored.uaid = msg.uaid;
+            writeJsonAtomic(this.autopushStatePath, stored, 0o600);
+          }
+          if (!stored.endpoint && activeWs && activeWs.readyState === 1) {
+            try {
+              activeWs.send(
+                JSON.stringify({
+                  messageType: 'register',
+                  channelID: stored.channelId,
+                  key: vapidPubB64u,
+                }),
+              );
+            } catch {
+              // Non-fatal
+            }
+          } else {
+            clearTimeout(timer);
+            done({ connected: true, channelReady: Boolean(stored.endpoint), uaid: stored.uaid });
+          }
+        },
+        onBlock: async ({ block }: { cid: string; block: Uint8Array }) => {
+          await this.acceptInboxBlock(block);
+          try {
+            const parsed = JSON.parse(new TextDecoder().decode(block)) as {
+              schema?: string;
+              type?: string;
+              sealedChat?: SealedChatEnvelopePayload;
+            };
+            const sealed =
+              parsed?.schema === ENCRYPTED_CHAT_SCHEMA
+                ? (parsed as unknown as SealedChatEnvelopePayload)
+                : parsed?.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA
+                  ? parsed.sealedChat
+                  : null;
+            if (sealed && this.host.onEncryptedChatReceived) {
+              const inner = await this.tryOpenEncryptedChat(sealed);
+              if (inner) await this.host.onEncryptedChatReceived(inner);
+            }
+          } catch {
+            // Non-JSON or binary block (capsule/chunk) — already accepted into push inbox
+          }
+        },
+      }) as { stop: () => void };
+
+      this.autopushStop = () => {
+        clearTimeout(timer);
+        this.autopushConnected = false;
+        try {
+          handle.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      };
+    });
+  }
+
+  stopAutopushListener(): void {
+    if (this.autopushStop) {
+      this.autopushStop();
+      this.autopushStop = null;
+    }
+    this.autopushConnected = false;
+  }
+
+  /**
+   * Produces a fresh HPKE-sealed `verdant/hpke-push-offer/1` for this node's Autopush channel
+   * addressed to `peer`'s advertised HPKE public key — NEVER disclosing endpoint/keys in clear.
+   */
+  async createSealedOfferForPeer(params: {
+    readonly peer: string;
+    readonly peerHpkePublicKey?: string;
+  }): Promise<{
+    readonly schema: 'verdant/hpke-push-offer/1';
+    readonly suite: 'DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305';
+    readonly forPeer: string;
+    readonly enc: string;
+    readonly ct: string;
+  }> {
+    const id = await this.host.getIdentity();
+    const pkB64u = params.peerHpkePublicKey ?? this.readPeerProfiles()[params.peer]?.hpkePublicKey;
+    if (!pkB64u) {
+      throw new Error(`refused ERR_UNKNOWN_PEER_KEY: no HPKE public key held for ${params.peer}`);
+    }
+    const stored = await this.loadOrCreateAutopushState(false);
+    if (!stored.endpoint) {
+      throw new Error('refused ERR_NO_PUSH_CHANNEL: start verdant_push_listen first to obtain a channel');
+    }
+    const offerPayload = pushEngine.utf8(
+      JSON.stringify({
+        endpoint: stored.endpoint,
+        keys: { p256dh: stored.uaPkB64u, auth: stored.authB64u },
+        signedBy: id.prismId,
+      }),
+    );
+    const { enc, ct } = await pushEngine.sealOffer(pushEngine.unb64u(pkB64u), offerPayload);
+    return {
+      schema: 'verdant/hpke-push-offer/1',
+      suite: 'DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305',
+      forPeer: params.peer,
+      enc: pushEngine.b64u(enc),
+      ct: pushEngine.b64u(ct),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // In-Process Background `studioGate` Queue Executor
+  // -------------------------------------------------------------------------
+
+  launchBackgroundQueueExecutor(job: EnqueuedForgeJob): void {
+    const runnerScript = join(this.host.cwd, 'scripts', 'run-studio-queue-ipns.ts');
+    const wasmPath = join(this.host.cwd, '.verdant', 'forge', 'verdant-vcs.wasm');
+    if (
+      process.env.VERDANT_FORGE_AUTO_EXECUTE === '0' ||
+      !existsSync(runnerScript) ||
+      !existsSync(wasmPath)
+    ) {
+      return;
+    }
+
+    const workDir = join(this.forgeJobsDir, `${job.jobId}-work`);
+    mkdirSync(workDir, { recursive: true });
+    copyFileSync(job.stepsPath, join(workDir, `${job.jobLabel}.json`));
+
+    const jobJsonPath = join(this.forgeJobsDir, `${job.jobId}.json`);
+    const updateJob = (patch: Record<string, unknown>) => {
+      try {
+        const cur = existsSync(jobJsonPath) ? JSON.parse(readFileSync(jobJsonPath, 'utf8')) : job;
+        writeJsonAtomic(jobJsonPath, { ...cur, ...patch, updatedAt: new Date().toISOString() });
+      } catch {
+        // Non-fatal job status update
+      }
+    };
+
+    updateJob({ status: 'running', stage: 'vcs-open' });
+    const child = spawn(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        runnerScript,
+        `--queue-dir=${workDir}`,
+        `--start-kappa=${job.startCapsuleKappa}`,
+        `--jobs=${job.jobLabel}`,
+      ],
+      {
+        cwd: this.host.cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+
+    const stderrChunks: string[] = [];
+    child.stdout?.on('data', (buf: Buffer) => {
+      const line = buf.toString('utf8');
+      for (const stage of ['vcs-open', 'check', 'prove', 'build', 'contract', 'commit', 'shard']) {
+        if (line.includes(stage)) updateJob({ stage });
+      }
+    });
+    child.stderr?.on('data', (buf: Buffer) => {
+      stderrChunks.push(buf.toString('utf8').slice(0, 512));
+    });
+    child.on('close', (code) => {
+      const resultsPath = join(workDir, 'queue-1-results.json');
+      if (code === 0 && existsSync(resultsPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(resultsPath, 'utf8')) as {
+            ok?: boolean;
+            finalCommit?: string;
+            finalCapsuleKappa?: string;
+            jobs?: Array<{
+              ok?: boolean;
+              commit?: string;
+              capsuleKappa?: string;
+              changedFiles?: string[];
+              gateResult?: { passed?: boolean; report?: { build?: { diagnostics?: string[] } } };
+            }>;
+          };
+          const first = parsed.jobs?.[0];
+          const passed = Boolean(parsed.ok && first?.ok);
+          const compact = this.saveForgeReceipt({
+            schema: 'verdant/forge-receipt/1',
+            jobId: job.jobId,
+            jobLabel: job.jobLabel,
+            commit: parsed.finalCommit ?? first?.commit,
+            capsuleKappa: parsed.finalCapsuleKappa ?? first?.capsuleKappa,
+            changedFiles: first?.changedFiles ?? [],
+            gate: {
+              passed,
+              diagnostics: first?.gateResult?.report?.build?.diagnostics ?? [],
+            },
+          });
+          updateJob({
+            status: passed ? 'passed' : 'refused',
+            stage: 'done',
+            receipt: compact,
+          });
+          if (job.pushReceiptToPeer) {
+            const bytes = new TextEncoder().encode(JSON.stringify(compact));
+            void this.handlePushTool('verdant_push_send', {
+              peer: job.pushReceiptToPeer,
+              blockBase64url: pushEngine.b64u(bytes),
+            }).catch(() => {});
+          }
+          return;
+        } catch {
+          // Fall through to error status
+        }
+      }
+      updateJob({
+        status: 'refused',
+        stage: 'done',
+        gate: { passed: false, diagnostics: [stderrChunks.join('').trim() || `executor exited ${code}`] },
+      });
+    });
+  }
+
+  dispose(): void {
+    this.stopAutopushListener();
   }
 }

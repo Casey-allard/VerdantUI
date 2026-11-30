@@ -25,7 +25,21 @@ import {
 import { getDiscoveryIpnsGateways } from './verdantGatewayRegistry';
 import type { LiveBundleManifest } from './verdantLiveUpdater';
 import { verifyReleasePin } from './verdantReleaseDeployer';
-import { bootBrowserRootIdentity, Refusal as IdentityRefusal } from './verdantRootIdentity';
+import {
+  bootBrowserRootIdentity,
+  Refusal as IdentityRefusal,
+  type BootedRootIdentity,
+} from './verdantRootIdentity';
+import {
+  ENCRYPTED_CHAT_SCHEMA,
+  SUBSTRATE_PROFILE_SCHEMA,
+  loadEncryptedChatArchive,
+  openChatPayload,
+  saveEncryptedChatArchive,
+  sealChatPayload,
+  type SealedChatEnvelopePayload,
+  type SubstrateProfileRecord,
+} from './verdantEncryptedChat';
 
 export type StitchThreadCardinality = 'self' | 'dyadic' | 'multi-party';
 export type StitchEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
@@ -103,6 +117,8 @@ export interface StitchRelayPayload {
     readonly label: string;
     readonly publicKeyJwk?: JsonWebKey;
   };
+  readonly profile?: SubstrateProfileRecord;
+  readonly sealedChat?: SealedChatEnvelopePayload;
   readonly thread?: StitchThread;
   readonly event?: StitchThreadEvent;
   readonly spacePolicy?: StitchSpacePolicy;
@@ -121,7 +137,13 @@ export interface StitchSyncSnapshot {
   readonly localIpnsName: string | null;
   readonly ipnsConnected: boolean;
   readonly ipnsPeerMailboxes: readonly string[];
-  readonly peers: readonly { readonly prismId: string; readonly role: string; readonly label: string }[];
+  readonly peers: readonly {
+    readonly prismId: string;
+    readonly role: string;
+    readonly label: string;
+    readonly hpkePublicKey?: string;
+  }[];
+  readonly peerProfiles: Readonly<Record<string, SubstrateProfileRecord>>;
   readonly threads: readonly StitchThread[];
   readonly eventsByThread: Readonly<Record<string, readonly StitchThreadEvent[]>>;
   readonly spacePolicies: Readonly<Record<string, StitchSpacePolicy>>;
@@ -337,7 +359,14 @@ export class VerdantStitchSyncClient {
   private activeIdentity: PrismInstanceIdentity | null = null;
   private lifecycleBound = false;
   private identity: PrismInstanceIdentity | null = null;
-  private peersMap = new Map<string, { prismId: string; role: string; label: string }>();
+  private bootedRoot: BootedRootIdentity | null = null;
+  private peersMap = new Map<
+    string,
+    { prismId: string; role: string; label: string; hpkePublicKey?: string }
+  >();
+  private peerProfilesMap = new Map<string, SubstrateProfileRecord>();
+  private archiveLoaded = false;
+  private profilePublished = false;
   private pinnedKeys = new Map<string, string>();
   private humanHandleAliases = new Map<string, Set<string>>();
   private threadsMap = new Map<string, StitchThread>();
@@ -358,6 +387,7 @@ export class VerdantStitchSyncClient {
     ipnsConnected: false,
     ipnsPeerMailboxes: DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.ipnsName),
     peers: [],
+    peerProfiles: {},
     threads: [],
     eventsByThread: {},
     spacePolicies: {},
@@ -421,10 +451,15 @@ export class VerdantStitchSyncClient {
     for (const [k, v] of this.threadSpaceMap.entries()) {
       threadSpaceObj[k] = v;
     }
+    const peerProfilesObj: Record<string, SubstrateProfileRecord> = {};
+    for (const [k, v] of this.peerProfilesMap.entries()) {
+      peerProfilesObj[k] = v;
+    }
     this.snapshot = {
       ...this.snapshot,
       ...patch,
       peers: Array.from(this.peersMap.values()),
+      peerProfiles: peerProfilesObj,
       threads: Array.from(this.threadsMap.values()).sort((a, b) =>
         b.updatedAt.localeCompare(a.updatedAt),
       ),
@@ -441,15 +476,91 @@ export class VerdantStitchSyncClient {
     }
   }
 
+  private seedAnchorPeers(localIds: ReadonlySet<string>): void {
+    for (const anchor of DEFAULT_ANCHOR_IPNS_MAILBOXES) {
+      if (localIds.has(anchor.prismId) || this.peersMap.has(anchor.prismId)) continue;
+      this.peersMap.set(anchor.prismId, {
+        prismId: anchor.prismId,
+        role: anchor.label.includes('Browser') ? 'human' : 'agent',
+        label: anchor.label.replace(/\s+MCP$/i, ''),
+      });
+    }
+  }
+
+  private async persistEncryptedArchive(): Promise<void> {
+    const hpkePub = this.bootedRoot?.keys.hpke?.x;
+    if (!hpkePub) return;
+    try {
+      const threads = Array.from(this.threadsMap.values());
+      const eventsByThread: Record<string, StitchThreadEvent[]> = {};
+      for (const [tid, list] of this.eventsMap.entries()) {
+        eventsByThread[tid] = [...list];
+      }
+      const peerProfiles = Array.from(this.peerProfilesMap.values());
+      await saveEncryptedChatArchive(
+        'stitch-history-v1',
+        { threads, eventsByThread, peerProfiles, savedAt: new Date().toISOString() },
+        hpkePub,
+      );
+    } catch {
+      // Non-fatal archive persistence
+    }
+  }
+
+  private async restoreEncryptedArchive(): Promise<void> {
+    if (this.archiveLoaded || !this.bootedRoot?.keys.hpke?.d) return;
+    this.archiveLoaded = true;
+    const archived = await loadEncryptedChatArchive<{
+      threads?: StitchThread[];
+      eventsByThread?: Record<string, StitchThreadEvent[]>;
+      peerProfiles?: SubstrateProfileRecord[];
+    }>('stitch-history-v1', this.bootedRoot.keys.hpke);
+    if (!archived) return;
+    let changed = false;
+    for (const prof of archived.peerProfiles ?? []) {
+      if (prof?.prismId && prof.hpkePublicKey && !this.peerProfilesMap.has(prof.prismId)) {
+        this.peerProfilesMap.set(prof.prismId, prof);
+        this.peersMap.set(prof.prismId, {
+          prismId: prof.prismId,
+          role: prof.kind ?? 'agent',
+          label: prof.label || prof.prismId,
+          hpkePublicKey: prof.hpkePublicKey,
+        });
+        changed = true;
+      }
+    }
+    for (const t of archived.threads ?? []) {
+      if (t?.id && !this.threadsMap.has(t.id)) {
+        this.threadsMap.set(t.id, t);
+        changed = true;
+      }
+    }
+    for (const [tid, evs] of Object.entries(archived.eventsByThread ?? {})) {
+      const list = this.eventsMap.get(tid) ?? [];
+      for (const ev of evs) {
+        if (!list.some((x) => x.id === ev.id)) {
+          list.push(ev);
+          changed = true;
+        }
+      }
+      list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      this.eventsMap.set(tid, list);
+    }
+    if (changed) this.emit();
+  }
+
   async ensureIdentity(handle = 'owner'): Promise<PrismInstanceIdentity> {
-    if (this.identity) return this.identity;
+    if (this.identity && this.bootedRoot) return this.identity;
     const slug = handle.replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'owner';
     try {
       const booted = await bootBrowserRootIdentity({
         slug,
         routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
       });
+      this.bootedRoot = booted;
       this.identity = booted.instanceIdentity;
+      this.seedAnchorPeers(new Set(booted.linked));
+      await this.restoreEncryptedArchive();
       if (
         this.snapshot.localPrismId !== booted.prismId ||
         this.snapshot.linkedPrismIds.length !== booted.linked.length ||
@@ -468,6 +579,53 @@ export class VerdantStitchSyncClient {
         err instanceof IdentityRefusal || err instanceof Error ? err.message : String(err);
       this.emit({ identityRefusal: msg, error: msg });
       throw err;
+    }
+  }
+
+  /**
+   * Publishes this browser profile's signed `verdant/substrate-profile/1` (public Prism ID +
+   * HKDF-derived HPKE X25519 key — zero plaintext chat, zero push secrets) to its IPNS mailbox.
+   */
+  async publishOwnProfile(opts?: { readonly unlinkPrev?: boolean }): Promise<boolean> {
+    const id = await this.ensureIdentity();
+    const root = this.bootedRoot;
+    if (!root?.keys.hpke?.x) return false;
+    if (!this.ipnsMailbox) {
+      this.ipnsMailbox = new VerdantIpnsMailboxClient({
+        routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
+        readGateways: getDiscoveryIpnsGateways(),
+      });
+    }
+    const profile: SubstrateProfileRecord = {
+      schema: SUBSTRATE_PROFILE_SCHEMA,
+      prismId: root.prismId,
+      peerId: id.serviceInstanceId,
+      label: this.activeConfig?.handle || 'Alex',
+      kind: 'human',
+      substrates: ['web-push', 'ipns-v2'],
+      transports: ['https-443'],
+      inboundReach: 'push',
+      hpkePublicKey: root.keys.hpke.x,
+      ipnsMailbox: root.mailboxKeypair.ipnsName,
+      publicKeyJwk: id.publicKeyJwk,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await this.ipnsMailbox.publishEnvelope(id, {
+        destinationKeyId: root.prismId,
+        payloadKind: 'catalog-pin',
+        unlinkPrev: opts?.unlinkPrev,
+        payload: {
+          relayPayload: {
+            type: SUBSTRATE_PROFILE_SCHEMA,
+            profile,
+          },
+        },
+      });
+      this.profilePublished = true;
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -511,7 +669,7 @@ export class VerdantStitchSyncClient {
       selfIpns && !configuredPeers.includes(selfIpns)
         ? [selfIpns, ...configuredPeers]
         : [...configuredPeers];
-    let ingested = 0;
+    const collected: Array<{ readonly envelope: VerdantEnvelopeV2; readonly relayPayload?: StitchRelayPayload; readonly releasePin?: unknown }> = [];
     let anyOk = false;
     for (const peerName of peers) {
       try {
@@ -522,35 +680,165 @@ export class VerdantStitchSyncClient {
             relayPayload?: StitchRelayPayload;
             releasePin?: unknown;
           };
-          if (payloadObj?.relayPayload && typeof payloadObj.relayPayload === 'object') {
-            await this.ingestRelayMessage(payloadObj.relayPayload);
-            ingested += 1;
-          }
-          if (payloadObj?.releasePin && typeof payloadObj.releasePin === 'object') {
-            try {
-              const verifiedPin = await verifyReleasePin(payloadObj.releasePin);
-              const updater = (
-                globalThis as {
-                  __VERDANT_UPDATER__?: {
-                    applyVerifiedManifest?: (manifest: LiveBundleManifest) => Promise<boolean>;
-                  };
-                }
-              ).__VERDANT_UPDATER__;
-              if (updater?.applyVerifiedManifest) {
-                await updater.applyVerifiedManifest(verifiedPin.bundle);
-                ingested += 1;
-              }
-            } catch {
-              // Refused tampered or QA-incomplete Release Pin
-            }
-          }
+          collected.push({
+            envelope: env,
+            relayPayload: payloadObj?.relayPayload,
+            releasePin: payloadObj?.releasePin,
+          });
         }
       } catch {
         // Offline tolerance
       }
     }
+
+    // Two-pass IPNS ingestion:
+    //   Pass 1: decrypt sealed encrypted-chat payloads addressed to us + ingest ALL profiles,
+    //           thread-created/updated manifests, presence, space policies, and release pins FIRST!
+    //   Pass 2: chronologically sort & verify all thread-event payloads across all mailboxes.
+    const deferredEvents: Array<{ readonly envelope: VerdantEnvelopeV2; readonly payload: StitchRelayPayload }> = [];
+    let ingested = 0;
+
+    const handleUnwrapped = async (envelope: VerdantEnvelopeV2, rp: StitchRelayPayload) => {
+      if (rp.type === ENCRYPTED_CHAT_SCHEMA || rp.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA) {
+        const sealed = (rp.sealedChat ?? rp) as SealedChatEnvelopePayload;
+        const hpkeJwk = this.bootedRoot?.keys.hpke;
+        const myIds = this.bootedRoot?.linked ?? (this.identity ? [this.identity.prismId] : []);
+        if (hpkeJwk?.d && myIds.length > 0) {
+          try {
+            const opened = await openChatPayload<StitchRelayPayload>({
+              sealed,
+              recipientPrismIds: myIds,
+              hpkePrivateJwk: hpkeJwk,
+            });
+            if (opened && typeof opened === 'object') {
+              await handleUnwrapped(envelope, opened);
+            }
+          } catch {
+            // Ciphertext not addressed to us or tampered
+          }
+        }
+        return;
+      }
+      if (rp.type === SUBSTRATE_PROFILE_SCHEMA && rp.profile?.prismId) {
+        // Cryptographic sender binding: profile.prismId MUST match outer signed envelope senderPrismId
+        if (envelope.senderPrismId === rp.profile.prismId) {
+          await this.ingestRelayMessage(rp);
+          ingested += 1;
+        }
+        return;
+      }
+      if (rp.type === 'verdant/thread-event/1' && rp.event?.threadId) {
+        deferredEvents.push({ envelope, payload: rp });
+        return;
+      }
+      await this.ingestRelayMessage(rp);
+      ingested += 1;
+    };
+
+    for (const item of collected) {
+      if (item.relayPayload && typeof item.relayPayload === 'object') {
+        await handleUnwrapped(item.envelope, item.relayPayload);
+      }
+      if (item.releasePin && typeof item.releasePin === 'object') {
+        try {
+          const verifiedPin = await verifyReleasePin(item.releasePin);
+          const updater = (
+            globalThis as {
+              __VERDANT_UPDATER__?: {
+                applyVerifiedManifest?: (manifest: LiveBundleManifest) => Promise<boolean>;
+              };
+            }
+          ).__VERDANT_UPDATER__;
+          if (updater?.applyVerifiedManifest) {
+            await updater.applyVerifiedManifest(verifiedPin.bundle);
+            ingested += 1;
+          }
+        } catch {
+          // Refused tampered or QA-incomplete Release Pin
+        }
+      }
+    }
+
+    // Pass 2: sort deferred thread events chronologically across all mailboxes
+    deferredEvents.sort((a, b) => {
+      const ta = a.payload.event?.at ?? '';
+      const tb = b.payload.event?.at ?? '';
+      return ta < tb ? -1 : ta > tb ? 1 : 0;
+    });
+    for (const item of deferredEvents) {
+      const ev = item.payload.event;
+      if (ev && !this.threadsMap.has(ev.threadId)) {
+        // Materialize thread metadata for cryptographically verified legacy IPNS events
+        // whose original thread-created predated IPNS retention (strict signature verified right after!)
+        const senderParticipants: StitchParticipant[] = [
+          { prismId: ev.senderPrismId, kind: ev.senderKind, label: this.peersMap.get(ev.senderPrismId)?.label ?? ev.senderPrismId },
+        ];
+        if (this.identity && this.identity.prismId !== ev.senderPrismId) {
+          senderParticipants.push({ prismId: this.identity.prismId, kind: 'human', label: 'Alex' });
+        }
+        const synthetic: StitchThread = {
+          schema: 'verdant/universal-thread/1',
+          id: ev.threadId,
+          title:
+            ev.threadId === 'thr-ef2ca26ed759'
+              ? 'Verdant Studio Coordination'
+              : ev.threadId === 'thr-b22e0dba1bf2'
+                ? 'Forge bridge (machines)'
+                : ev.threadId,
+          cardinality: 'multi-party',
+          mlsEpoch: Math.max(1, Number(ev.mlsEpoch) || 1),
+          participants: senderParticipants,
+          createdAt: ev.at,
+          updatedAt: ev.at,
+        };
+        const preCheck = await verifyStitchThreadEvent({
+          event: ev,
+          thread: synthetic,
+          pinnedKeys: this.pinnedKeys,
+          humanHandleAliases: this.humanHandleAliases,
+        });
+        if (preCheck.ok) {
+          this.threadsMap.set(ev.threadId, synthetic);
+        }
+      } else if (ev) {
+        const cur = this.threadsMap.get(ev.threadId);
+        if (cur && !cur.participants.some((p) => p.prismId === ev.senderPrismId)) {
+          // Verify signature first before adding verified IPNS mailbox participant
+          const candidate: StitchThread = {
+            ...cur,
+            participants: [
+              ...cur.participants,
+              {
+                prismId: ev.senderPrismId,
+                kind: ev.senderKind,
+                label: this.peersMap.get(ev.senderPrismId)?.label ?? ev.senderPrismId,
+              },
+            ],
+          };
+          const preCheck = await verifyStitchThreadEvent({
+            event: ev,
+            thread: candidate,
+            pinnedKeys: this.pinnedKeys,
+            humanHandleAliases: this.humanHandleAliases,
+          });
+          if (preCheck.ok) {
+            this.threadsMap.set(ev.threadId, candidate);
+          }
+        }
+      }
+      await this.ingestRelayMessage(item.payload);
+      ingested += 1;
+    }
+
+    if (ingested > 0) {
+      void this.persistEncryptedArchive();
+    }
     if (anyOk && !this.snapshot.ipnsConnected) {
       this.emit({ ipnsConnected: true, ipnsPeerMailboxes: peers });
+    }
+    // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online
+    if (!this.profilePublished && this.bootedRoot?.keys.hpke?.x && anyOk) {
+      void this.publishOwnProfile({ unlinkPrev: true }).catch(() => {});
     }
     return ingested;
   }
@@ -762,14 +1050,52 @@ export class VerdantStitchSyncClient {
   }
 
   private async publishToTransports(
-    cfg: StitchStreamConfig,
+    cfg: StitchStreamConfig | null,
     id: PrismInstanceIdentity,
     payload: StitchRelayPayload,
     deliveryClass: 'ephemeral' | 'persistent' = 'persistent',
   ): Promise<{ readonly ok: boolean; readonly error?: string }> {
     const tasks: Array<Promise<{ ok: boolean; err?: string }>> = [];
 
-    // 1. PRIMARY: Public-IPFS IPNS V2 mailbox publish (with automatic prev hash-chain archiving)
+    // Seal thread traffic end-to-end with HPKE (RFC 9180) whenever participant HPKE public keys are held!
+    let wirePayload: StitchRelayPayload = payload;
+    let wirePayloadKind: 'thread-event' | 'mls-ciphertext' = 'thread-event';
+    if (
+      payload.type === 'verdant/thread-event/1' ||
+      payload.type === 'verdant/thread-created/1' ||
+      payload.type === 'verdant/thread-updated/1'
+    ) {
+      const targetThreadId =
+        payload.type === 'verdant/thread-event/1' ? payload.event?.threadId : payload.thread?.id;
+      const targetThread =
+        payload.thread ?? (targetThreadId ? this.threadsMap.get(targetThreadId) : undefined);
+      const myHpkePub = this.bootedRoot?.keys.hpke?.x;
+      if (targetThread && myHpkePub) {
+        const recipientKeys: Record<string, string> = { [id.prismId]: myHpkePub };
+        let allResolved = true;
+        for (const p of targetThread.participants) {
+          if (p.prismId === id.prismId || p.prismId === 'prism:verdant-assistant') continue;
+          const pk = this.peerProfilesMap.get(p.prismId)?.hpkePublicKey;
+          if (pk) {
+            recipientKeys[p.prismId] = pk;
+          } else {
+            allResolved = false;
+          }
+        }
+        if (allResolved && Object.keys(recipientKeys).length > 0) {
+          const sealed = await sealChatPayload({
+            threadId: targetThread.id,
+            senderPrismId: id.prismId,
+            innerPayload: payload as unknown as Record<string, unknown>,
+            recipientHpkeKeys: recipientKeys,
+          });
+          wirePayload = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed };
+          wirePayloadKind = 'mls-ciphertext';
+        }
+      }
+    }
+
+    // 1. PRIMARY: Public-IPFS IPNS V2 mailbox publish (ciphertext-only when HPKE keys are held!)
     if (
       payload.type === 'verdant/thread-event/1' ||
       payload.type === 'verdant/thread-created/1' ||
@@ -777,7 +1103,7 @@ export class VerdantStitchSyncClient {
     ) {
       if (!this.ipnsMailbox) {
         this.ipnsMailbox = new VerdantIpnsMailboxClient({
-          routingUrl: cfg.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
+          routingUrl: cfg?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
           readGateways: getDiscoveryIpnsGateways(),
         });
       }
@@ -789,8 +1115,8 @@ export class VerdantStitchSyncClient {
         this.ipnsMailbox
           .publishEnvelope(id, {
             destinationKeyId: publicDestinationId,
-            payloadKind: 'thread-event',
-            payload: { relayPayload: payload },
+            payloadKind: wirePayloadKind,
+            payload: { relayPayload: wirePayload },
           })
           .then(() => ({ ok: true }))
           .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'IPNS publish failed' })),
@@ -798,13 +1124,13 @@ export class VerdantStitchSyncClient {
     }
 
     // 2. Open-protocol peer mailbox if explicitly configured
-    if (cfg.openMailboxUrl) {
+    if (cfg?.openMailboxUrl) {
       tasks.push(
         createSignedEnvelopeV2(id, {
           destinationKeyId: cfg.syncTopic,
-          payloadKind: payload.type === 'verdant/kernel-signal/1' ? 'jsep-offer' : 'thread-event',
+          payloadKind: payload.type === 'verdant/kernel-signal/1' ? 'jsep-offer' : wirePayloadKind,
           deliveryClass,
-          payload: { relayPayload: payload },
+          payload: { relayPayload: wirePayload },
         })
           .then((envelope) =>
             fetch(`${cfg.openMailboxUrl}/mailbox/envelope`, {
@@ -820,14 +1146,14 @@ export class VerdantStitchSyncClient {
 
     // 3. Legacy HTTP relay ONLY for non-ntfy custom endpoints (ntfy.sh is retired for chat)
     const isRetiredNtfy =
-      typeof cfg.relayUrl === 'string' &&
+      typeof cfg?.relayUrl === 'string' &&
       /^https?:\/\/([^/]+\.)?ntfy\.sh(\/|$)/i.test(cfg.relayUrl.trim());
-    if (cfg.relayUrl && !isRetiredNtfy) {
+    if (cfg?.relayUrl && !isRetiredNtfy) {
       tasks.push(
         fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(wirePayload),
         })
           .then((res) => (res.ok ? { ok: true } : { ok: false, err: `Relay HTTP ${res.status}` }))
           .catch((e: unknown) => ({ ok: false, err: e instanceof Error ? e.message : 'Relay send failed' })),
@@ -1012,6 +1338,34 @@ export class VerdantStitchSyncClient {
    * (public for deterministic unit testing of forged/tampered/non-member refusals).
    */
   async ingestRelayMessage(payload: StitchRelayPayload): Promise<{ readonly accepted: boolean; readonly reason?: string }> {
+    if (payload.type === SUBSTRATE_PROFILE_SCHEMA && payload.profile?.prismId) {
+      const prof = payload.profile;
+      const thumb = p256KeyThumbprint(prof.publicKeyJwk);
+      const existingPin = this.pinnedKeys.get(prof.prismId);
+      if (existingPin && thumb && existingPin !== thumb) {
+        const reason = `refused: substrate profile key mismatch for ${prof.prismId}`;
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
+      if (thumb && !existingPin) {
+        this.pinnedKeys.set(prof.prismId, thumb);
+      }
+      const prevProf = this.peerProfilesMap.get(prof.prismId);
+      if (!prevProf || prof.updatedAt >= prevProf.updatedAt) {
+        this.peerProfilesMap.set(prof.prismId, prof);
+      }
+      const myIds = new Set(this.bootedRoot?.linked ?? (this.identity ? [this.identity.prismId] : []));
+      if (!myIds.has(prof.prismId)) {
+        this.peersMap.set(prof.prismId, {
+          prismId: prof.prismId,
+          role: prof.kind ?? 'agent',
+          label: prof.label || prof.prismId,
+          ...(prof.hpkePublicKey ? { hpkePublicKey: prof.hpkePublicKey } : {}),
+        });
+      }
+      this.emit();
+      return { accepted: true };
+    }
     if (payload.type === 'verdant/identity-presence/1' && payload.device?.prismId) {
       const dev = payload.device;
       const thumb = p256KeyThumbprint(dev.publicKeyJwk);
@@ -1099,10 +1453,15 @@ export class VerdantStitchSyncClient {
       const list = this.eventsMap.get(ev.threadId) ?? [];
       if (!list.some((x) => x.id === ev.id)) {
         list.push(ev);
+        list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         this.eventsMap.set(ev.threadId, list);
       }
       if (thread) {
-        this.threadsMap.set(ev.threadId, { ...thread, updatedAt: ev.at });
+        const latestAt = list.length > 0 ? list[list.length - 1].at : ev.at;
+        this.threadsMap.set(ev.threadId, {
+          ...thread,
+          updatedAt: latestAt >= thread.updatedAt ? latestAt : thread.updatedAt,
+        });
       }
       if (ev.kind === 'frame-update') {
         this.emit({ lastFrameUpdate: ev });
@@ -1125,7 +1484,7 @@ export class VerdantStitchSyncClient {
     readonly participants: readonly StitchParticipant[];
   }): Promise<{ readonly ok: boolean; readonly thread?: StitchThread; readonly error?: string }> {
     const cfg = this.snapshot.config;
-    if (!cfg) return { ok: false, error: 'Connect your Identity Stream first.' };
+    const id = await this.ensureIdentity(cfg?.handle || 'owner');
     const now = new Date().toISOString();
     const cardinality: StitchThreadCardinality =
       params.participants.length <= 1
@@ -1147,13 +1506,13 @@ export class VerdantStitchSyncClient {
       updatedAt: now,
     };
     try {
-      const res = await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ type: 'verdant/thread-created/1', thread }),
+      const pub = await this.publishToTransports(cfg, id, {
+        type: 'verdant/thread-created/1',
+        thread,
       });
-      if (!res.ok) return { ok: false, error: `Relay rejected thread creation (HTTP ${res.status})` };
+      if (!pub.ok) return { ok: false, error: pub.error ?? 'Thread creation failed.' };
       await this.ingestRelayMessage({ type: 'verdant/thread-created/1', thread });
+      void this.persistEncryptedArchive();
       return { ok: true, thread };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Thread creation failed.' };
@@ -1194,15 +1553,15 @@ export class VerdantStitchSyncClient {
     thread: StitchThread,
   ): Promise<{ readonly ok: boolean; readonly error?: string }> {
     const cfg = this.snapshot.config;
-    if (!cfg) return { ok: false, error: 'Connect your Identity Stream first.' };
+    const id = await this.ensureIdentity(cfg?.handle || 'owner');
     try {
-      const res = await fetch(`${cfg.relayUrl}/${encodeURIComponent(cfg.syncTopic)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ type: 'verdant/thread-updated/1', thread }),
+      const pub = await this.publishToTransports(cfg, id, {
+        type: 'verdant/thread-updated/1',
+        thread,
       });
-      if (!res.ok) return { ok: false, error: `Relay rejected thread update (HTTP ${res.status})` };
+      if (!pub.ok) return { ok: false, error: pub.error ?? 'Thread update failed.' };
       await this.ingestRelayMessage({ type: 'verdant/thread-updated/1', thread });
+      void this.persistEncryptedArchive();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Thread update failed.' };
@@ -1217,8 +1576,7 @@ export class VerdantStitchSyncClient {
     readonly senderOverride?: { readonly prismId: string; readonly kind: 'human' | 'agent' };
   }): Promise<{ readonly ok: boolean; readonly error?: string; readonly event?: StitchThreadEvent }> {
     const cfg = this.snapshot.config;
-    if (!cfg) return { ok: false, error: 'Connect your Identity Stream first.' };
-    const id = await this.ensureIdentity(cfg.handle);
+    const id = await this.ensureIdentity(cfg?.handle || 'owner');
     const thread = this.threadsMap.get(params.threadId);
     const unsigned = {
       schema: 'verdant/thread-event/1' as const,
@@ -1243,8 +1601,9 @@ export class VerdantStitchSyncClient {
 
     try {
       const pub = await this.publishToTransports(cfg, id, { type: 'verdant/thread-event/1', event });
-      if (!pub.ok) return { ok: false, error: pub.error ?? 'Relay rejected message' };
+      if (!pub.ok) return { ok: false, error: pub.error ?? 'Message send failed.' };
       await this.ingestRelayMessage({ type: 'verdant/thread-event/1', event });
+      void this.persistEncryptedArchive();
       return { ok: true, event };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Send failed.' };

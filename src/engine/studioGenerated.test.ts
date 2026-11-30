@@ -31,6 +31,13 @@ import {
 } from './verdantPushClient';
 import * as HistoryKappa from '../generated/studio/history-kappa.mjs';
 import { verifyEnvelope as studioVerifyEnvelope } from '../generated/studio/history-envelope.mjs';
+import {
+  ENCRYPTED_CHAT_SCHEMA,
+  loadEncryptedChatArchive,
+  openChatPayload,
+  saveEncryptedChatArchive,
+  sealChatPayload,
+} from './verdantEncryptedChat';
 
 function makeMemoryCustody(): RootCustodyStore & { readonly map: Map<string, RootIdentityRecord> } {
   const map = new Map<string, RootIdentityRecord>();
@@ -593,5 +600,149 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
     );
     assert.equal(checked.historyKappa, k1.historyKappa);
     assert.equal(checked.samePack, false);
+  });
+
+  it('seals/opens end-to-end HPKE encrypted chat with zero plaintext leak, paginates custody_status <= 8KB, migrates plaintext history, and gates verdant_ui_publish on human approval', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-v017-cutover-'));
+    try {
+      // 1. HPKE multi-recipient encrypted chat + encrypted archive roundtrip
+      const alexRoot = await bootBrowserRootIdentity({
+        custody: makeMemoryCustody(),
+        legacy: makeMemoryLegacy(),
+        slug: 'alex',
+      });
+      const geminiRoot = await bootBrowserRootIdentity({
+        custody: makeMemoryCustody(),
+        legacy: makeMemoryLegacy(),
+        slug: 'gemini',
+      });
+      const strangerRoot = await bootBrowserRootIdentity({
+        custody: makeMemoryCustody(),
+        legacy: makeMemoryLegacy(),
+        slug: 'stranger',
+      });
+
+      const secretText = 'top-secret-encrypted-coordination-message-999';
+      const sealed = await sealChatPayload({
+        threadId: 'thr-encrypted-1',
+        senderPrismId: alexRoot.prismId,
+        innerPayload: { type: 'verdant/thread-event/1', body: secretText },
+        recipientHpkeKeys: {
+          [alexRoot.prismId]: alexRoot.keys.hpke.x!,
+          [geminiRoot.prismId]: geminiRoot.keys.hpke.x!,
+        },
+      });
+      assert.equal(sealed.schema, ENCRYPTED_CHAT_SCHEMA);
+      assert.equal(JSON.stringify(sealed).includes(secretText), false);
+
+      const openedByAlex = await openChatPayload<{ body: string }>({
+        sealed,
+        recipientPrismIds: alexRoot.linked,
+        hpkePrivateJwk: alexRoot.keys.hpke,
+      });
+      const openedByGemini = await openChatPayload<{ body: string }>({
+        sealed,
+        recipientPrismIds: geminiRoot.linked,
+        hpkePrivateJwk: geminiRoot.keys.hpke,
+      });
+      const openedByStranger = await openChatPayload<{ body: string }>({
+        sealed,
+        recipientPrismIds: strangerRoot.linked,
+        hpkePrivateJwk: strangerRoot.keys.hpke,
+      });
+      assert.equal(openedByAlex?.body, secretText);
+      assert.equal(openedByGemini?.body, secretText);
+      assert.equal(openedByStranger, null);
+
+      await saveEncryptedChatArchive('test-archive', { secretText }, alexRoot.keys.hpke.x!);
+      const loaded = await loadEncryptedChatArchive<{ secretText: string }>('test-archive', alexRoot.keys.hpke);
+      assert.equal(loaded?.secretText, secretText);
+
+      // 2. Paginated verdant_custody_status <= 8KB across 60 capsules + verdant_history_migrate + verdant_ui_publish gate
+      const custodyDir = join(tmp, 'custody');
+      mkdirSync(custodyDir, { recursive: true });
+      for (let i = 0; i < 60; i += 1) {
+        const kappa = createHash('sha256').update(`cap-${i}`).digest('hex');
+        const dir = join(custodyDir, kappa);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          join(dir, 'pin.json'),
+          JSON.stringify({
+            spec: 'verdant/git-history-pin/2',
+            name: `stitch://verdant/repo-${String(i).padStart(2, '0')}`,
+            capsuleKappa: kappa,
+            capsuleByteLen: 1024 + i,
+            dataShardsK: 4,
+            totalShardsN: 8,
+          }),
+        );
+      }
+
+      const runtime = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: join(tmp, 'mcp'),
+        custodyDir,
+        followedMailboxes: [],
+      });
+      try {
+        const page1 = await runtime.callTool('verdant_custody_status', { limit: 20, offset: 0 });
+        assert.equal(page1.isError, false);
+        assert.ok(Buffer.byteLength(page1.content[0].text, 'utf8') <= 8192);
+        const p1 = JSON.parse(page1.content[0].text) as {
+          totalPackages: number;
+          nextOffset: number | null;
+          packages: unknown[];
+        };
+        assert.equal(p1.totalPackages, 60);
+        assert.equal(p1.packages.length, 20);
+        assert.equal(p1.nextOffset, 20);
+
+        const filtered = await runtime.callTool('verdant_custody_status', { query: 'repo-42' });
+        assert.equal(filtered.isError, false);
+        assert.equal(JSON.parse(filtered.content[0].text).totalPackages, 1);
+
+        // Migrate plaintext threads into encrypted STCH2_RS custody archive
+        const thr = JSON.parse(
+          (await runtime.callTool('verdant_thread_create', { title: 'Migrate Me', cardinality: 'self' }))
+            .content[0].text,
+        ).thread as { id: string };
+        await runtime.callTool('verdant_thread_send', {
+          threadId: thr.id,
+          kind: 'message',
+          body: 'bootstrap plaintext message to archive',
+        });
+        const migRes = await runtime.callTool('verdant_history_migrate', { publishCleanProfile: false });
+        assert.equal(migRes.isError, false);
+        const mig = JSON.parse(migRes.content[0].text) as {
+          archiveKappa: string;
+          threadCount: number;
+          eventCount: number;
+        };
+        assert.equal(mig.threadCount, 1);
+        assert.equal(mig.eventCount, 1);
+        assert.match(mig.archiveKappa, /^[0-9a-f]{64}$/);
+
+        // Agent self-approval MUST be refused by verdant_ui_publish (ERR_MISSING_GRANT)
+        const selfApproval = JSON.parse(
+          (
+            await runtime.callTool('verdant_thread_send', {
+              threadId: thr.id,
+              kind: 'approval',
+              body: 'agent self-approval',
+            })
+          ).content[0].text,
+        ).event as { id: string };
+        const refusedPub = await runtime.callTool('verdant_ui_publish', {
+          approvalEventId: selfApproval.id,
+          dryRun: true,
+        });
+        assert.equal(refusedPub.isError, true);
+        assert.match(refusedPub.content[0].text, /ERR_MISSING_GRANT/);
+      } finally {
+        runtime.dispose();
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
