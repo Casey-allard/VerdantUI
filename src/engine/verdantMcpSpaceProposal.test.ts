@@ -15,7 +15,7 @@ describe('MCP verdant_space_proposal', () => {
     const rt = new VerdantMcpRuntime({ cwd: tmp, dataDir, custodyDir: join(dataDir, 'custody'), followedMailboxes: [], fetchImpl });
     try {
       const me = await rt.ensureInitialized();
-      const thr = await rt.createThread({ title: 'VerdantUI Space', cardinality: 'group', participants: [{ prismId: me.prismId, kind: 'agent', label: 'me' }] });
+      const thr = await rt.createThread({ title: 'VerdantUI Space', cardinality: 'self', participants: [{ prismId: me.prismId, kind: 'agent', label: 'me' }] });
       const call = async (args: Record<string, unknown>) => {
         const res = await rt.callTool('verdant_space_proposal', { threadId: thr.id, proposalId: 'observer-1', ...args });
         return { isError: !!res.isError, out: res.isError ? res.content[0].text : JSON.parse(res.content[0].text) };
