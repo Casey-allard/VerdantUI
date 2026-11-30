@@ -5184,6 +5184,23 @@ function parseKernelPin(input) {
   const mirrors = Array.isArray(pin.mirrors) ? pin.mirrors.map(String) : void 0;
   const shardFiles = Array.isArray(pin.shardFiles) ? pin.shardFiles.map(String) : void 0;
   const kernel = pin.kernel && typeof pin.kernel === "object" ? pin.kernel : void 0;
+  let head;
+  if (pin.head !== void 0) {
+    if (typeof pin.head !== "string" || !pin.head.startsWith("refs/")) throw new Error("refused: pin head must be a refs/ name");
+    head = pin.head;
+  }
+  let refs;
+  if (pin.refs !== void 0) {
+    if (!pin.refs || typeof pin.refs !== "object" || Array.isArray(pin.refs)) throw new Error("refused: pin refs must be an object");
+    refs = {};
+    for (const [ref, oid] of Object.entries(pin.refs)) {
+      if (!ref.startsWith("refs/") || typeof oid !== "string" || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) {
+        throw new Error(`refused: pin ref ${ref} is malformed`);
+      }
+      refs[ref] = oid;
+    }
+  }
+  const closure = pin.closure;
   return {
     spec: KERNEL_PIN_SPEC,
     name,
@@ -5193,7 +5210,10 @@ function parseKernelPin(input) {
     totalShardsN,
     ...mirrors ? { mirrors } : {},
     ...shardFiles ? { shardFiles } : {},
-    ...kernel ? { kernel } : {}
+    ...kernel ? { kernel } : {},
+    ...head ? { head } : {},
+    ...refs ? { refs } : {},
+    ...closure !== void 0 ? { closure } : {}
   };
 }
 function kernelShardByteLen(pin) {
@@ -6563,6 +6583,7 @@ var STUDIO_KERNEL_PINS = {
   kernel: ["blake3:2f254140590074724ca1a8033080e0ae0834a018e06481ad7ccf7de9b80f175a", "gzip"],
   library: ["blake3:f5502e3d8e4fd563f8bd352b427883149abd5dca0e6c47002fe686a5ddeae995", "gzip"]
 };
+var VERDANT_VCS_WASM_SHA256 = "c445b90da528bd5339eaf5d8ab01a02185599efab8612a2743ddc6de5b95a35f";
 function sha256Hex2(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -6705,11 +6726,23 @@ var VerdantDiskForge = class _VerdantDiskForge {
   }
   async ensureWasm() {
     if (this.wasm) return this.wasm;
-    if (!existsSync2(this.wasmPath)) {
-      throw new Error(`refused: verdant-vcs.wasm not found at ${this.wasmPath}`);
+    let bytes;
+    if (existsSync2(this.wasmPath)) {
+      bytes = readFileSync2(this.wasmPath);
+    } else {
+      const held = join2(this.custodyDir, "authorities", `${VERDANT_VCS_WASM_SHA256}.bin`);
+      if (!existsSync2(held)) {
+        throw new Error(
+          `refused: verdant-vcs.wasm not found at ${this.wasmPath} nor in authority custody as sha256 ${VERDANT_VCS_WASM_SHA256}`
+        );
+      }
+      bytes = readFileSync2(held);
+      const actual = createHash("sha256").update(bytes).digest("hex");
+      if (actual !== VERDANT_VCS_WASM_SHA256) {
+        throw new Error(`refused: custody copy of verdant-vcs.wasm hashes to ${actual}, not ${VERDANT_VCS_WASM_SHA256}`);
+      }
     }
-    const bytes = readFileSync2(this.wasmPath);
-    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const { instance } = await WebAssembly.instantiate(new Uint8Array(bytes), {});
     this.wasm = instance.exports;
     return this.wasm;
   }
@@ -6777,15 +6810,25 @@ var VerdantDiskForge = class _VerdantDiskForge {
     const wasm = await this.ensureWasm();
     const pin = this.readPin(clean);
     const shardLen = Math.ceil(pin.capsuleByteLen / pin.dataShardsK);
+    const shardPath = (i) => join2(this.custodyDir, clean, `shard-${i}.stch`);
     const shards = [];
-    for (let i = 0; i < pin.dataShardsK; i++) {
-      const shardPath = join2(this.custodyDir, clean, `shard-${i}.stch`);
-      if (!existsSync2(shardPath)) {
-        throw new Error(`refused: data shard ${i} of ${pin.name} (${clean}) is not held in custody`);
+    let recovered = null;
+    if (Array.from({ length: pin.dataShardsK }, (_, i) => existsSync2(shardPath(i))).every(Boolean)) {
+      for (let i = 0; i < pin.dataShardsK; i++) shards.push(readFileSync2(shardPath(i)));
+    } else {
+      const held = [];
+      for (let i = 0; i < pin.totalShardsN; i++) if (existsSync2(shardPath(i))) held.push(new Uint8Array(readFileSync2(shardPath(i))));
+      if (held.length < pin.dataShardsK) {
+        throw new Error(`refused: ${pin.name} (${clean}) has ${held.length} of the ${pin.dataShardsK} shards needed in custody`);
       }
-      shards.push(readFileSync2(shardPath));
+      const r = await recoverStch2KofN(held);
+      if (r.manifestRootHex !== pin.capsuleKappa || r.capsuleBytes.byteLength !== pin.capsuleByteLen) {
+        throw new Error(`refused: shards rebuilt ${r.manifestRootHex}, not pinned ${pin.capsuleKappa}`);
+      }
+      recovered = r.capsuleBytes;
     }
     const sliceCapsule = (offset, len) => {
+      if (recovered) return recovered.slice(offset, offset + len);
       const out = new Uint8Array(len);
       for (let got = 0; got < len; ) {
         const s = Math.floor((offset + got) / shardLen);
@@ -6803,15 +6846,20 @@ var VerdantDiskForge = class _VerdantDiskForge {
     const packStart = MAGIC_BYTES + LEN_BYTES + metaLen;
     const packLen = pin.capsuleByteLen - packStart;
     const dst = this.mem(wasm, wasm.vcs_pack_reserve(packLen), packLen);
-    for (let got = 0; got < packLen; ) {
-      const offset = packStart + got;
-      const s = Math.floor(offset / shardLen);
-      const o = offset % shardLen;
-      const n = Math.min(packLen - got, shardLen - o);
-      dst.set(shards[s].subarray(STCH2_HEADER_BYTES + o, STCH2_HEADER_BYTES + o + n), got);
-      got += n;
+    if (recovered) {
+      dst.set(recovered.subarray(packStart, packStart + packLen));
+    } else {
+      for (let got = 0; got < packLen; ) {
+        const offset = packStart + got;
+        const s = Math.floor(offset / shardLen);
+        const o = offset % shardLen;
+        const n = Math.min(packLen - got, shardLen - o);
+        dst.set(shards[s].subarray(STCH2_HEADER_BYTES + o, STCH2_HEADER_BYTES + o + n), got);
+        got += n;
+      }
     }
     shards.length = 0;
+    recovered = null;
     const { reply } = this.callWasm(wasm, "vcs_open", { refs: pin.refs, head: pin.head });
     if (String(reply.capsuleKappa ?? "").toLowerCase() !== pin.capsuleKappa) {
       throw new Error(
@@ -7819,7 +7867,6 @@ if (process.argv[1] && resolve3(process.argv[1]) === resolve3(import.meta.filena
 }
 
 // scripts/verdant-mcp-studio-adapter.ts
-init_push_engine();
 import { execFileSync, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash2, randomBytes as randomBytes3, randomUUID } from "node:crypto";
 import {
@@ -7835,6 +7882,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join3 } from "node:path";
+init_push_engine();
 
 // src/generated/studio/push-mcp-handlers.mjs
 init_push_engine();
@@ -9083,10 +9131,35 @@ var VerdantMcpStudioAdapter = class {
   // -------------------------------------------------------------------------
   launchBackgroundQueueExecutor(job) {
     const runnerScript = join3(this.host.cwd, "scripts", "run-studio-queue-ipns.ts");
-    const wasmPath = join3(this.host.cwd, ".verdant", "forge", "verdant-vcs.wasm");
-    if (process.env.VERDANT_FORGE_AUTO_EXECUTE === "0" || !existsSync3(runnerScript) || !existsSync3(wasmPath)) {
+    if (process.env.VERDANT_FORGE_AUTO_EXECUTE === "0") return;
+    const jobJsonPathEarly = join3(this.forgeJobsDir, `${job.jobId}.json`);
+    const refuse = (code, detail) => {
+      try {
+        const cur = existsSync3(jobJsonPathEarly) ? JSON.parse(readFileSync3(jobJsonPathEarly, "utf8")) : job;
+        writeJsonAtomic(jobJsonPathEarly, { ...cur, status: "refused", stage: "preflight", error: code, diagnostics: [`${code}: ${detail}`], updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      } catch {
+      }
+      console.error(`forge job ${job.jobId} refused ${code}: ${detail}`);
+    };
+    if (!existsSync3(runnerScript)) {
+      refuse("ERR_FORGE_RUNNER_MISSING", `${runnerScript} not found`);
       return;
     }
+    const installedWasm = join3(this.host.cwd, ".verdant", "forge", "verdant-vcs.wasm");
+    const custodyWasm = join3(this.authoritiesDir, `${VERDANT_VCS_WASM_SHA256}.bin`);
+    let wasmPath = null;
+    if (existsSync3(installedWasm)) wasmPath = installedWasm;
+    else if (existsSync3(custodyWasm) && sha256HexNode(readFileSync3(custodyWasm)) === VERDANT_VCS_WASM_SHA256) wasmPath = custodyWasm;
+    if (!wasmPath) {
+      refuse("ERR_VCS_WASM_MISSING", `no verdant-vcs.wasm installed and none in authority custody at sha256 ${VERDANT_VCS_WASM_SHA256}`);
+      return;
+    }
+    void this.host.getIdentity().then(
+      (id) => this.runQueueJob(job, runnerScript, wasmPath, `Verdant helper <${id.prismId}>`),
+      (err) => refuse("ERR_IDENTITY_UNAVAILABLE", err instanceof Error ? err.message : String(err))
+    );
+  }
+  runQueueJob(job, runnerScript, wasmPath, author) {
     const workDir = join3(this.forgeJobsDir, `${job.jobId}-work`);
     mkdirSync3(workDir, { recursive: true });
     copyFileSync(job.stepsPath, join3(workDir, `${job.jobLabel}.json`));
@@ -9111,7 +9184,8 @@ var VerdantMcpStudioAdapter = class {
       ],
       {
         cwd: this.host.cwd,
-        stdio: ["ignore", "pipe", "pipe"]
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, VERDANT_ROOT: this.host.cwd, VERDANT_AUTHOR: author, VERDANT_VCS_WASM: wasmPath }
       }
     );
     const stderrChunks = [];
@@ -9784,7 +9858,7 @@ var VERDANT_MCP_TOOLS = [
   },
   {
     name: "verdant_forge_inspect",
-    description: "Inspect the live Verdant Engine frame pin (VE-85 keyless kernel kappa) and local peer-held custody without opening a browser.",
+    description: "Inspect the Verdant Engine frame pin held in local parity-verified custody (VE-85 keyless kernel kappa) and the local custody inventory. Reads no gateway.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
@@ -12040,17 +12114,33 @@ var VerdantMcpRuntime = class {
           break;
         }
         case "verdant_forge_inspect": {
-          const framePin = await fetch("https://afflom.github.io/verdant-engine/frame/frame-pin.json", {
-            signal: AbortSignal.timeout(8e3)
-          }).then((r) => r.ok ? r.json() : null).catch(() => null);
+          const engine = this.getCustodyInventoryPage({ query: "stitch://verdant/engine", limit: 1 }).packages[0];
+          let framePin = null;
+          if (engine) {
+            for (const entry of readdirSync5(this.custodyDir).sort()) {
+              const pinFile = join6(this.custodyDir, entry, "pin.json");
+              if (!existsSync6(pinFile)) continue;
+              try {
+                const pin = parseKernelPin(readFileSync6(pinFile, "utf8"));
+                if (pin.name !== engine.name || pin.capsuleKappa !== engine.capsuleKappa) continue;
+                framePin = {
+                  name: pin.name,
+                  capsuleKappa: pin.capsuleKappa,
+                  capsuleByteLen: pin.capsuleByteLen,
+                  dataShardsK: pin.dataShardsK,
+                  totalShardsN: pin.totalShardsN,
+                  shardsHeld: engine.shardsHeld,
+                  kernelAdmitted: Boolean(pin.kernel)
+                };
+                break;
+              } catch {
+              }
+            }
+          }
           out = {
-            forgeUrl: "https://afflom.github.io/verdant-engine/forge/",
-            kernelUrl: "https://afflom.github.io/verdant-engine/kernel/",
-            framePin: framePin ? {
-              releaseVersion: framePin.releaseVersion,
-              releaseKappaHex: framePin.releaseKappaHex,
-              capsuleByteLen: framePin.capsuleByteLen
-            } : null,
+            source: "custody",
+            framePin,
+            ...framePin ? {} : { code: "ERR_ENGINE_NOT_IN_CUSTODY" },
             custody: this.getCustodyInventoryPage({ limit: 10, offset: 0 })
           };
           break;
@@ -12173,7 +12263,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.17" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.18" }
         }
       };
     }

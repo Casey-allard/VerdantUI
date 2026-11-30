@@ -1,11 +1,11 @@
 {
   "schema": "verdant-ui/live-bundle/1",
-  "rev": "b50d369292d5",
-  "version": "0.18.17",
+  "rev": "afe5ff6edc0a",
+  "version": "0.18.18",
   "commit": "local",
-  "kernelKappa": "a8f5fe70f69bb8d8b9f35998d1287344705e6fe009f455249517512b5c43c684",
-  "entryJs": "./assets/appEntry-COpYFsTC.js",
-  "entryJsSha256": "66b521efa2319b44f662318ef76cd1dd0a9ee3cfff6f33b71858f860740bbf74",
+  "kernelKappa": "1b4ecc8b53ed09153c0ab2075a273c372177a9920f906be6103b877c6d2b1b63",
+  "entryJs": "./assets/appEntry-DHB_GWSb.js",
+  "entryJsSha256": "48a554c90ea4e5c02d53ef8e6cfcf0d28a18bc64602b5ed7ac957b1ad587250d",
   "entryCss": [
     "./assets/appEntry-BGBjVzu3.css"
   ],
@@ -14,11 +14,11 @@
   },
   "workerSha256": "0d6eb8b3e6e17c608d6460eee81c388ab66a44aa41ada29ce61fc19842ef3515",
   "precacheManifest": "./precache-manifest.json",
-  "builtAt": "2026-11-30T21:54:08.121Z",
+  "builtAt": "2026-11-30T22:10:00.997Z",
   "mcp": {
     "path": "./mcp/verdant-mcp.mjs",
-    "sha256": "746e9a7740167c551b5980fbe122be762e10304ce638b9c22828c1acf371eafa",
-    "bytes": 511670,
+    "sha256": "67c5f5eec02af130d43a82951e3c304dc9d988331d0352c6f2ea7ad7b576ea3c",
+    "bytes": 516057,
     "shimPath": "./mcp/verdant-mcp-shim.mjs",
     "shimSha256": "f2a175bf25cea22d225a0e22754e321aef431fe885336d37ed9cc723a6ddfb93"
   }
