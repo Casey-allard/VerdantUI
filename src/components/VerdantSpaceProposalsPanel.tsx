@@ -17,6 +17,7 @@ import {
 import {
   STEWARD_BOOTSTRAP_SCHEMA,
   STEWARD_ENROLLMENT_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA,
   foldStewardship,
   stewardsOf,
 } from '../engine/verdantStewardship';
@@ -35,8 +36,9 @@ export const VerdantSpaceProposalsPanel: FC = () => {
   const [note, setNote] = useState<string | null>(null);
   const [context, setContext] = useState('');
   const [work, setWork] = useState('');
+  const [thresholdDraft, setThresholdDraft] = useState<Record<string, string>>({});
 
-  const { proposals, stewardship, threadOf, spaceThread } = useMemo(() => {
+  const { proposals, stewardship, threadOf, roots, spaceThread } = useMemo(() => {
     const threadOf = new Map<string, string>();
     const events = Object.entries(snap.eventsByThread).flatMap(([threadId, evs]) =>
       evs.map((e) => {
@@ -53,11 +55,15 @@ export const VerdantSpaceProposalsPanel: FC = () => {
     const boot = events.find(
       (e) => (e.data as { schema?: unknown } | undefined)?.schema === STEWARD_BOOTSTRAP_SCHEMA && roots.has(e.senderPrismId),
     );
-    return { proposals, stewardship, threadOf, spaceThread: boot ? threadOf.get(boot.id) ?? null : null };
+    const firstProposalThread = proposals.length ? threadOf.get(proposals[0]!.revisions[0]!.eventId) ?? null : null;
+    return { proposals, stewardship, threadOf, roots, spaceThread: boot ? threadOf.get(boot.id) ?? null : firstProposalThread };
   }, [snap]);
 
   const me = snap.localPrismId;
   const contexts = [...new Set(stewardship.grants.filter((g) => !g.revokedAt).map((g) => g.context))].sort();
+  // Contexts that proposals name but nobody stewards yet: a trusted release root may bootstrap them.
+  const unstewarded = [...new Set(proposals.map((p) => p.context).filter((c) => c && !contexts.includes(c)))].sort();
+  const isRoot = !!me && roots.has(me);
 
   const send = async (key: string, threadId: string | null | undefined, body: string, data: Record<string, unknown>) => {
     if (!threadId) {
@@ -140,6 +146,19 @@ export const VerdantSpaceProposalsPanel: FC = () => {
 
       <section aria-label="Stewards" className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Stewards</h2>
+        {isRoot && unstewarded.length > 0 && (
+          <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200">
+            <p>No one stewards {unstewarded.join(', ')} yet. As a signer this build trusts for releases, you can declare yourself their first steward. It covers only these contexts.</p>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void send('boot', spaceThread, `Bootstrap steward declaration for ${unstewarded.join(', ')}`, { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: unstewarded })}
+              className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              <PenLine className="h-3.5 w-3.5" /> Declare myself first steward of {unstewarded.join(', ')}
+            </button>
+          </div>
+        )}
         {contexts.length === 0 ? (
           <p className="text-sm text-slate-500">No stewards are recorded in a thread you are a member of.</p>
         ) : (
@@ -148,6 +167,26 @@ export const VerdantSpaceProposalsPanel: FC = () => {
               <li key={c} className="text-xs text-slate-700 dark:text-slate-200">
                 <span className="font-semibold">{c}</span>: {stewardsOf(stewardship.grants, c, Date.now()).join(', ')}
                 {stewardship.thresholds[c] !== undefined ? ` · ${stewardship.thresholds[c]} to sign` : ' · threshold not recorded'}
+                {me && stewardsOf(stewardship.grants, c, Date.now()).includes(me) && (
+                  <span className="ml-2 inline-flex items-center gap-1">
+                    <input
+                      aria-label={`Signatures required for ${c}`}
+                      inputMode="numeric"
+                      value={thresholdDraft[c] ?? ''}
+                      onChange={(e) => setThresholdDraft((d) => ({ ...d, [c]: e.target.value }))}
+                      placeholder="signers"
+                      className="h-6 w-16 rounded border border-slate-300 bg-white px-1 text-[11px] dark:border-slate-600 dark:bg-[#141B26]"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy !== null || !/^[1-9][0-9]*$/.test(thresholdDraft[c] ?? '')}
+                      onClick={() => void send(`t:${c}`, spaceThread, `Signing threshold for ${c}: ${thresholdDraft[c]}`, { schema: STEWARD_THRESHOLD_SCHEMA, context: c, threshold: Number(thresholdDraft[c]) })}
+                      className="h-6 rounded border border-slate-300 px-2 text-[11px] font-semibold disabled:opacity-50 dark:border-slate-600"
+                    >
+                      Record threshold
+                    </button>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
