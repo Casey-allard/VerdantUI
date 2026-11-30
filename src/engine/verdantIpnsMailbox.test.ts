@@ -76,3 +76,89 @@ describe('VerdantIpnsMailboxClient (browser + MCP public-IPFS IPNS V2 + prev cat
     assert.equal(poll2.envelopes.length, 0);
   });
 });
+
+import { describe as describeCdn, it as itCdn } from 'node:test';
+import assertCdn from 'node:assert/strict';
+import { ipnsRecordReadUrl, IPNS_READ_VIA_BROWSER, IPNS_READ_VIA_HOST } from './verdantGatewayRegistry';
+
+describeCdn('IPNS record reads keep browser and host CDN cache entries apart', () => {
+  itCdn('browsers read under ?via=verdantui and hosts under ?via=verdant-mcp, never the bare path', () => {
+    const name = 'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun';
+    assertCdn.equal(
+      ipnsRecordReadUrl('https://delegated-ipfs.dev/', name),
+      `https://delegated-ipfs.dev/routing/v1/ipns/${name}?via=${IPNS_READ_VIA_BROWSER}`,
+    );
+    assertCdn.equal(
+      ipnsRecordReadUrl('https://delegated-ipfs.dev', name, IPNS_READ_VIA_HOST),
+      `https://delegated-ipfs.dev/routing/v1/ipns/${name}?via=${IPNS_READ_VIA_HOST}`,
+    );
+    assertCdn.notEqual(IPNS_READ_VIA_BROWSER, IPNS_READ_VIA_HOST);
+  });
+});
+
+import { VerdantIpnsMailboxClient as GuardClient } from './verdantIpnsMailbox';
+import { createEd25519IpnsKeypair as guardKeypair } from './verdantOpenTransport';
+import { createPrismIdentity as guardIdentity } from './stitchKernelCustody';
+
+describeCdn('lastSeqByPeer guard: an unfinished prev walk is resumed, never skipped', () => {
+  itCdn('recovers every envelope on the next poll after a prev part could not be read', async () => {
+    const records = new Map<string, Uint8Array>();
+    let failPartReads = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const name = decodeURIComponent((url.split('/routing/v1/ipns/')[1] ?? '').split('?')[0]);
+      if (init?.method === 'PUT') {
+        records.set(name, new Uint8Array(init.body as Uint8Array));
+        return new Response(null, { status: 200 });
+      }
+      if (name !== mailboxName && failPartReads > 0) {
+        failPartReads -= 1;
+        throw new TypeError('Failed to fetch');
+      }
+      const held = records.get(name);
+      if (!held) return new Response(null, { status: 404 });
+      return new Response(Buffer.from(held), { status: 200, headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' } });
+    };
+    const sender = await guardIdentity({ slug: 'afflom', carrier: 'browser' });
+    const kp = await guardKeypair();
+    const mailboxName = kp.ipnsName;
+    const publisher = new GuardClient({
+      routingUrl: 'https://mock-ipns.test',
+      fetchImpl: mockFetch,
+      initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: kp, sequence: 0 },
+    });
+    for (let i = 1; i <= 6; i += 1) {
+      await publisher.publishEnvelope(sender, { destinationKeyId: 'thr-ea625339b348', payload: { i } });
+    }
+    const reader = new GuardClient({ routingUrl: 'https://mock-ipns.test', fetchImpl: mockFetch });
+    // Envelopes 6 and 5 are read, then the part holding envelope 4 fails once.
+    failPartReads = 0;
+    const first = await (async () => {
+      let calls = 0;
+      const orig = mockFetch;
+      const flaky: typeof fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const name = decodeURIComponent((url.split('/routing/v1/ipns/')[1] ?? '').split('?')[0]);
+        if (name !== mailboxName && !init?.method) {
+          calls += 1;
+          if (calls === 2) throw new TypeError('Failed to fetch');
+        }
+        return orig(input, init);
+      };
+      (reader as unknown as { fetchImpl: typeof fetch }).fetchImpl = flaky;
+      return reader.pollPeerMailbox(mailboxName);
+    })();
+    assertCdn.equal(first.envelopes.length, 2);
+    assertCdn.ok(first.refused.length > 0);
+    (reader as unknown as { fetchImpl: typeof fetch }).fetchImpl = mockFetch;
+    const second = await reader.pollPeerMailbox(mailboxName);
+    assertCdn.equal(second.envelopes.length, 4);
+    assertCdn.equal(second.refused.length, 0);
+    assertCdn.deepEqual(
+      [...first.envelopes, ...second.envelopes].map((e) => (e.payload as { i: number }).i).sort((a, b) => a - b),
+      [1, 2, 3, 4, 5, 6],
+    );
+    const third = await reader.pollPeerMailbox(mailboxName);
+    assertCdn.equal(third.envelopes.length, 0);
+  });
+});

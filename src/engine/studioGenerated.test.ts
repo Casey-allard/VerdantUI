@@ -193,7 +193,7 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
     const records = new Map<string, Uint8Array>();
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      const name = decodeURIComponent(url.split('/routing/v1/ipns/')[1] ?? '');
+      const name = decodeURIComponent((url.split('/routing/v1/ipns/')[1] ?? '').split('?')[0]);
       if (init?.method === 'PUT') {
         const body = init.body as Uint8Array;
         records.set(name, new Uint8Array(body));

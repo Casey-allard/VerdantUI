@@ -34,7 +34,7 @@ import {
   type Ed25519IpnsKeypair,
   type VerifiedIpnsV2Record,
 } from './verdantOpenTransport';
-import { raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
+import { ipnsRecordReadUrl, raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
 import {
   bootBrowserRootIdentity,
   updateRootMailboxProgress,
@@ -65,8 +65,8 @@ export const DEFAULT_ANCHOR_IPNS_MAILBOXES: ReadonlyArray<{
   },
   {
     label: 'Codex MCP',
-    prismId: 'prism:agent-adaa9c23',
-    ipnsName: 'k51qzi5uqu5dkivralmtx11d4nkrmugkdo1ib9qtqwd76nryzt9q4cvql93gil',
+    prismId: 'prism:agent-660322bf',
+    ipnsName: 'k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho',
   },
 ]);
 
@@ -154,6 +154,8 @@ export class VerdantIpnsMailboxClient {
   private readonly usesInjectedState: boolean;
   private readonly seenDigestsByPeer = new Map<string, Set<string>>();
   private readonly lastSeqByPeer = new Map<string, number>();
+  /** Where an unfinished `prev` walk stopped, per peer mailbox, so the next poll resumes it. */
+  private readonly resumePrevByPeer = new Map<string, IpnsPrevLocator>();
   private readonly cachedHeadBytesByPeer = new Map<string, Uint8Array>();
 
   constructor(opts?: {
@@ -338,7 +340,7 @@ export class VerdantIpnsMailboxClient {
       headDec = race.winner.record;
       headEmbeddedBytes = race.winner.record.embeddedBytes;
     } else {
-      const headUrl = `${this.routingUrl}/routing/v1/ipns/${encodeURIComponent(peerIpnsName)}`;
+      const headUrl = ipnsRecordReadUrl(this.routingUrl, peerIpnsName);
       // IMPORTANT: Do NOT send a `Cache-Control` request header! `delegated-ipfs.dev` rejects
       // `cache-control` in CORS preflight (204 without Access-Control-Allow-Origin), blocking
       // browser GETs. `Accept` alone is CORS-safelisted (zero preflight) and `cache: 'no-store'`
@@ -395,6 +397,10 @@ export class VerdantIpnsMailboxClient {
 
     const collected: VerdantEnvelopeV2[] = [];
     let recoveredFromPrev = 0;
+    // The head sequence is only recorded as seen once the head and its whole `prev` chain were read without a
+    // refusal; otherwise the next poll walks again (already-held digests stop the walk) instead of skipping the gap.
+    let walkComplete = true;
+    const refusedBefore = refused.length;
 
     const ingestRaw = async (rawBytes: Uint8Array, expectedDigest?: string): Promise<VerdantEnvelopeV2 | null> => {
       let parsed: unknown;
@@ -421,70 +427,86 @@ export class VerdantIpnsMailboxClient {
     };
 
     const headEnv = await ingestRaw(headEmbeddedBytes);
+    // Unbounded `prev` hash-chain walk via Studio's `walkChunk` (chunks of CHUNK=16, no 16-item cap!)
+    const maxDepth =
+      typeof opts?.maxPrevDepth === 'number' && Number.isFinite(opts.maxPrevDepth)
+        ? Math.max(0, Math.floor(opts.maxPrevDepth))
+        : Number.POSITIVE_INFINITY;
+    const base = this.routingUrl.replace(/\/+$/, '');
+    const fetchPart = async (part: IpnsPartRef): Promise<Uint8Array | null> => {
+      try {
+        const res = await this.fetchImpl(ipnsRecordReadUrl(base, part.ipns), {
+          headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+          cache: 'no-store',
+        });
+        if (!res.ok) return null;
+        const dec = await verifyAndDecodeIpnsV2Record(part.ipns, new Uint8Array(await res.arrayBuffer()));
+        return dec.ok && dec.embeddedBytes ? dec.embeddedBytes : null;
+      } catch {
+        return null;
+      }
+    };
+    let remaining = maxDepth;
+    /** Walks `prev` from `start` until a held digest, the chain's end, or a refusal (returns the refused locator). */
+    const walkFrom = async (start: IpnsPrevLocator): Promise<IpnsPrevLocator | null> => {
+      let cursor: IpnsPrevLocator | null | undefined = start;
+      const walkStore = {
+        has: async (digest: string) => seenDigests.has(digest),
+        cursor: async () => cursor,
+        commit: async (
+          _id: string,
+          events: Array<{ digest: string; envelope: VerdantEnvelopeV2 }>,
+          nextAt: IpnsPrevLocator | null,
+        ) => {
+          for (const item of events) {
+            if (!seenDigests.has(item.digest)) {
+              seenDigests.add(item.digest);
+              collected.push(item.envelope);
+              recoveredFromPrev += 1;
+            }
+          }
+          cursor = nextAt;
+        },
+      };
+      while (cursor && remaining > 0) {
+        const stepChunk = Number.isFinite(remaining) ? Math.min(CHUNK, remaining) : CHUNK;
+        const res = (await walkChunk({
+          mailbox: { id: peerIpnsName, resolveHead: async () => cursor },
+          store: walkStore,
+          fetchPart,
+          verifyEnvelope: studioVerifyEnvelope,
+          chunk: stepChunk,
+        })) as { state: 'continue' | 'stop' | 'refused'; code?: string; why?: string; kept: number };
+        if (Number.isFinite(remaining)) remaining -= res.kept;
+        if (res.state === 'refused') {
+          refused.push(`prev recovery refused (${res.code ?? 'ERR_PREV_MISMATCH'}): ${res.why ?? 'verification failed'}`);
+          walkComplete = false;
+          return cursor ?? null;
+        }
+        if (res.state === 'stop') break;
+      }
+      return null;
+    };
+
     if (headEnv) {
       collected.push(headEnv);
-
-      // Unbounded `prev` hash-chain walk via Studio's `walkChunk` (chunks of CHUNK=16, no 16-item cap!)
-      const maxDepth =
-        typeof opts?.maxPrevDepth === 'number' && Number.isFinite(opts.maxPrevDepth)
-          ? Math.max(0, Math.floor(opts.maxPrevDepth))
-          : Number.POSITIVE_INFINITY;
       const startPrev = (headEnv.payload as { prev?: IpnsPrevLocator })?.prev;
       if (startPrev && startPrev.parts?.length && maxDepth > 0) {
-        let cursor: IpnsPrevLocator | null | undefined = startPrev;
-        const base = this.routingUrl.replace(/\/+$/, '');
-        const walkStore = {
-          has: async (digest: string) => seenDigests.has(digest),
-          cursor: async () => cursor,
-          commit: async (
-            _id: string,
-            events: Array<{ digest: string; envelope: VerdantEnvelopeV2 }>,
-            nextAt: IpnsPrevLocator | null,
-          ) => {
-            for (const item of events) {
-              if (!seenDigests.has(item.digest)) {
-                seenDigests.add(item.digest);
-                collected.push(item.envelope);
-                recoveredFromPrev += 1;
-              }
-            }
-            cursor = nextAt;
-          },
-        };
-        const fetchPart = async (part: IpnsPartRef): Promise<Uint8Array | null> => {
-          try {
-            const res = await this.fetchImpl(`${base}/routing/v1/ipns/${encodeURIComponent(part.ipns)}`, {
-              headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-              cache: 'no-store',
-            });
-            if (!res.ok) return null;
-            const dec = await verifyAndDecodeIpnsV2Record(part.ipns, new Uint8Array(await res.arrayBuffer()));
-            return dec.ok && dec.embeddedBytes ? dec.embeddedBytes : null;
-          } catch {
-            return null;
-          }
-        };
-        let remaining = maxDepth;
-        while (cursor && remaining > 0) {
-          const stepChunk = Number.isFinite(remaining) ? Math.min(CHUNK, remaining) : CHUNK;
-          const res = (await walkChunk({
-            mailbox: { id: peerIpnsName, resolveHead: async () => cursor },
-            store: walkStore,
-            fetchPart,
-            verifyEnvelope: studioVerifyEnvelope,
-            chunk: stepChunk,
-          })) as { state: 'continue' | 'stop' | 'refused'; code?: string; why?: string; kept: number };
-          if (Number.isFinite(remaining)) remaining -= res.kept;
-          if (res.state === 'refused') {
-            refused.push(`prev recovery refused (${res.code ?? 'ERR_PREV_MISMATCH'}): ${res.why ?? 'verification failed'}`);
-            break;
-          }
-          if (res.state === 'stop') break;
-        }
+        const failedAt = await walkFrom(startPrev);
+        if (failedAt) this.resumePrevByPeer.set(peerIpnsName, failedAt);
       }
     }
+    // Resume a walk an earlier poll could not finish (a part was unreadable), so a gap behind an already-held
+    // newer event is still filled instead of being skipped for the life of the tab.
+    const resume = this.resumePrevByPeer.get(peerIpnsName);
+    if (resume && walkComplete && maxDepth > 0) {
+      const failedAgain = await walkFrom(resume);
+      if (failedAgain) this.resumePrevByPeer.set(peerIpnsName, failedAgain);
+      else this.resumePrevByPeer.delete(peerIpnsName);
+    }
 
-    if (headSeq > prevSeq) {
+    if (refused.length > refusedBefore) walkComplete = false;
+    if (headSeq > prevSeq && walkComplete) {
       this.lastSeqByPeer.set(peerIpnsName, headSeq);
     }
 

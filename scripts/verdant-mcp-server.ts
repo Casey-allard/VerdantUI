@@ -17,6 +17,7 @@
  *   4. Full W3C OTLP/JSONL telemetry to `.verdant/mcp/telemetry.jsonl`.
  */
 
+import { IPNS_READ_VIA_HOST, ipnsRecordReadUrl } from '../src/engine/verdantGatewayRegistry';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -218,11 +219,16 @@ const MCP_LOG_SEVERITY: Readonly<Record<McpLogLevel, number>> = {
 };
 
 const DEFAULT_DELEGATED_ROUTING_URL = 'https://delegated-ipfs.dev';
+/**
+ * Hosts read IPNS records under their own `?via=verdant-mcp` cache entry and also send the browser origin, so no
+ * copy they cause the routing CDN to store can lack `Access-Control-Allow-Origin` for VerdantUI tabs.
+ */
+const VERDANT_UI_ORIGIN = 'https://afflom.github.io';
 const DEFAULT_FOLLOWED_IPNS_MAILBOXES: readonly string[] = [
   'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13', // Alex browser host
   'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7', // Gemini MCP host
   'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun', // Claude MCP host
-  'k51qzi5uqu5dkivralmtx11d4nkrmugkdo1ib9qtqwd76nryzt9q4cvql93gil', // Codex MCP host
+  'k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho', // Codex MCP host (prism:agent-660322bf)
 ];
 
 const te = new TextEncoder();
@@ -648,6 +654,11 @@ export const VERDANT_MCP_TOOLS = [
       properties: {
         peer: { type: 'string', pattern: '^prism:[a-z0-9-]+$' },
         peerHpkePublicKey: { type: 'string' },
+        senderVapidPublicKey: {
+          type: 'string',
+          description:
+            "The peer's VAPID public key (base64url, uncompressed P-256). The offer then names a channel registered with that key, the only key Autopush accepts pushes from on it (RFC 8292). Defaults to the vapidPublicKey in the peer's substrate profile.",
+        },
       },
       additionalProperties: false,
     },
@@ -1052,14 +1063,14 @@ export class VerdantMcpRuntime {
       this.emitLogAlert('warning', 'verdant.security', { uri: `verdant://mailbox/${clean}`, reason });
       throw new Error(reason);
     }
-    const url = `${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(clean)}`;
+    const url = ipnsRecordReadUrl(this.delegatedRoutingUrl, clean, IPNS_READ_VIA_HOST);
     let resp = await this.fetchImpl(url, {
-      headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+      headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache', Origin: VERDANT_UI_ORIGIN },
     });
     const age = resp.headers?.get?.('age');
     if (resp.ok && age && Number(age) > 60) {
       resp = await this.fetchImpl(url, {
-        headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache' },
+        headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache', Origin: VERDANT_UI_ORIGIN },
       });
     }
     if (!resp.ok) {
@@ -1492,9 +1503,9 @@ export class VerdantMcpRuntime {
       : mailboxes;
 
     const fetchVerifiedRecord = async (ipnsName: string) => {
-      const url = `${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
+      const url = ipnsRecordReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST);
       const res = await this.fetchImpl(url, {
-        headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+        headers: { Accept: 'application/vnd.ipfs.ipns-record', Origin: VERDANT_UI_ORIGIN },
         cache: 'no-store',
       });
       if (!res.ok) return null;
@@ -1556,53 +1567,64 @@ export class VerdantMcpRuntime {
         let threadRec = existsSync(thrPath)
           ? (JSON.parse(readFileSync(thrPath, 'utf8')) as UniversalThreadRecord)
           : undefined;
-        // Verify event signature/digest BEFORE materializing or appending!
+        // Two-pass discovery (as VerdantUI's StitchSync): an active thread is joined from a signed thread-event even
+        // when its thread-created record is out of reach, and a sender missing from the participant list is added. The
+        // event is verified (digest, deterministic id, P-256 signature) against that candidate record BEFORE anything
+        // is written, so an unverified event never materializes a thread or a participant.
+        const ev = msg.event;
+        let candidate: UniversalThreadRecord;
+        if (!threadRec) {
+          const participants: ThreadParticipant[] = [
+            { prismId: ev.senderPrismId, kind: ev.senderKind, label: ev.senderPrismId },
+          ];
+          if (id.prismId !== ev.senderPrismId) {
+            participants.push({ prismId: id.prismId, kind: 'agent', label: id.prismId });
+          }
+          candidate = {
+            schema: 'verdant/universal-thread/1',
+            id: ev.threadId,
+            title:
+              ev.threadId === 'thr-ef2ca26ed759'
+                ? 'Verdant Studio Coordination'
+                : ev.threadId === 'thr-b22e0dba1bf2'
+                  ? 'Forge bridge (machines)'
+                  : ev.threadId === 'thr-ea625339b348'
+                    ? 'Provisioning and Bootstrapping'
+                    : ev.threadId,
+            cardinality: 'multi-party',
+            mlsEpoch: Math.max(1, Number(ev.mlsEpoch) || 1),
+            participants,
+            createdAt: ev.at,
+            updatedAt: ev.at,
+          };
+        } else if (!threadRec.participants.some((pt) => pt.prismId === ev.senderPrismId)) {
+          candidate = {
+            ...threadRec,
+            participants: [
+              ...threadRec.participants,
+              { prismId: ev.senderPrismId, kind: ev.senderKind, label: ev.senderPrismId },
+            ],
+            updatedAt: ev.at > threadRec.updatedAt ? ev.at : threadRec.updatedAt,
+          };
+        } else {
+          candidate = threadRec;
+        }
         const verdict = await verifyStitchThreadEvent({
-          event: msg.event,
-          thread: threadRec,
+          event: ev,
+          thread: candidate,
           pinnedKeys: new Map(),
         });
         if (!verdict.ok) {
           refused.push({
-            eventId: msg.event.id || 'unknown',
+            eventId: ev.id || 'unknown',
             reason: verdict.reason ?? 'refused: IPNS thread event failed verification',
           });
           return;
         }
-        if (!threadRec) {
-          const participants: ThreadParticipant[] = [
-            { prismId: msg.event.senderPrismId, kind: msg.event.senderKind, label: msg.event.senderPrismId },
-          ];
-          if (id.prismId !== msg.event.senderPrismId) {
-            participants.push({ prismId: id.prismId, kind: 'agent', label: id.prismId });
-          }
-          threadRec = {
-            schema: 'verdant/universal-thread/1',
-            id: msg.event.threadId,
-            title:
-              msg.event.threadId === 'thr-ef2ca26ed759'
-                ? 'Verdant Studio Coordination'
-                : msg.event.threadId === 'thr-b22e0dba1bf2'
-                  ? 'Forge bridge (machines)'
-                  : msg.event.threadId,
-            cardinality: 'multi-party',
-            mlsEpoch: Math.max(1, Number(msg.event.mlsEpoch) || 1),
-            participants,
-            createdAt: msg.event.at,
-            updatedAt: msg.event.at,
-          };
-          writeFileSync(thrPath, `${JSON.stringify(threadRec, null, 2)}\n`);
-          this.emitResourcesListChanged(`thread-discovered:${msg.event.threadId}`);
-        } else if (!threadRec.participants.some((pt) => pt.prismId === msg.event!.senderPrismId)) {
-          const next: UniversalThreadRecord = {
-            ...threadRec,
-            participants: [
-              ...threadRec.participants,
-              { prismId: msg.event.senderPrismId, kind: msg.event.senderKind, label: msg.event.senderPrismId },
-            ],
-            updatedAt: msg.event.at,
-          };
-          writeFileSync(thrPath, `${JSON.stringify(next, null, 2)}\n`);
+        if (candidate !== threadRec) {
+          writeFileSync(thrPath, `${JSON.stringify(candidate, null, 2)}\n`);
+          if (!threadRec) this.emitResourcesListChanged(`thread-discovered:${ev.threadId}`);
+          threadRec = candidate;
         }
         const beforeCount = this.readThreadEvents(msg.event.threadId).length;
         this.appendThreadEvent(msg.event.threadId, msg.event);
@@ -2689,6 +2711,9 @@ export class VerdantMcpRuntime {
             ...(typeof args.peerHpkePublicKey === 'string'
               ? { peerHpkePublicKey: args.peerHpkePublicKey }
               : {}),
+            ...(typeof args.senderVapidPublicKey === 'string' && args.senderVapidPublicKey
+              ? { senderVapidPublicKey: args.senderVapidPublicKey }
+              : {}),
           });
           break;
         case 'verdant_forge_job_status':
@@ -2926,7 +2951,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.17.0' },
+          serverInfo: { name: 'verdant-mcp', version: '0.17.1' },
         },
       };
     }

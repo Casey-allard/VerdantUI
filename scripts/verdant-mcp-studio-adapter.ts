@@ -27,6 +27,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+
+/** An Autopush channel registered with one sending peer's VAPID public key (RFC 8292 sender binding). */
+interface PeerPushChannel {
+  channelId: string;
+  senderVapidPublicKey: string;
+  endpoint?: string;
+  uaJwk: JsonWebKey;
+  uaPkB64u: string;
+  authB64u: string;
+}
 import { join } from 'node:path';
 import * as pushEngine from '../src/generated/studio/push-engine.mjs';
 import { handlers as createPushHandlers } from '../src/generated/studio/push-mcp-handlers.mjs';
@@ -161,6 +171,10 @@ export class VerdantMcpStudioAdapter {
   private readonly forgeReceiptsDir: string;
   private autopushStop: (() => void) | null = null;
   private autopushConnected = false;
+  /** Live listener socket and channel table, so per-peer channels can be registered while connected. */
+  private autopushWs: WebSocket | null = null;
+  private autopushLiveChannels: Record<string, { id: string; ua: { sk: CryptoKey; pk: Uint8Array }; auth: Uint8Array }> | null = null;
+  private readonly autopushEndpointWaiters = new Map<string, (endpoint: string) => void>();
   private derivedKeyCache: {
     readonly prismId: string;
     readonly vapidJwk: JsonWebKey;
@@ -821,6 +835,88 @@ export class VerdantMcpStudioAdapter {
     })();
   }
 
+  /**
+   * Per-peer Autopush channels (RFC 8292): a channel registered with a sender's VAPID public key accepts pushes only
+   * from that sender, so each sending peer gets its own channel keyed by `senderVapidPublicKey`.
+   */
+  private get autopushPeersPath(): string {
+    return join(this.pushDir, 'autopush-peer-channels.json');
+  }
+
+  private readPeerChannels(): Record<string, PeerPushChannel> {
+    if (!existsSync(this.autopushPeersPath)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(this.autopushPeersPath, 'utf8')) as Record<string, PeerPushChannel>;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writePeerChannels(channels: Record<string, PeerPushChannel>): void {
+    writeJsonAtomic(this.autopushPeersPath, channels, 0o600);
+  }
+
+  private async liveChannelFor(ch: PeerPushChannel): Promise<{ id: string; ua: { sk: CryptoKey; pk: Uint8Array }; auth: Uint8Array }> {
+    return {
+      id: ch.channelId,
+      ua: { sk: await pushEngine.p256Private(ch.uaJwk), pk: pushEngine.unb64u(ch.uaPkB64u) },
+      auth: pushEngine.unb64u(ch.authB64u),
+    };
+  }
+
+  private sendAutopushRegister(channelId: string, vapidPublicKey: string): boolean {
+    const ws = this.autopushWs;
+    if (!ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(JSON.stringify({ messageType: 'register', channelID: channelId, key: vapidPublicKey }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Returns (creating and registering when needed) the channel bound to `peer`'s sender VAPID key. */
+  private async ensurePeerChannel(peer: string, senderVapidPublicKey: string): Promise<PeerPushChannel> {
+    const all = this.readPeerChannels();
+    let ch = all[peer];
+    if (!ch || ch.senderVapidPublicKey !== senderVapidPublicKey) {
+      const pair = await globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+      ch = {
+        channelId: randomUUID(),
+        senderVapidPublicKey,
+        uaJwk: await globalThis.crypto.subtle.exportKey('jwk', pair.privateKey),
+        uaPkB64u: pushEngine.b64u(new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', pair.publicKey))),
+        authB64u: pushEngine.b64u(randomBytes(16)),
+      };
+      all[peer] = ch;
+      this.writePeerChannels(all);
+    }
+    if (ch.endpoint) return ch;
+    if (!this.autopushStop) await this.startAutopushListener();
+    if (this.autopushLiveChannels) this.autopushLiveChannels[`peer:${peer}`] = await this.liveChannelFor(ch);
+    const channelId = ch.channelId;
+    const endpoint = await new Promise<string | null>((resolve) => {
+      const timer = setTimeout(() => {
+        this.autopushEndpointWaiters.delete(channelId);
+        resolve(null);
+      }, 8_000);
+      this.autopushEndpointWaiters.set(channelId, (ep) => {
+        clearTimeout(timer);
+        resolve(ep);
+      });
+      if (!this.sendAutopushRegister(channelId, senderVapidPublicKey)) {
+        clearTimeout(timer);
+        this.autopushEndpointWaiters.delete(channelId);
+        resolve(null);
+      }
+    });
+    if (!endpoint) {
+      throw new Error(`refused ERR_NO_PUSH_CHANNEL: Autopush did not register a channel for ${peer}`);
+    }
+    return this.readPeerChannels()[peer] ?? { ...ch, endpoint };
+  }
+
   getAutopushStatus(): { readonly connected: boolean; readonly hasChannel: boolean } {
     return {
       connected: this.autopushConnected,
@@ -856,6 +952,16 @@ export class VerdantMcpStudioAdapter {
         primary: { id: stored.channelId, ua: { sk: uaSk, pk: uaPk }, auth },
       },
     };
+    const peerChannels = this.readPeerChannels();
+    if (opts?.rotate && Object.keys(peerChannels).length > 0) {
+      // A fresh UAID drops every channel: peer channels must be registered again and re-offered.
+      for (const ch of Object.values(peerChannels)) delete ch.endpoint;
+      this.writePeerChannels(peerChannels);
+    }
+    for (const [peer, ch] of Object.entries(peerChannels)) {
+      liveState.channels[`peer:${peer}`] = await this.liveChannelFor(ch);
+    }
+    this.autopushLiveChannels = liveState.channels;
 
     const keys = await this.ensureDerivedPushKeys();
     const vapidPubB64u = pushEngine.b64u(keys.vapidPk);
@@ -878,6 +984,7 @@ export class VerdantMcpStudioAdapter {
         connect: (u: string) => {
           const ws = new WebSocket(u);
           activeWs = ws;
+          this.autopushWs = ws;
           ws.addEventListener('message', (ev: MessageEvent) => {
             try {
               const j = JSON.parse(String(ev.data)) as {
@@ -886,6 +993,20 @@ export class VerdantMcpStudioAdapter {
                 pushEndpoint?: string;
                 status?: number;
               };
+              if (j.messageType === 'register' && j.status === 200 && j.pushEndpoint && j.channelID !== stored.channelId) {
+                const peers = this.readPeerChannels();
+                const hit = Object.entries(peers).find(([, ch]) => ch.channelId === j.channelID);
+                if (hit) {
+                  hit[1].endpoint = j.pushEndpoint;
+                  this.writePeerChannels(peers);
+                }
+                const waiter = j.channelID ? this.autopushEndpointWaiters.get(j.channelID) : undefined;
+                if (waiter && j.channelID) {
+                  this.autopushEndpointWaiters.delete(j.channelID);
+                  waiter(j.pushEndpoint);
+                }
+                return;
+              }
               if (j.messageType === 'register' && j.status === 200 && j.pushEndpoint) {
                 stored.endpoint = j.pushEndpoint;
                 writeJsonAtomic(this.autopushStatePath, stored, 0o600);
@@ -900,6 +1021,23 @@ export class VerdantMcpStudioAdapter {
         },
         onHello: (msg: { uaid?: string }) => {
           this.autopushConnected = true;
+          if (stored.uaid && msg.uaid && msg.uaid !== stored.uaid) {
+            // The service issued a new UAID: every channel, peer channels included, must register again.
+            stored.endpoint = undefined;
+            const peers = this.readPeerChannels();
+            for (const ch of Object.values(peers)) delete ch.endpoint;
+            this.writePeerChannels(peers);
+          }
+          liveState.channels = this.autopushLiveChannels ?? liveState.channels;
+          for (const ch of Object.values(this.readPeerChannels())) {
+            if (!ch.endpoint && activeWs && activeWs.readyState === 1) {
+              try {
+                activeWs.send(JSON.stringify({ messageType: 'register', channelID: ch.channelId, key: ch.senderVapidPublicKey }));
+              } catch {
+                // Non-fatal: registered again on the next hello
+              }
+            }
+          }
           if (msg.uaid) {
             stored.uaid = msg.uaid;
             writeJsonAtomic(this.autopushStatePath, stored, 0o600);
@@ -963,6 +1101,7 @@ export class VerdantMcpStudioAdapter {
       this.autopushStop = null;
     }
     this.autopushConnected = false;
+    this.autopushWs = null;
   }
 
   /**
@@ -972,6 +1111,8 @@ export class VerdantMcpStudioAdapter {
   async createSealedOfferForPeer(params: {
     readonly peer: string;
     readonly peerHpkePublicKey?: string;
+    /** The sending peer's VAPID public key; the offer then names a channel only that sender can push to. */
+    readonly senderVapidPublicKey?: string;
   }): Promise<{
     readonly schema: 'verdant/hpke-push-offer/1';
     readonly suite: 'DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305';
@@ -984,14 +1125,21 @@ export class VerdantMcpStudioAdapter {
     if (!pkB64u) {
       throw new Error(`refused ERR_UNKNOWN_PEER_KEY: no HPKE public key held for ${params.peer}`);
     }
-    const stored = await this.loadOrCreateAutopushState(false);
-    if (!stored.endpoint) {
+    const senderVapid =
+      params.senderVapidPublicKey ?? this.readPeerProfiles()[params.peer]?.vapidPublicKey ?? undefined;
+    let channel: { endpoint?: string; uaPkB64u: string; authB64u: string };
+    if (senderVapid) {
+      channel = await this.ensurePeerChannel(params.peer, senderVapid);
+    } else {
+      channel = await this.loadOrCreateAutopushState(false);
+    }
+    if (!channel.endpoint) {
       throw new Error('refused ERR_NO_PUSH_CHANNEL: start verdant_push_listen first to obtain a channel');
     }
     const offerPayload = pushEngine.utf8(
       JSON.stringify({
-        endpoint: stored.endpoint,
-        keys: { p256dh: stored.uaPkB64u, auth: stored.authB64u },
+        endpoint: channel.endpoint,
+        keys: { p256dh: channel.uaPkB64u, auth: channel.authB64u },
         signedBy: id.prismId,
       }),
     );

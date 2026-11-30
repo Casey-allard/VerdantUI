@@ -75,6 +75,18 @@ export interface IpnsGatewayRaceResult {
 const GATEWAYS_STORAGE_KEY = 'verdant-ui:gateways:v1';
 const ACTIVE_GATEWAY_STORAGE_KEY = 'verdant-ui:active-gateway:v1';
 
+/**
+ * Read URL for an IPNS record on a Delegated Routing V1 server (IPIP-337 `GET /routing/v1/ipns/<name>`).
+ * The CDN in front of public routers caches this path without varying on `Origin`, so a copy stored by a
+ * non-browser client carries no `Access-Control-Allow-Origin` and browsers then fail to read that mailbox.
+ * A fixed `via` query gives each client class its own cache entry: browsers use `verdantui`, hosts `verdant-mcp`.
+ */
+export const IPNS_READ_VIA_BROWSER = 'verdantui';
+export const IPNS_READ_VIA_HOST = 'verdant-mcp';
+export function ipnsRecordReadUrl(routingBase: string, ipnsName: string, via: string = IPNS_READ_VIA_BROWSER): string {
+  return `${routingBase.replace(/\/+$/, '')}/routing/v1/ipns/${encodeURIComponent(ipnsName)}?via=${encodeURIComponent(via)}`;
+}
+
 export const DEFAULT_VERDANT_GATEWAYS: readonly VerdantGatewayEntry[] = Object.freeze([
   {
     id: 'github-mirror',
@@ -251,7 +263,7 @@ export async function probeGatewayHealth(
     // Trustless / delegated routing endpoint health probe (CORS-safe, zero Cache-Control header)
     const probeUrl =
       gateway.kind === 'delegated-routing'
-        ? `${gateway.url.replace(/\/+$/, '')}/routing/v1/ipns/k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7`
+        ? ipnsRecordReadUrl(gateway.url, 'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7')
         : `${gateway.url.replace(/\/+$/, '')}/ipfs/bafkqaaa?format=raw`;
     const res = await fetchImpl(probeUrl, {
       headers: {
@@ -372,7 +384,7 @@ export async function raceGatewaysForNewestIpnsRecord(
       const endpoint =
         gw.kind === 'trustless-gateway'
           ? `${base}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`
-          : `${base}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
+          : ipnsRecordReadUrl(base, ipnsName);
       const t0 = performance.now();
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
