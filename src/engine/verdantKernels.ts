@@ -1725,7 +1725,8 @@ export function stepNeuromorphicSalienceRing(
     }
     // Focused slot receives explicit Observer gaze boost while background slots retain baseline
     const focusBoost = slot === focusedSlot ? 512 : 0;
-    const score = Math.max(128, Math.trunc(acc >> 8) + focusBoost);
+    // Divide, not `>> 8`: the sum can pass 2^31 (membranes reach ~2e6), and an int32 shift wraps.
+    const score = Math.max(128, Math.trunc(acc / 256) + focusBoost);
     salience[slot] = score;
     if (score > bestVal) {
       bestVal = score;
