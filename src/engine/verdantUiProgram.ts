@@ -275,8 +275,8 @@ export const SPACE_PANELS = {
     source: 'evt-8240ab54000d',
   },
   'verdant-thread-cleanup.mjs': {
-    sha256: '6bcb4e625f39c2713c3e70615d89ab9a89f3d954714de6e82beb4dac5142aef9',
-    source: 'evt-0ec647b5f5db',
+    sha256: 'acc73bb847d2dd5d2475e9cc708cde6a3854022ad7dd1718ff122baf42b9ded0',
+    source: 'evt-0ec647b5f5db+evt-9ff966afa8f2',
   },
   'verdant-route-cia.mjs': {
     sha256: '2cdad7c7c1999d1a44c233c7ad296a7087db2c9d4d1e96a84e92717deed32868',

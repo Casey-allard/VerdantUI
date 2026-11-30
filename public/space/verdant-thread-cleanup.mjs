@@ -1,4 +1,5 @@
-// Unified scoped thread-cleanup, original-audience archive partitioning, independent
+// Unified scoped thread-cleanup (Gemini evt-0ec647b5f5db; archive completeness, unresolved-audience
+// and conflicting-record gates added after Codex evt-9ff966afa8f2), original-audience archive partitioning, independent
 // readback/tombstone verification, and immediate P0 viewer containment (canRead-first).
 // Composes directly with Codex's bootstrapHistory() (evt-8240ab54000d) and normalizes
 // live MCP `{ prismId }` participant objects as well as string prismIds.
@@ -96,9 +97,14 @@ export async function planScopedThreadArchives({
     return { ok: false, code: 'ERR_EMPTY_ARCHIVE_SELECTION' };
   }
 
+  // Order-independent: two different records under one event id are a conflict, never "last wins".
   const byId = new Map();
+  const conflicting = new Set();
   for (const ev of events) {
-    if (ev && typeof ev.id === 'string' && ev.id) byId.set(ev.id, ev);
+    if (!ev || typeof ev.id !== 'string' || !ev.id) continue;
+    const prior = byId.get(ev.id);
+    if (prior && canonicalJson(prior) !== canonicalJson(ev)) conflicting.add(ev.id);
+    else byId.set(ev.id, ev);
   }
 
   const keyLookup = recipientEncryptionKeys instanceof Map
@@ -116,12 +122,18 @@ export async function planScopedThreadArchives({
     if (ev.threadId !== thread.id) {
       return { ok: false, code: 'ERR_CROSS_THREAD_ARCHIVE', eventId: id, foundThreadId: ev.threadId ?? null };
     }
+    if (conflicting.has(id)) {
+      skippedAmbiguous.push({ id, reason: 'conflicting_records' });
+      continue;
+    }
     if (ev.originClass !== 'bootstrap-plaintext') {
       skippedAmbiguous.push({ id: ev.id, reason: 'not_bootstrap_plaintext' });
       continue;
     }
     const originAudience = normalizeAudience(ev.originAudience);
-    if (originAudience.length === 0 || typeof ev.digest !== 'string' || !ev.digest) {
+    const declared = Array.isArray(ev.originAudience) ? ev.originAudience : [];
+    const unresolved = declared.some(entry => extractPrismId(entry) === null);
+    if (unresolved || originAudience.length === 0 || typeof ev.digest !== 'string' || !ev.digest) {
       skippedAmbiguous.push({ id: ev.id, reason: 'ambiguous_origin_binding' });
       continue;
     }
@@ -150,7 +162,9 @@ export async function planScopedThreadArchives({
       schema: 'verdant/scoped-thread-archive/2',
       threadId: thread.id,
       originAudience: group.audience,
-      events: group.events.map(e => ({ id: e.id, digest: e.digest, threadId: e.threadId, body: e.body, at: e.at }))
+      // The whole signed event: data (including files), signature and key, so a reader can
+      // re-verify what was archived. A lossy subset would archive text without its proof.
+      events: group.events.map(e => e)
     };
     const canonicalBytes = utf8.encode(canonicalJson(payload));
     const archiveDigest = await sha256Hex(canonicalBytes);
