@@ -91,6 +91,7 @@ import {
 import { isEntryModule } from './entry-module';
 import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
 import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
+import { IngressBudget } from '../src/engine/verdantObserverOps';
 
 /** Thread payloads waiting for a participant's key, kept on this node instead of sent in the clear. */
 const HELD_SENDS_FILE = 'held-sends.jsonl';
@@ -188,6 +189,7 @@ export interface VerdantMcpRuntimeOptions {
   readonly delegatedRoutingUrl?: string;
   readonly fetchImpl?: typeof fetch;
   readonly followedMailboxes?: readonly string[];
+  readonly ingressBudget?: IngressBudget;
   /** Identities whose signed grants authorize releases (default: the owner anchor). */
   readonly owners?: ReadonlyArray<{ readonly prismId: string; readonly publicKeyXY: readonly [string, string] }>;
   readonly subscriptionPollIntervalMs?: number;
@@ -760,6 +762,8 @@ export class VerdantMcpRuntime {
   private readonly fetchImpl: typeof fetch;
   private readonly owners: ReadonlyArray<{ readonly prismId: string; readonly publicKeyXY: readonly [string, string] }>;
   private readonly followedMailboxes: Set<string>;
+  /** Per-mailbox ingress budget (RFC 4732); a full first sync of a long chain fits within the burst. */
+  private readonly ingressBudget: IngressBudget;
   private readonly subscriptionPollIntervalMs: number;
   private readonly maxRetainedThreadEvents: number;
   private readonly subscriptions = new Set<string>();
@@ -789,6 +793,7 @@ export class VerdantMcpRuntime {
         a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : [],
       );
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
+    this.ingressBudget = options.ingressBudget ?? new IngressBudget(256 * 1024, 8 * 1024 * 1024, 10 * 60_000);
     const peersFile = join(this.dataDir, 'ipns-peers.json');
     if (existsSync(peersFile)) {
       try {
@@ -1630,6 +1635,14 @@ export class VerdantMcpRuntime {
       });
       if (!res.ok) return null;
       const bytes = new Uint8Array(await res.arrayBuffer());
+      // RFC 4732: charge the mailbox's ingress budget on size before any signature or decrypt work.
+      if (ipnsName !== localIpns) {
+        const admitted = this.ingressBudget.admit(ipnsName, bytes.byteLength, Date.now());
+        if (!admitted.ok) {
+          refused.push({ eventId: `mailbox:${ipnsName}`, reason: `refused ERR_INGRESS_${admitted.reason.toUpperCase().replace('-', '_')}: ${ipnsName}` });
+          return null;
+        }
+      }
       const dec = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
       if (!dec.ok || !dec.embeddedBytes) return null;
       return dec;
