@@ -30,6 +30,7 @@ import {
   type MessagingTopology,
 } from '../engine/verdantMessagingStore';
 import type { EngineState, HeaderEngineSummary } from '../engine/workerClient';
+import { showsVerdantUiSpace } from '../engine/verdantSpaceProposals';
 
 import {
   VERDANT_UI_SPACE_ID,
@@ -102,7 +103,10 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
   const [threadQuery, setThreadQuery] = useState('');
   const [topologyFilter, setTopologyFilter] = useState<'all' | MessagingTopology>('all');
   const [spacesExpanded, setSpacesExpanded] = useState(true);
-  const verdantUiPinned = useSyncExternalStore(subscribePinnedSpaces, getPinnedSpaces).has(VERDANT_UI_SPACE_ID);
+  const verdantUiPinned = showsVerdantUiSpace(
+    useSyncExternalStore(subscribePinnedSpaces, getPinnedSpaces).has(VERDANT_UI_SPACE_ID),
+    messagingSnap.threads,
+  );
   const [galleriesExpanded, setGalleriesExpanded] = useState(true);
 
   const normalizedQuery = threadQuery.trim().toLowerCase();

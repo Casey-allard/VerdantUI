@@ -96,3 +96,12 @@ describe('Space thread placement', () => {
     assert.equal(spaceOfThreadEvents([e(C)], [C]), undefined);
   });
 });
+
+describe('VerdantUI Space visibility', () => {
+  it('shows the Space to a member of its threads even when it is not pinned', async () => {
+    const { showsVerdantUiSpace, VERDANT_UI_SPACE } = await import('./verdantSpaceProposals');
+    assert.equal(showsVerdantUiSpace(false, [{ spaceId: VERDANT_UI_SPACE }]), true);
+    assert.equal(showsVerdantUiSpace(true, []), true);
+    assert.equal(showsVerdantUiSpace(false, [{ spaceId: null }, {}]), false);
+  });
+});

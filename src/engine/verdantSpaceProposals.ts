@@ -154,3 +154,9 @@ export function spaceOfThreadEvents(events: readonly SpaceEvent[], members: read
     ? VERDANT_UI_SPACE
     : undefined;
 }
+
+/** The VerdantUI Space appears in a viewer's Spaces list when they pinned it or belong to any of
+ * its threads: its threads leave the thread list, so membership alone must still lead to it. */
+export function showsVerdantUiSpace(pinned: boolean, threads: readonly { readonly spaceId?: string | null }[]): boolean {
+  return pinned || threads.some((t) => t.spaceId === VERDANT_UI_SPACE);
+}
