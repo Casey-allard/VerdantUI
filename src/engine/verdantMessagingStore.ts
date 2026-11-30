@@ -1075,13 +1075,23 @@ export class VerdantMessagingStore {
     this.recompute();
   }
 
-  addParticipantToThread(threadId: string, contact: MessagingContact): void {
+  /**
+   * Adds a contact and resolves with the committed result: ok only when the roster update is
+   * committed and the committed thread lists the contact. A failed join notice does not undo a
+   * committed membership, so the caller never repeats admission.
+   */
+  async addParticipantToThread(
+    threadId: string,
+    contact: MessagingContact,
+  ): Promise<{ readonly ok: boolean; readonly epoch?: number; readonly error?: string; readonly noticeSent?: boolean }> {
     const now = new Date().toISOString();
 
     // Live Stitch thread membership upgrade (1-way -> 2-way -> N-way with MLS epoch bump)
     const stitchTarget = this.stitchSnap?.threads.find((t) => t.id === threadId);
     if (stitchTarget) {
-      if (stitchTarget.participants.some((p) => p.prismId === contact.prismId)) return;
+      if (stitchTarget.participants.some((p) => p.prismId === contact.prismId)) {
+        return { ok: true, epoch: stitchTarget.mlsEpoch, noticeSent: false };
+      }
       const nextParticipants: StitchParticipant[] = [
         ...stitchTarget.participants,
         {
@@ -1099,22 +1109,32 @@ export class VerdantMessagingStore {
         updatedAt: now,
       };
       const client = getVerdantStitchSyncClient();
-      void client.updateThread(nextThread).then((res) => {
-        const notice = joinNoticeAfterUpdate(res, client.getSnapshot().threads, threadId, contact.prismId);
-        if (!notice) return;
-        void client.sendEvent({
+      const res = await client.updateThread(nextThread);
+      const notice = joinNoticeAfterUpdate(res, client.getSnapshot().threads, threadId, contact.prismId);
+      if (!notice) {
+        return {
+          ok: false,
+          error: res.ok
+            ? `${contact.name} was not admitted yet: the roster update is held (check that their key is enrolled).`
+            : (res.error ?? 'Roster update failed.'),
+        };
+      }
+      const sent = await client
+        .sendEvent({
           threadId,
           kind: 'frame-update',
           body: `${contact.name} joined the thread (${deriveTopology(notice.participantCount)} · epoch ${notice.epoch}).`,
-        });
-      });
-      return;
+        })
+        .catch(() => ({ ok: false }));
+      return { ok: true, epoch: notice.epoch, noticeSent: sent.ok };
     }
 
     const idx = this.state.localThreads.findIndex((t) => t.id === threadId);
-    if (idx === -1) return;
+    if (idx === -1) return { ok: false, error: 'Thread not found.' };
     const target = this.state.localThreads[idx];
-    if (target.participants.some((p) => p.prismId === contact.prismId)) return;
+    if (target.participants.some((p) => p.prismId === contact.prismId)) {
+      return { ok: true, epoch: target.mlsEpoch, noticeSent: false };
+    }
     const nextParticipants: MessagingParticipant[] = [
       ...target.participants,
       {
@@ -1151,6 +1171,7 @@ export class VerdantMessagingStore {
     };
     this.savePersisted();
     this.recompute();
+    return { ok: true, epoch: target.mlsEpoch + 1, noticeSent: true };
   }
 
   removeParticipantFromThread(threadId: string, prismId: string): void {

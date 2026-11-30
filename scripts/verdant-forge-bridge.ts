@@ -1045,24 +1045,18 @@ try {
 
   await postStage('vcs-open-shards');
   const pin = CFG.pin;
-  const shardLen = Math.ceil(pin.capsuleByteLen / pin.dataShardsK);
-  const shards = [];
-  for (let i = 0; i < pin.dataShardsK; i++) {
-    const r = await fetch('/custody/' + pin.capsuleKappa + '/shard-' + i + '.stch?token=' + encodeURIComponent(TOKEN));
-    if (!r.ok) throw new Error('Failed to fetch shard ' + i + ' (' + r.status + ')');
-    shards.push(new Uint8Array(await r.arrayBuffer()));
+  // The host selects distinct verified STCH2 shards across all n indices and rebuilds the pinned
+  // capsule (Codex evt-0777a4cc1307); the page checks its length and whole SHA-256 before vcs_open.
+  const capRes = await fetch('/capsule/' + pin.capsuleKappa + '?token=' + encodeURIComponent(TOKEN));
+  if (!capRes.ok) throw new Error('Capsule unavailable (' + capRes.status + '): ' + (await capRes.text()));
+  const capsule = new Uint8Array(await capRes.arrayBuffer());
+  if (capsule.byteLength !== pin.capsuleByteLen) {
+    throw new Error('Capsule length ' + capsule.byteLength + ' != pinned ' + pin.capsuleByteLen);
   }
-  const at = (offset, len) => {
-    const out = new Uint8Array(len);
-    for (let got = 0; got < len; ) {
-      const s = Math.floor((offset + got) / shardLen);
-      const o = (offset + got) % shardLen;
-      const n = Math.min(len - got, shardLen - o);
-      out.set(shards[s].subarray(STCH2_HEADER + o, STCH2_HEADER + o + n), got);
-      got += n;
-    }
-    return out;
-  };
+  const capHex = await sha256Hex(capsule);
+  if (capHex !== pin.capsuleKappa) throw new Error('Capsule SHA-256 ' + capHex + ' != pinned ' + pin.capsuleKappa);
+  const shards = [capsule];
+  const at = (offset, len) => capsule.slice(offset, offset + len);
   if (td.decode(at(0, MAGIC_BYTES)) !== 'VDNT_GIT_HIST_V1') {
     throw new Error(pin.name + ' is not a Verdant Git history capsule');
   }
@@ -1070,14 +1064,7 @@ try {
   const packStart = MAGIC_BYTES + LEN_BYTES + metaLen;
   const packLen = pin.capsuleByteLen - packStart;
   const dst = mem(wasm.vcs_pack_reserve(packLen), packLen);
-  for (let got = 0; got < packLen; ) {
-    const offset = packStart + got;
-    const s = Math.floor(offset / shardLen);
-    const o = offset % shardLen;
-    const n = Math.min(packLen - got, shardLen - o);
-    dst.set(shards[s].subarray(STCH2_HEADER + o, STCH2_HEADER + o + n), got);
-    got += n;
-  }
+  dst.set(capsule.subarray(packStart, packStart + packLen));
   shards.length = 0;
   const openRes = callVcs('vcs_open', { refs: pin.refs, head: pin.head });
   if (String(openRes.reply.capsuleKappa || '').toLowerCase() !== pin.capsuleKappa) {
@@ -1223,6 +1210,33 @@ try {
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/wasm' }).end(readFileSync(this.wasmPath));
+        return;
+      }
+
+      if (url.pathname.startsWith('/capsule/')) {
+        if (url.searchParams.get('token') !== token) {
+          res.writeHead(403).end('forbidden');
+          return;
+        }
+        const kappa = url.pathname.slice('/capsule/'.length);
+        if (kappa !== pin.capsuleKappa) {
+          res.writeHead(400).end('not the pinned capsule');
+          return;
+        }
+        try {
+          const held: Uint8Array[] = [];
+          for (let i = 0; i < pin.totalShardsN; i++) {
+            const f = join(this.custodyDir, kappa, `shard-${i}.stch`);
+            if (existsSync(f)) held.push(new Uint8Array(readFileSync(f)));
+          }
+          const r = await recoverStch2KofN(held, kappa);
+          if (r.manifestRootHex !== kappa || r.capsuleBytes.byteLength !== pin.capsuleByteLen) {
+            throw new Error(`refused: shards rebuilt ${r.manifestRootHex}, not pinned ${kappa}`);
+          }
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(Buffer.from(r.capsuleBytes));
+        } catch (err) {
+          res.writeHead(409).end(err instanceof Error ? err.message : String(err));
+        }
         return;
       }
 

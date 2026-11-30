@@ -50,14 +50,14 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
 
     // Upgrade 1-way -> 2-way H2M
     const selfThreadId = initial.activeThread!.id;
-    store.addParticipantToThread(selfThreadId, assistant);
+    await store.addParticipantToThread(selfThreadId, assistant);
     assert.equal(store.getSnapshot().activeThread?.topology, '2-way');
     assert.equal(store.getSnapshot().activeThread?.actorMatrix, 'H2M');
     assert.equal(store.getSnapshot().activeThread?.mlsEpoch, 2);
 
     // Upgrade 2-way -> N-way by adding human contact
     const maya = store.addContact({ name: 'Maya', kind: 'human', handle: 'maya' });
-    store.addParticipantToThread(selfThreadId, maya);
+    await store.addParticipantToThread(selfThreadId, maya);
     assert.equal(store.getSnapshot().activeThread?.topology, 'n-way');
     assert.equal(store.getSnapshot().activeThread?.mlsEpoch, 3);
 

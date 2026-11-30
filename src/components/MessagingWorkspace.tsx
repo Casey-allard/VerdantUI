@@ -273,6 +273,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [sending, setSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [addContactOpen, setAddContactOpen] = useState(false);
+  const [admitting, setAdmitting] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [renamingTitle, setRenamingTitle] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
@@ -299,6 +300,22 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [expandedHelperPrismId, setExpandedHelperPrismId] = useState<string | null>(null);
 
   const activeThread: MessagingThread | null = snap.activeThread;
+  // Controls close only after the roster update is committed (Codex evt-0777a4cc1307).
+  const admitToActive = async (contact: MessagingContact, close: () => void) => {
+    if (!activeThread || admitting) return;
+    setAdmitting(contact.prismId);
+    try {
+      const res = await store.addParticipantToThread(activeThread.id, contact);
+      if (res.ok) {
+        setErrorBanner(null);
+        close();
+      } else {
+        setErrorBanner(res.error ?? `${contact.name} could not be added.`);
+      }
+    } finally {
+      setAdmitting(null);
+    }
+  };
   const activeEvents = snap.activeEvents;
 
   const prevThreadIdRef = useRef<string | undefined>(undefined);
@@ -634,8 +651,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     setContactHandle('');
     setContactDegree(1);
     if (alsoAddToActive && activeThread) {
-      store.addParticipantToThread(activeThread.id, created);
-      setAddContactOpen(false);
+      void admitToActive(created, () => setAddContactOpen(false));
     }
   };
 
@@ -869,10 +885,8 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                               key={c.id}
                               type="button"
                               data-testid={`add-contact-option-${c.prismId}`}
-                              onClick={() => {
-                                store.addParticipantToThread(activeThread.id, c);
-                                setAddContactOpen(false);
-                              }}
+                              disabled={admitting !== null}
+                              onClick={() => void admitToActive(c, () => setAddContactOpen(false))}
                               className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
                             >
                               <span className="flex min-w-0 items-center gap-2">
@@ -1881,10 +1895,8 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                         !activeThread.participants.some((p) => p.prismId === c.prismId) && (
                           <button
                             type="button"
-                            onClick={() => {
-                              store.addParticipantToThread(activeThread.id, c);
-                              onCloseContactsModal();
-                            }}
+                            disabled={admitting !== null}
+                            onClick={() => void admitToActive(c, onCloseContactsModal)}
                             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
                           >
                             Add to thread
