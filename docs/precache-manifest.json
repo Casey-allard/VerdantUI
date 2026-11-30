@@ -1,58 +1,58 @@
 {
   "schema": "verdant-ui/precache-manifest/1",
-  "cacheName": "verdant-ui-shell-b34c3eec7ed9",
-  "version": "0.18.0",
+  "cacheName": "verdant-ui-shell-da00e4825770",
+  "version": "0.18.1",
   "verdantUri": "stitch://verdant/verdant-ui",
   "entries": [
     {
       "url": "./",
-      "sha256": "d4ee9c828ed3bc1d4ed9e7aac6c7c31cc5bf8800e52586e9793c89bd2a1be8f2",
+      "sha256": "3875e8a8cf5e1a3b7dc8bf769b23862b64a22f30b66da3beee8db3e8d57f8e97",
       "bytes": 2827
     },
     {
       "url": "./app.json",
-      "sha256": "d87db890f0d087ec05d02874c244d16005fd546f7c2e350e474cb976b63018f2",
+      "sha256": "d63c1488e8fbb6ba53517b444b4d8ad15c88eee972a3c04519f9fbe778513262",
       "bytes": 2707
     },
     {
-      "url": "./assets/ContentStreamsSection-Cg43_Jk7.js",
-      "sha256": "5b4b202d6c7918b55e71fb07e15a97c07813a879564c743a327c39630ac15717",
+      "url": "./assets/ContentStreamsSection-CmATMMLM.js",
+      "sha256": "5e4edae367bf6920ceb9ff520b889c939032c28e923c3082f442ec209f77be56",
       "bytes": 14424
     },
     {
-      "url": "./assets/DeviceSyncSection-B6pcXYkH.js",
-      "sha256": "f8ff56b2a704f3671419f76dd34bb46db960f6326b801714751da08587821095",
+      "url": "./assets/DeviceSyncSection-Bk6uVLPQ.js",
+      "sha256": "5b75ced477bcd55b7b4b04dd8773ed44fa6f18218f14f87ad28297a95d7e55ad",
       "bytes": 38444
     },
     {
-      "url": "./assets/GalleryView-fln76EBl.js",
-      "sha256": "bcbd4c634bebfc9f1396ad0e16cc8509422a6fdfb3fd02c09ca267c5e22abd22",
+      "url": "./assets/GalleryView-WsniIKYw.js",
+      "sha256": "06579918a22f13fb40803c77502b2fff0653fb7b77729a70aef4c56cf82d8f99",
       "bytes": 12395
     },
     {
-      "url": "./assets/StudioGovernanceSection-B2cpwdek.js",
-      "sha256": "8876fecd582ff85f9982a9852c87ec1cf9087f13b52b359108117add78ea5e57",
+      "url": "./assets/StudioGovernanceSection-Cptawafx.js",
+      "sha256": "d28bb466045fdbfe998c3bcdba4965dc3100e3847a8fed24eef84f4c231ed029",
       "bytes": 9550
     },
     {
-      "url": "./assets/VTensorInspector-IfcmekQv.js",
-      "sha256": "5c53ffd560946d43cc93ff503b58197b79ee8e63226f74c09ed44ffc3171e09c",
+      "url": "./assets/VTensorInspector-Du9_IEhg.js",
+      "sha256": "d56425e01d67917829a76bfb8b9745cc8808c4e58d6048b9257cb69e30f3f2a2",
       "bytes": 47452
     },
     {
-      "url": "./assets/VerdantStudioView-DI5Oc17a.js",
-      "sha256": "1d9c3d061cc4527d32298584f061f469aafac32a6a59bb01a48fa8ac1708cc0e",
+      "url": "./assets/VerdantStudioView-TfHWY53_.js",
+      "sha256": "13ad2fd35722f755a33c6f7618a76691b3035ea8fb9e2d1470d3b150399a095b",
       "bytes": 36614
+    },
+    {
+      "url": "./assets/appEntry-BCczWDfe.js",
+      "sha256": "4208573688a890d37c1ed4f0d6f45a35ccb7df2288a1402668b9eb8a26d7ed7c",
+      "bytes": 374929
     },
     {
       "url": "./assets/appEntry-Bf1uRjWu.css",
       "sha256": "fedf4f6da0dd808add5f84b17af2dfb81192bf571331eb4df515a5951de9ebdc",
       "bytes": 77325
-    },
-    {
-      "url": "./assets/appEntry-FGIcW8hx.js",
-      "sha256": "846f600de502e566630247b63ffba1d467b06281964c9f494c28ec6bd85c9d8e",
-      "bytes": 374929
     },
     {
       "url": "./assets/audioSynthesisEngine-YbjrGZxM.js",
@@ -90,8 +90,8 @@
       "bytes": 242
     },
     {
-      "url": "./assets/index-DYXTbPeg.js",
-      "sha256": "168f1043806702ce94cd4823c40773c497ddd2bfc9ed41096864756e61dc3cdc",
+      "url": "./assets/index-B6ROy0AO.js",
+      "sha256": "b1a7707996f7bd645270f50dca70e7d8f9a646946e6a017f8f9d1b7fcb4eadf5",
       "bytes": 20849
     },
     {
@@ -120,8 +120,8 @@
       "bytes": 3065
     },
     {
-      "url": "./assets/prismReconciliationLoop-C3TEU54E.js",
-      "sha256": "8b77fa4a7d5d936323b5202659ce559d087e81db39780978dc75119af6aa9c90",
+      "url": "./assets/prismReconciliationLoop-DO7DMhGz.js",
+      "sha256": "df18492b646c720f3b93579088dfb0384982cef1785dc1fca4bf9e9480d24e47",
       "bytes": 11242
     },
     {
@@ -130,8 +130,8 @@
       "bytes": 37296
     },
     {
-      "url": "./assets/prismStudioAgent-DJ_SwD2F.js",
-      "sha256": "6c3260c9fec38d1e064e239e250bea30c0d5944f6bdc03f1b9d8b6d4d721ab49",
+      "url": "./assets/prismStudioAgent-CV436I1j.js",
+      "sha256": "36e58a3ed7a2098da519ba6f654a2b6d63d412c9ce2e423bd8142d0f2125e5e7",
       "bytes": 44499
     },
     {
@@ -150,8 +150,8 @@
       "bytes": 200
     },
     {
-      "url": "./assets/studioChatBridge-ChV8iNpv.js",
-      "sha256": "bf45e874171de04d24e7f2c78ef5e069f099a9c4a542058cc148258cb3641a29",
+      "url": "./assets/studioChatBridge-CHuD98Du.js",
+      "sha256": "b82e599d12ea8d49e6772611bdd368b6d5ef23a0feb8b4be9b8ba3254e5e3b6b",
       "bytes": 25935
     },
     {
@@ -180,8 +180,8 @@
       "bytes": 3706
     },
     {
-      "url": "./assets/verdantStitchSync-D2uI3Ym9.js",
-      "sha256": "66324f3382652f8808fe8b3f315def079af10044706669614ae13ac0e3d3b7fc",
+      "url": "./assets/verdantStitchSync-pDBTHRVM.js",
+      "sha256": "2e9228db10dcaf3ac8699a24f5b400b0ba2f34230c22ed067c448d0c35532553",
       "bytes": 82555
     },
     {
@@ -191,12 +191,12 @@
     },
     {
       "url": "./bootstrap-manifest.json",
-      "sha256": "fcba5b5523a18641375acf7aae0ba0c227a24ea180e3a222b528397896108c8f",
+      "sha256": "324d43708efa35b366797bd1b10efb449028166b2c06eea7add3e90ab6649676",
       "bytes": 4244
     },
     {
       "url": "./catalog-pin.json",
-      "sha256": "903ff5438b738985233951a023e2ed0ea9dc36b3e2a26601fe70d1949b7d57ce",
+      "sha256": "05bb75c84f26b240c326c04a0f6c0f08c7401f17b1de2e71b13a940cf9180a12",
       "bytes": 836
     },
     {
@@ -211,7 +211,7 @@
     },
     {
       "url": "./frame/frame-pin.json",
-      "sha256": "dd93c624d0dc1f070cb7bac7b3408027002174784d9234551207e212d2e5b944",
+      "sha256": "eb28f08fc1a539133e3d2ec5aa2695ab729b506f44f1f5038dfe95c41b7dab24",
       "bytes": 1104
     },
     {
@@ -241,12 +241,12 @@
     },
     {
       "url": "./index.html",
-      "sha256": "d4ee9c828ed3bc1d4ed9e7aac6c7c31cc5bf8800e52586e9793c89bd2a1be8f2",
+      "sha256": "3875e8a8cf5e1a3b7dc8bf769b23862b64a22f30b66da3beee8db3e8d57f8e97",
       "bytes": 2827
     },
     {
       "url": "./kernel/index.html",
-      "sha256": "95f263b66cb8d567c2769497ffdddc08b10c5d546a296396e0ad004af4a234ba",
+      "sha256": "bb90d22232164752a262b09955f9ac2c996eb6568d46574fe2742892064e4b2e",
       "bytes": 1107
     },
     {
@@ -296,7 +296,7 @@
     },
     {
       "url": "./verdant-pin.json",
-      "sha256": "f6ff11d0d459cbd6afcc3e56a64322c6af0cea48b3b6b3c4b5bda86ef65d71c0",
+      "sha256": "98281dc68736ffaa6bc77435813dd9b640413fe8a89f8bb1cde7f8119464e93d",
       "bytes": 1340
     }
   ]

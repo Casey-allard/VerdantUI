@@ -328,7 +328,9 @@ var McpSessionProxy = class {
     this.initRequest = null;
     this.initialized = false;
     this.subscriptions = /* @__PURE__ */ new Map();
-    this.inflight = /* @__PURE__ */ new Set();
+    this.inflight = /* @__PURE__ */ new Map();
+    /** Client messages that arrive while a swap is replaying state; they go to the new runtime. */
+    this.held = null;
     this.pendingSwap = null;
     this.replayWaiters = /* @__PURE__ */ new Map();
     this.current = null;
@@ -343,8 +345,9 @@ var McpSessionProxy = class {
     if (msg.method === "resources/unsubscribe") {
       this.subscriptions.delete(String(msg.params?.uri ?? ""));
     }
-    if (msg.id !== void 0 && typeof msg.method === "string") this.inflight.add(String(msg.id));
-    this.child?.stdin.write(`${JSON.stringify(msg)}
+    if (msg.id !== void 0 && typeof msg.method === "string") this.inflight.set(String(msg.id), msg);
+    if (this.held) this.held.push(msg);
+    else this.child?.stdin.write(`${JSON.stringify(msg)}
 `);
   }
   fromChild(child, msg) {
@@ -413,6 +416,7 @@ var McpSessionProxy = class {
     }
     this.pendingSwap = null;
     const old = this.child;
+    this.held = restart ? [...this.inflight.values()] : [];
     const next = this.launch(rt);
     if (this.initRequest) {
       await this.replay(next, { ...this.initRequest, id: "verdant-shim-init" });
@@ -425,6 +429,10 @@ var McpSessionProxy = class {
     }
     this.current = rt;
     this.child = next;
+    const held = this.held;
+    this.held = null;
+    for (const m of held) next.stdin.write(`${JSON.stringify(m)}
+`);
     if (old && old !== next) {
       old.removeAllListeners("exit");
       old.kill();
