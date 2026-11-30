@@ -55,6 +55,9 @@ interface GalleryViewProps {
   onDeleteArtifact: (id: string) => void;
   onAssignToSpace: (artifactId: string, spaceId: string) => void;
   onOpenSpace: (spaceId: string) => void;
+  /** Utilities only: the built-in Verdant Studio utility and the Space made with it. */
+  onOpenVerdantStudio?: () => void;
+  onOpenVerdantUISpace?: () => void;
   getPrismById?: (id: string) => VerdantPrismProject | null | undefined;
 }
 
@@ -93,6 +96,8 @@ export const GalleryView: FC<GalleryViewProps> = ({
   onDeleteArtifact,
   onAssignToSpace,
   onOpenSpace,
+  onOpenVerdantStudio,
+  onOpenVerdantUISpace,
   getPrismById,
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
@@ -282,6 +287,40 @@ export const GalleryView: FC<GalleryViewProps> = ({
 
       <div className="flex-1 overflow-y-auto p-5">
         <div className="mx-auto max-w-6xl">
+          {mediaType === 'tool-organ' && onOpenVerdantStudio && (
+            <section
+              aria-label="Verdant Studio"
+              data-testid="verdant-studio-utility"
+              className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-200 bg-white p-5 dark:border-emerald-900/60 dark:bg-[#0F141C]"
+            >
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Verdant Studio</h2>
+                <p className="mt-1 max-w-xl text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  Create your own Verdant Prism from one word or sentence. Studio generates, verifies and publishes it.
+                </p>
+                {onOpenVerdantUISpace && (
+                  <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                    Made with Verdant Studio:{' '}
+                    <button
+                      type="button"
+                      onClick={onOpenVerdantUISpace}
+                      className="font-medium text-emerald-800 underline-offset-2 hover:underline dark:text-emerald-300"
+                    >
+                      VerdantUI Space
+                    </button>
+                    , where VerdantUI itself is managed and published.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onOpenVerdantStudio}
+                className="inline-flex h-8 items-center rounded-lg bg-[#0F5132] px-3.5 text-xs font-semibold text-white hover:bg-[#0B3D25]"
+              >
+                Open Verdant Studio
+              </button>
+            </section>
+          )}
           {filtered.length === 0 ? (
             <div className="mx-auto mt-8 flex max-w-lg flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white px-8 py-14 text-center shadow-xs dark:border-slate-800 dark:bg-[#0F141C]">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400">

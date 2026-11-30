@@ -13,6 +13,7 @@
  *      outward to GitHub strictly as a reproducible mirror.
  */
 
+import { type LedgerGate, writeReleaseLedger } from './release-ledger';
 import { execSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -168,16 +169,21 @@ async function runCli(): Promise<void> {
 
   let gatesPassed = 0;
   let gatesFailed = 0;
+  // Each gate's own result, published in the release ledger so a release shows what every gate said.
+  const gateResults: LedgerGate[] = [];
   if (skipGates) {
     gatesPassed = MIRROR_LOCAL_GATES.length;
   } else {
     for (const gate of MIRROR_LOCAL_GATES) {
+      const started = Date.now();
       try {
         console.log(`mirror-publish: running gate [${gate.name}]...`);
         execSync(gate.command, { cwd, stdio: 'inherit' });
         gatesPassed++;
+        gateResults.push({ name: gate.name, ok: true, ms: Date.now() - started });
       } catch {
         gatesFailed++;
+        gateResults.push({ name: gate.name, ok: false, ms: Date.now() - started });
         break;
       }
     }
@@ -281,8 +287,19 @@ async function runCli(): Promise<void> {
   const pinId = releasePin?.pinId ?? `vrel-${commit.slice(0, 12)}`;
   const attempt = String(Date.now());
   if (releasePin) {
-    writeFileSync(join(releasesDir, `${pinId}.json`), `${JSON.stringify(releasePin, null, 2)}\n`);
+    const mcpSha256 = (
+      JSON.parse(readFileSync(liveBundlePath, 'utf8')) as { mcp?: { sha256?: string } }
+    ).mcp?.sha256;
+    const record = {
+      ...releasePin,
+      qa: { ...releasePin.qa, gates: gateResults },
+      ...(mcpSha256 ? { mcpSha256 } : {}),
+    };
+    writeFileSync(join(releasesDir, `${pinId}.json`), `${JSON.stringify(record, null, 2)}\n`);
   }
+  if (grantFile) cpSync(grantFile, join(releasesDir, `${pinId}-grant.json`));
+  // Earlier releases carry their final target states; this one is still being published.
+  writeReleaseLedger(releasesDir, join(cwd, 'dist'));
 
   const receipts: DeploymentTargetReceipt[] = [];
   const pushReceipt = (

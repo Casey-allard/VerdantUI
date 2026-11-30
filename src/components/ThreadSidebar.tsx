@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Layers,
   Music,
+  Pin,
   Plus,
   Search,
   ShieldCheck,
@@ -30,6 +31,13 @@ import {
 } from '../engine/verdantMessagingStore';
 import type { EngineState, HeaderEngineSummary } from '../engine/workerClient';
 
+import {
+  VERDANT_UI_SPACE_ID,
+  VERDANT_UI_SPACE_NAME,
+  getPinnedSpaces,
+  subscribePinnedSpaces,
+} from '../engine/verdantUiProgram';
+
 declare const __VERDANTUI_VERSION__: string | undefined;
 /** Release SemVer injected at build time from package.json (empty outside a Vite build). */
 const VERDANTUI_VERSION: string =
@@ -47,8 +55,11 @@ interface ThreadSidebarProps {
     | { readonly kind: 'thread' }
     | { readonly kind: 'prism'; readonly prismId: string; readonly mode: 'studio' | 'app' }
     | { readonly kind: 'gallery'; readonly mediaType: GalleryMediaType }
-    | { readonly kind: 'settings' };
+    | { readonly kind: 'settings' }
+    | { readonly kind: 'verdantui-space' };
   onSelectThreadView: () => void;
+  /** Opens the built-in VerdantUI Space; listed here only once the viewer has pinned it. */
+  onOpenVerdantUISpace: () => void;
   onOpenNewThread: () => void;
   onOpenContacts: () => void;
   spaces: readonly VerdantPrismProject[];
@@ -70,6 +81,7 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
   onOpenInspector,
   activeView,
   onSelectThreadView,
+  onOpenVerdantUISpace,
   onOpenNewThread,
   onOpenContacts,
   spaces,
@@ -90,6 +102,7 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
   const [threadQuery, setThreadQuery] = useState('');
   const [topologyFilter, setTopologyFilter] = useState<'all' | MessagingTopology>('all');
   const [spacesExpanded, setSpacesExpanded] = useState(true);
+  const verdantUiPinned = useSyncExternalStore(subscribePinnedSpaces, getPinnedSpaces).has(VERDANT_UI_SPACE_ID);
   const [galleriesExpanded, setGalleriesExpanded] = useState(true);
 
   const normalizedQuery = threadQuery.trim().toLowerCase();
@@ -373,7 +386,26 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
 
           {spacesExpanded && (
             <div className="mt-2 space-y-1 overflow-y-auto">
-              {spaces.length === 0 ? (
+              {verdantUiPinned && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenVerdantUISpace();
+                    onCloseMobile();
+                  }}
+                  className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors ${
+                    activeView.kind === 'verdantui-space'
+                      ? 'bg-slate-200/75 font-medium text-slate-950 dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                  }`}
+                  title="VerdantUI: the Verdant Studio Space that manages and publishes VerdantUI"
+                  data-testid="sidebar-verdantui-space"
+                >
+                  <Pin className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                  <span className="truncate">{VERDANT_UI_SPACE_NAME}</span>
+                </button>
+              )}
+              {spaces.length === 0 && !verdantUiPinned ? (
                 <p className="px-2 py-1.5 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
                   Group pictures, audio, documents, games, and utilities into custom Spaces.
                 </p>

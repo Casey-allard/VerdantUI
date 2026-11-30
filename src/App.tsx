@@ -30,6 +30,11 @@ import {
 const VTensorInspector = lazy(() =>
   import('./components/VTensorInspector').then((m) => ({ default: m.VTensorInspector })),
 );
+const VerdantUISpaceView = lazy(() =>
+  import('./components/VerdantUISpaceView').then((m) => ({ default: m.VerdantUISpaceView })),
+);
+declare const __VERDANTUI_VERSION__: string | undefined;
+const VERDANT_UI_VERSION: string = typeof __VERDANTUI_VERSION__ === 'string' ? __VERDANTUI_VERSION__ : '';
 const VerdantStudioView = lazy(() =>
   import('./components/VerdantStudioView').then((m) => ({ default: m.VerdantStudioView })),
 );
@@ -53,6 +58,7 @@ import {
 import type { VerdantPrismProject } from './engine/prismStudio';
 import { getVerdantHostingPeer } from './engine/verdantHostingPeer';
 import { getVerdantMessagingStore } from './engine/verdantMessagingStore';
+import { VERDANT_UI_SPACE_ID } from './engine/verdantUiProgram';
 import { getVerdantRootPrismRuntime } from './engine/verdantRootPrism';
 import { getVerdantLiveChannel } from './engine/verdantLiveChannel';
 import type { LlamaVTensorWorkerClient } from './engine/workerClient';
@@ -268,7 +274,8 @@ type ActiveWorkspaceView =
   | { readonly kind: 'thread' }
   | { readonly kind: 'prism'; readonly prismId: string; readonly mode: 'studio' | 'app' }
   | { readonly kind: 'gallery'; readonly mediaType: GalleryMediaType }
-  | { readonly kind: 'settings' };
+  | { readonly kind: 'settings' }
+  | { readonly kind: 'verdantui-space' };
 
 export default function App() {
   // Single live Root Verdant Prism Runtime (`verdant-ui-root`) rendered by the Observer
@@ -632,6 +639,15 @@ export default function App() {
       });
   }, [getStudioChatBridge, spacePrisms.length]);
 
+  // The Verdant Studio utility: anyone starts their own Verdant Prism from a blank Studio draft.
+  const handleOpenVerdantStudio = useCallback(() => {
+    void getStudioChatBridge()
+      .then((bridge) => bridge.createArtifactFromPrompt({ prompt: 'Create a new Verdant Prism' }))
+      .then((res) => {
+        setActiveView({ kind: 'prism', prismId: res.prismId, mode: 'studio' });
+      });
+  }, [getStudioChatBridge]);
+
   const handleCreateInGallery = useCallback(
     (mediaType: GalleryMediaType) => {
       void getStudioChatBridge()
@@ -668,7 +684,9 @@ export default function App() {
         ? galleryPrismId(activeView.mediaType)
         : activeView.kind === 'settings'
           ? VERDANT_SETTINGS_PRISM_ID
-          : VERDANT_HOME_PRISM_ID;
+          : activeView.kind === 'verdantui-space'
+            ? VERDANT_UI_SPACE_ID
+            : VERDANT_HOME_PRISM_ID;
 
   // Shift focus pointer and salience priority inside the unified root runtime without aborting sibling parts
   useEffect(() => {
@@ -958,6 +976,7 @@ export default function App() {
             onOpenInspector={() => setActiveView({ kind: 'settings' })}
             activeView={activeView}
             onSelectThreadView={() => setActiveView({ kind: 'thread' })}
+            onOpenVerdantUISpace={() => setActiveView({ kind: 'verdantui-space' })}
             onOpenNewThread={() => setNewThreadModalOpen(true)}
             onOpenContacts={() => setContactsModalOpen(true)}
             spaces={spacePrisms}
@@ -1024,6 +1043,18 @@ export default function App() {
               />
             )}
 
+            {activeView.kind === 'verdantui-space' && (
+              <Suspense fallback={null}>
+                <VerdantUISpaceView
+                  currentVersion={VERDANT_UI_VERSION}
+                  onOpenThread={(threadId) => {
+                    getVerdantMessagingStore().selectThread(threadId);
+                    setActiveView({ kind: 'thread' });
+                  }}
+                />
+              </Suspense>
+            )}
+
             {activeView.kind === 'gallery' && (
               <Suspense fallback={null}>
                 <GalleryView
@@ -1042,6 +1073,8 @@ export default function App() {
                   onDeleteArtifact={handleDeletePrism}
                   onAssignToSpace={handleAssignToSpace}
                   onOpenSpace={(spaceId) => setActiveView({ kind: 'prism', prismId: spaceId, mode: 'app' })}
+                  onOpenVerdantUISpace={() => setActiveView({ kind: 'verdantui-space' })}
+                  onOpenVerdantStudio={handleOpenVerdantStudio}
                   getPrismById={(id) => prismStore.get(id)}
                 />
               </Suspense>

@@ -461,7 +461,8 @@ export class VerdantRootPrismRuntime {
       | { readonly kind: 'thread' }
       | { readonly kind: 'prism'; readonly prismId: string; readonly mode: 'studio' | 'app' }
       | { readonly kind: 'gallery'; readonly mediaType: GalleryMediaType }
-      | { readonly kind: 'settings' };
+      | { readonly kind: 'settings' }
+      | { readonly kind: 'verdantui-space' };
     readonly focusedPrism: VerdantPrismProject | null;
     readonly prisms: readonly VerdantPrismProject[];
     readonly surfaceMode: PrismSurfaceMode;
