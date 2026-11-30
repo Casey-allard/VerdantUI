@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -738,6 +739,42 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
         });
         assert.equal(refusedPub.isError, true);
         assert.match(refusedPub.content[0].text, /ERR_MISSING_GRANT/);
+
+        // A human decline never authorizes a publish, and a grant binds one exact commit.
+        const human = { prismId: alexRoot.prismId, kind: 'human' as const };
+        const declined = await runtime.sendThreadEvent({
+          threadId: thr.id,
+          kind: 'approval',
+          body: 'Declined',
+          data: { proposalDigest: 'verdantui-v9.9.9@0', decision: 'decline' },
+          senderOverride: human,
+        });
+        const declinedPub = await runtime.callTool('verdant_ui_publish', {
+          approvalEventId: declined.id,
+          dryRun: true,
+        });
+        assert.equal(declinedPub.isError, true);
+        assert.match(declinedPub.content[0].text, /ERR_MISSING_GRANT/);
+
+        writeFileSync(join(tmp, 'package.json'), '{"version":"9.9.9"}\n');
+        const git = (...a: string[]) =>
+          execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: tmp });
+        git('init', '-q', '-b', 'main');
+        git('add', 'package.json');
+        git('commit', '-q', '-m', 'seed');
+        const stale = await runtime.sendThreadEvent({
+          threadId: thr.id,
+          kind: 'approval',
+          body: 'Approved',
+          data: { proposalDigest: 'verdantui-v9.9.9@0000000', decision: 'grant' },
+          senderOverride: human,
+        });
+        const stalePub = await runtime.callTool('verdant_ui_publish', {
+          approvalEventId: stale.id,
+          dryRun: true,
+        });
+        assert.equal(stalePub.isError, true);
+        assert.match(stalePub.content[0].text, /ERR_GRANT_MISMATCH/);
       } finally {
         runtime.dispose();
       }

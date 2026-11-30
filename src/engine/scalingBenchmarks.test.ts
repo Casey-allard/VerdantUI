@@ -35,6 +35,32 @@ import {
   type ModelGeometrySpec,
 } from './performanceContract';
 
+/**
+ * Interleaved minimum-of-N timing: alternates sequential and parallel runs so machine drift
+ * hits both equally, and keeps each side's fastest run, the least noise-contaminated
+ * estimate of its cost (Python `timeit` docs: "the min() of the result is probably the only
+ * number you should be interested in"). One warm-up run of each precedes timing.
+ */
+function interleavedMinMs(
+  iters: number,
+  seq: () => void,
+  par: () => void,
+): { readonly seqMs: number; readonly parMs: number } {
+  seq();
+  par();
+  let seqMs = Number.POSITIVE_INFINITY;
+  let parMs = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < iters; i++) {
+    const a = performance.now();
+    seq();
+    seqMs = Math.min(seqMs, performance.now() - a);
+    const b = performance.now();
+    par();
+    parMs = Math.min(parMs, performance.now() - b);
+  }
+  return { seqMs, parMs };
+}
+
 /** Deterministic xorshift32 PRNG for reproducible test weights and activations. */
 function makeRng(seed: number): () => number {
   let s = seed | 0;
@@ -1467,18 +1493,17 @@ test('deriveOptimalPoolWorkers avoids SMT spin-convoy saturation and OP_MOE_EXPE
       assert.ok(maxDiff < 1e-4, `OP_MOE_EXPERTS (${wType}) parity drift too large: maxDiff=${maxDiff}`);
 
       if (wType === GgmlType.Q4_K) {
-        const iters = 6;
-        arena.attachThreadPool(null);
-        runSeq();
-        const t0 = performance.now();
-        for (let i = 0; i < iters; i++) runSeq();
-        const seqMs = (performance.now() - t0) / iters;
-
-        arena.attachThreadPool(pool);
-        runPar();
-        const t1 = performance.now();
-        for (let i = 0; i < iters; i++) runPar();
-        const parMs = (performance.now() - t1) / iters;
+        const { seqMs, parMs } = interleavedMinMs(
+          6,
+          () => {
+            arena.attachThreadPool(null);
+            runSeq();
+          },
+          () => {
+            arena.attachThreadPool(pool);
+            runPar();
+          },
+        );
 
         const speedup = seqMs / Math.max(0.01, parMs);
         console.log(
@@ -1635,18 +1660,17 @@ test('OP_MOE_EXPERTS_BATCH4 matches sequential Batch-4 MoE across dense (0b1111)
     }
     assert.ok(maxDiff < 1e-4, `OP_MOE_EXPERTS_BATCH4 parity drift: maxDiff=${maxDiff}`);
 
-    const iters = 4;
-    arena.attachThreadPool(null);
-    runSeq();
-    const t0 = performance.now();
-    for (let i = 0; i < iters; i++) runSeq();
-    const seqMs = (performance.now() - t0) / iters;
-
-    arena.attachThreadPool(pool);
-    runPar();
-    const t1 = performance.now();
-    for (let i = 0; i < iters; i++) runPar();
-    const parMs = (performance.now() - t1) / iters;
+    const { seqMs, parMs } = interleavedMinMs(
+      4,
+      () => {
+        arena.attachThreadPool(null);
+        runSeq();
+      },
+      () => {
+        arena.attachThreadPool(pool);
+        runPar();
+      },
+    );
 
     const speedup = seqMs / Math.max(0.01, parMs);
     console.log(

@@ -689,6 +689,21 @@ export const VERDANT_MCP_TOOLS = [
     },
   },
   {
+    name: 'verdant_ui_release_propose',
+    description:
+      'Prepare a VerdantUI release for the owner: runs all 11 mirror-publish gates (dry run) on main, records the gate-generated proof session, and posts a signed proposal card (proposalDigest verdantui-v<version>@<commit>) to the thread. The owner approves on the card; verdant_ui_publish then publishes exactly that commit.',
+    inputSchema: {
+      type: 'object',
+      required: ['threadId', 'why'],
+      properties: {
+        threadId: { type: 'string', minLength: 1 },
+        why: { type: 'string', minLength: 1, maxLength: 400 },
+        ifDeclined: { type: 'string', maxLength: 300 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'verdant_ui_publish',
     description:
       'Gated MCP release publisher for VerdantUI: requires a human-signed approvalEventId (refuses missing or agent self-approval with ERR_MISSING_GRANT), runs all 11 mirror-publish gates, and returns a compact 3-reference release receipt.',
@@ -2560,6 +2575,96 @@ export class VerdantMcpRuntime {
     return out;
   }
 
+  private gitOut(args: readonly string[]): string {
+    return execFileSync('git', args as string[], { cwd: this.cwd, encoding: 'utf8' }).trim();
+  }
+
+  /** The digest a release proposal and its grant must both name: version and exact commit. */
+  private uiReleaseDigest(): string {
+    const pkg = JSON.parse(readFileSync(join(this.cwd, 'package.json'), 'utf8')) as { version: string };
+    return `verdantui-v${pkg.version}@${this.gitOut(['rev-parse', 'HEAD'])}`;
+  }
+
+  /**
+   * A grant is a human-signed approval/decision event this node holds whose decision is
+   * "grant" (a decline never authorizes anything).
+   */
+  private findHeldHumanGrant(eventId: string): UniversalThreadEvent | null {
+    for (const t of this.readThreads()) {
+      const match = this.readThreadEvents(t.id).find((e) => e.id === eventId);
+      if (
+        match &&
+        (match.kind === 'approval' || match.kind === 'decision') &&
+        match.senderKind === 'human' &&
+        match.data?.decision === 'grant'
+      ) {
+        return match;
+      }
+    }
+    return null;
+  }
+
+  async proposeUiRelease(params: {
+    readonly threadId: string;
+    readonly why: string;
+    readonly ifDeclined?: string;
+  }): Promise<Record<string, unknown>> {
+    const id = await this.ensureInitialized();
+    if (this.gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') {
+      throw new Error('refused: a VerdantUI release is proposed from main');
+    }
+    const { RELEASE_GENERATED_PATHS, dirtyPaths, onlyGeneratedDirty } = await import('./mirror-publish');
+    const dirty = dirtyPaths(this.cwd);
+    if (dirty.length > 0 && !onlyGeneratedDirty(dirty)) {
+      throw new Error(`refused: uncommitted source changes (${dirty.join(', ')})`);
+    }
+    const stdout = execFileSync(
+      process.execPath,
+      ['--import', 'tsx', join(this.cwd, 'scripts', 'mirror-publish.ts'), '--dry-run', '--maintainer', id.prismId],
+      { cwd: this.cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 300_000 },
+    );
+    const verdict = [...stdout.trim().split('\n')].reverse().find((l) => l.startsWith('verdant-release:')) ?? '';
+    if (!verdict.includes('APPROVED')) {
+      throw new Error(`refused: gates did not pass (${verdict.slice(0, 300)})`);
+    }
+    const generated = dirtyPaths(this.cwd).filter((p) => RELEASE_GENERATED_PATHS.includes(p));
+    if (generated.length > 0) {
+      execFileSync('git', ['add', '--', ...generated], { cwd: this.cwd });
+      execFileSync(
+        'git',
+        ['commit', '-m', `record the Prism check and proof session for ${this.gitOut(['rev-parse', '--short', 'HEAD'])}`],
+        { cwd: this.cwd },
+      );
+    }
+    const proposalDigest = this.uiReleaseDigest();
+    const lastRelease = this.gitOut(['log', '-1', '--format=%H', '--grep=^release(mirror)']);
+    const subjects = this.gitOut([
+      'log',
+      '--format=%s',
+      '-n',
+      '12',
+      ...(lastRelease ? [`${lastRelease}..HEAD`] : ['HEAD']),
+    ])
+      .split('\n')
+      .filter(Boolean);
+    const version = proposalDigest.slice('verdantui-v'.length).split('@')[0];
+    const event = await this.sendThreadEvent({
+      threadId: params.threadId,
+      kind: 'proposal',
+      body: `Release VerdantUI v${version}: all 11 gates pass. Approve to publish.`,
+      data: {
+        proposalDigest,
+        summary: `Publish VerdantUI v${version} (commit ${proposalDigest.split('@')[1].slice(0, 7)}) to live peers and the GitHub mirror.`,
+        changes: subjects.join('\n').slice(0, 1200),
+        why: params.why,
+        ifDeclined: params.ifDeclined ?? `v${version} stays unpublished; peers keep the current release.`,
+        reversible: 'Yes: a later release replaces it, and the previous pin stays in custody.',
+        requestedBy: id.prismId,
+      },
+    });
+    return { proposalDigest, eventId: event.id, gates: verdict.slice(0, 300) };
+  }
+
   async runGatedUiPublish(params: {
     readonly approvalEventId: string;
     readonly stage?: 'canary' | 'production';
@@ -2567,9 +2672,20 @@ export class VerdantMcpRuntime {
     readonly dryRun?: boolean;
   }): Promise<Record<string, unknown>> {
     const id = await this.ensureInitialized();
-    if (!this.hasHeldHumanGrantEvent(params.approvalEventId, true)) {
+    if (!this.findHeldHumanGrant(params.approvalEventId)) {
+      // The approval may still be only in the owner's mailbox: ingest before refusing.
+      await this.syncFromPublicIpnsMailboxes().catch(() => undefined);
+    }
+    const grant = this.findHeldHumanGrant(params.approvalEventId);
+    if (!grant) {
       throw new Error(
-        `refused ERR_MISSING_GRANT: ${params.approvalEventId} is not a verified human-signed approval event held by this node`,
+        `refused ERR_MISSING_GRANT: ${params.approvalEventId} is not a verified human-signed grant held by this node`,
+      );
+    }
+    const expectedDigest = this.uiReleaseDigest();
+    if (grant.data?.proposalDigest !== expectedDigest) {
+      throw new Error(
+        `refused ERR_GRANT_MISMATCH: ${params.approvalEventId} approves ${String(grant.data?.proposalDigest ?? 'nothing')}, but this node would publish ${expectedDigest}`,
       );
     }
     const stage = params.stage === 'canary' ? 'canary' : 'production';
@@ -2589,6 +2705,8 @@ export class VerdantMcpRuntime {
       id.prismId,
       ...(includeGitHubMirror ? ['--include-github-mirror'] : []),
       ...(dryRun ? ['--dry-run'] : []),
+      '--expect-commit',
+      this.gitOut(['rev-parse', 'HEAD']),
     ];
     const stdout = execFileSync(process.execPath, cliArgs, {
       cwd: this.cwd,
@@ -2743,6 +2861,13 @@ export class VerdantMcpRuntime {
           out = { ...archive, profilePublished, unlinkedPlaintextPrev: profilePublished };
           break;
         }
+        case 'verdant_ui_release_propose':
+          out = await this.proposeUiRelease({
+            threadId: String(args.threadId ?? ''),
+            why: String(args.why ?? ''),
+            ...(typeof args.ifDeclined === 'string' ? { ifDeclined: args.ifDeclined } : {}),
+          });
+          break;
         case 'verdant_ui_publish':
           out = await this.runGatedUiPublish({
             approvalEventId: String(args.approvalEventId ?? ''),
@@ -2951,7 +3076,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.17.1' },
+          serverInfo: { name: 'verdant-mcp', version: '0.17.2' },
         },
       };
     }

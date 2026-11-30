@@ -48,6 +48,55 @@ export const MIRROR_LOCAL_GATES: readonly MirrorGateStep[] = [
   { name: 'build:pages', command: 'npm run build:pages' },
 ];
 
+/**
+ * Tracked files the gates themselves rewrite (the Prism check/proof session record). They are
+ * release outputs, not hand edits: a run restores them before the gates and commits the fresh
+ * record after the gates, so a previous run's gate output never blocks the next release.
+ */
+export const RELEASE_GENERATED_PATHS: readonly string[] = ['app/session.json'];
+
+/** Public discovery URL of the mirror's Pages site (user discovery only, never a work path). */
+export const MIRROR_PAGES_URL = 'https://afflom.github.io/VerdantUI/';
+
+export function dirtyPaths(cwd: string): string[] {
+  return execSync('git status --porcelain', { cwd, encoding: 'utf8' })
+    .split('\n')
+    .map((l) => l.slice(3).trim())
+    .filter(Boolean);
+}
+
+export function onlyGeneratedDirty(paths: readonly string[]): boolean {
+  return paths.every((p) => RELEASE_GENERATED_PATHS.includes(p));
+}
+
+/**
+ * Verify the mirror serves the released bundle by reading live-bundle.json until its rev
+ * matches (RFC 9110 GET, cache-busted). Replaces the out-of-band Pages settings API call:
+ * Pages is configured once at bootstrap (main /docs); a release only has to prove it is served.
+ */
+export async function verifyMirrorServes(
+  expectedRev: string,
+  opts: { readonly url?: string; readonly timeoutMs?: number; readonly intervalMs?: number } = {},
+): Promise<{ readonly ok: boolean; readonly seenRev: string | null }> {
+  const url = new URL('live-bundle.json', opts.url ?? MIRROR_PAGES_URL);
+  const deadline = Date.now() + (opts.timeoutMs ?? 600_000);
+  let seenRev: string | null = null;
+  while (Date.now() < deadline) {
+    try {
+      url.searchParams.set('verify', String(Date.now()));
+      const resp = await fetch(url, { headers: { 'cache-control': 'no-cache' } });
+      if (resp.ok) {
+        seenRev = String(((await resp.json()) as { rev?: unknown }).rev ?? '');
+        if (seenRev === expectedRev) return { ok: true, seenRev };
+      }
+    } catch {
+      // transient network failure: keep polling until the deadline
+    }
+    await new Promise((r) => setTimeout(r, opts.intervalMs ?? 15_000));
+  }
+  return { ok: false, seenRev };
+}
+
 export async function judgeMirrorPublish(params: {
   readonly cwd?: string;
   readonly viewerPrismId: string;
@@ -99,10 +148,21 @@ async function runCli(): Promise<void> {
     if (branch !== 'main') {
       throw new Error(`refused: mirror:push must run on main (found "${branch}")`);
     }
-    const status = execSync('git status --porcelain', { cwd, encoding: 'utf8' }).trim();
-    if (status.length > 0) {
-      throw new Error('refused: working tree has uncommitted changes; commit before mirror:push');
+    const dirty = dirtyPaths(cwd);
+    if (dirty.length > 0 && !onlyGeneratedDirty(dirty)) {
+      throw new Error(
+        `refused: working tree has uncommitted source changes (${dirty.filter((d) => !RELEASE_GENERATED_PATHS.includes(d)).join(', ')}); commit before mirror:push`,
+      );
     }
+    if (dirty.length > 0) {
+      // Stale gate output from an earlier run: restore it; the gates below regenerate it.
+      execSync(`git checkout -- ${dirty.join(' ')}`, { cwd, stdio: 'inherit' });
+    }
+  }
+  const approvedCommit = execSync('git rev-parse HEAD', { cwd, encoding: 'utf8' }).trim();
+  const expectCommit = argVal('--expect-commit');
+  if (expectCommit && !approvedCommit.startsWith(expectCommit)) {
+    throw new Error(`refused: HEAD ${approvedCommit} is not the approved commit ${expectCommit}`);
   }
 
   let gatesPassed = 0;
@@ -144,6 +204,20 @@ async function runCli(): Promise<void> {
   const targets: DeploymentTargetId[] = requestedTargetsRaw
     ? (requestedTargetsRaw.split(',').map((s) => s.trim()).filter(Boolean) as DeploymentTargetId[])
     : defaultTargets;
+
+  if (!dryRun) {
+    const dirtyAfter = dirtyPaths(cwd);
+    if (dirtyAfter.length > 0 && !onlyGeneratedDirty(dirtyAfter)) {
+      throw new Error(`refused: gates changed source files (${dirtyAfter.join(', ')})`);
+    }
+    if (dirtyAfter.length > 0) {
+      execSync(`git add -- ${dirtyAfter.join(' ')}`, { cwd, stdio: 'inherit' });
+      execSync(
+        `git commit -m "v${pkg.version}: record the Prism check and proof session for ${approvedCommit.slice(0, 7)}"`,
+        { cwd, stdio: 'inherit' },
+      );
+    }
+  }
 
   const commit = execSync('git rev-parse HEAD', { cwd, encoding: 'utf8' }).trim();
   const liveBundlePath = join(cwd, 'dist', 'live-bundle.json');
@@ -242,22 +316,22 @@ async function runCli(): Promise<void> {
           );
         }
         execSync('git push origin main', { cwd, stdio: 'inherit' });
-        // Set GitHub Pages target state directly to serve main /docs with zero GitHub Actions workflows
-        try {
-          execSync(
-            `gh api -X PUT repos/afflom/VerdantUI/pages -f build_type=legacy -f 'source[branch]=main' -f 'source[path]=/docs'`,
-            { cwd, stdio: 'pipe' },
-          );
-        } catch (pagesErr) {
-          console.warn(
-            `verdant-release: note — could not update GitHub Pages API target (${pagesErr instanceof Error ? pagesErr.message : String(pagesErr)})`,
-          );
-        }
         if (pushTag) {
           const tag = `v${pkg.version}`;
           execSync(`git tag -f ${tag} && git push origin ${tag}`, { cwd, stdio: 'inherit' });
         }
         pushReceipt(target, 1, 'deployed');
+        if (bundle) {
+          const served = await verifyMirrorServes(bundle.rev, {
+            ...(argVal('--pages-url') ? { url: argVal('--pages-url') } : {}),
+          });
+          pushReceipt(
+            target,
+            2,
+            served.ok ? 'verified' : 'failed',
+            served.ok ? undefined : `mirror still serves rev ${served.seenRev ?? 'none'}, expected ${bundle.rev}`,
+          );
+        }
       } catch (err) {
         // Optional mirror failure NEVER blocks live Verdant peers or IPFS gateway targets!
         pushReceipt(target, 1, 'failed', err instanceof Error ? err.message : String(err));
