@@ -92,6 +92,15 @@ import { isEntryModule } from './entry-module';
 import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
 import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
 import { IngressBudget } from '../src/engine/verdantObserverOps';
+import {
+  SPACE_AGREEMENT_SCHEMA,
+  SPACE_PROMOTION_SCHEMA,
+  SPACE_PROPOSAL_SCHEMA,
+  SPACE_REVISION_SCHEMA,
+  SPACE_STEWARD_SIGNATURE_SCHEMA,
+  SPACE_WITHDRAWAL_SCHEMA,
+  foldSpaceProposals,
+} from '../src/engine/verdantSpaceProposals';
 
 /** Thread payloads waiting for a participant's key, kept on this node instead of sent in the clear. */
 const HELD_SENDS_FILE = 'held-sends.jsonl';
@@ -470,6 +479,26 @@ export const VERDANT_MCP_TOOLS = [
         },
       },
       required: ['title', 'cardinality'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verdant_space_proposal',
+    description:
+      'Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision) or withdraw (proposer only). Each step is a signed event in the Space thread.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'revise', 'agree', 'promote', 'sign', 'withdraw'] },
+        threadId: { type: 'string', minLength: 1 },
+        proposalId: { type: 'string', minLength: 1 },
+        context: { type: 'string' },
+        refiners: { type: 'array', items: { type: 'string' } },
+        title: { type: 'string' },
+        summary: { type: 'string' },
+        body: { type: 'object' },
+      },
+      required: ['action', 'threadId', 'proposalId'],
       additionalProperties: false,
     },
   },
@@ -1602,6 +1631,56 @@ export class VerdantMcpRuntime {
    * from participants' public-IPFS IPNS V2 mailboxes (starting with Alex's k51...zc13), walking
    * `prev` chains so fresh cloud agents with an empty DATA_DIR discover threads without ntfy.
    */
+  /** One step of a VerdantUI Space proposal (see src/engine/verdantSpaceProposals.ts). */
+  async spaceProposalStep(args: Record<string, unknown>): Promise<unknown> {
+    const threadId = String(args.threadId ?? '');
+    const proposalId = String(args.proposalId ?? '');
+    const action = String(args.action ?? '');
+    const events = (this as unknown as { readThreadEvents(t: string): UniversalThreadEvent[] }).readThreadEvents(threadId);
+    const self = (await this.ensureInitialized()).prismId;
+    const [state] = foldSpaceProposals(
+      events.filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
+      { stewardsOf: () => [], threshold: () => undefined },
+    );
+    const latest = state?.revisions[state.revisions.length - 1];
+    const digestOf = (title: string, summary: string, body: unknown, parent: string | null) =>
+      blake3Digest(canonicalJson({ proposalId, title, summary, body: body ?? {}, parent }));
+    let data: Record<string, unknown>;
+    let text: string;
+    if (action === 'create') {
+      if (state) throw new Error(`refused ERR_PROPOSAL_EXISTS: ${proposalId}`);
+      const refiners = Array.isArray(args.refiners) ? args.refiners.map(String) : [];
+      if (!refiners.includes(self)) throw new Error('refused ERR_NOT_REFINER: the creator must be one of the refiners');
+      const title = String(args.title ?? '');
+      const summary = String(args.summary ?? '');
+      data = { schema: SPACE_PROPOSAL_SCHEMA, proposalId, context: String(args.context ?? ''), refiners, title, summary, body: args.body ?? {}, digest: digestOf(title, summary, args.body, null) };
+      text = `Space proposal ${proposalId}: ${title}`;
+    } else {
+      if (!state || !latest) throw new Error(`refused ERR_NO_PROPOSAL: ${proposalId} is not in ${threadId}`);
+      if (action === 'revise') {
+        const title = String(args.title ?? latest.title);
+        const summary = String(args.summary ?? latest.summary);
+        data = { schema: SPACE_REVISION_SCHEMA, proposalId, revision: latest.number + 1, parent: latest.digest, title, summary, body: args.body ?? latest.body ?? {}, digest: digestOf(title, summary, args.body ?? latest.body, latest.digest) };
+        text = `Revision ${latest.number + 1} of ${proposalId}`;
+      } else if (action === 'agree' || action === 'promote' || action === 'sign') {
+        const schema = action === 'agree' ? SPACE_AGREEMENT_SCHEMA : action === 'promote' ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
+        data = { schema, proposalId, revisionDigest: latest.digest };
+        text = `${action === 'agree' ? 'Agree to' : action === 'promote' ? 'Promote' : 'Steward signature on'} ${proposalId} revision ${latest.number}`;
+      } else if (action === 'withdraw') {
+        data = { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId };
+        text = `Withdraw ${proposalId}`;
+      } else {
+        throw new Error(`refused ERR_UNKNOWN_ACTION: ${action}`);
+      }
+    }
+    const event = await this.sendThreadEvent({ threadId, kind: 'frame-update', body: text, data });
+    const [after] = foldSpaceProposals(
+      [...events, event].filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
+      { stewardsOf: () => [], threshold: () => undefined },
+    );
+    return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
+  }
+
   async syncFromPublicIpnsMailboxes(options?: {
     readonly maxPrevDepth?: number;
   }): Promise<{
@@ -2975,6 +3054,10 @@ export class VerdantMcpRuntime {
             }),
           };
           break;
+        case 'verdant_space_proposal': {
+          out = await this.spaceProposalStep(args);
+          break;
+        }
         case 'verdant_thread_send': {
           this.lastDelivery = null;
           const event = await this.sendThreadEvent({

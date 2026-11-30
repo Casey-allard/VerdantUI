@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
+import { VerdantSpaceProposalsPanel } from './VerdantSpaceProposalsPanel';
 import {
   VERDANT_UI_SPACE_ID,
   attachReleaseReceipts,
@@ -36,7 +37,7 @@ import {
   type ReleaseLedger,
 } from '../engine/verdantUiProgram';
 
-type SpaceTab = 'releases' | 'gates' | 'features' | 'contributions';
+type SpaceTab = 'releases' | 'gates' | 'features' | 'contributions' | 'proposals';
 
 function useStitchSnapshot() {
   const client = getVerdantStitchSyncClient();
@@ -460,6 +461,7 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
     { id: 'gates', label: 'Gates' },
     { id: 'features', label: 'Features' },
     { id: 'contributions', label: 'Contributions' },
+    { id: 'proposals', label: 'Proposals' },
   ];
 
   return (
@@ -539,6 +541,8 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
             </div>
           ) : tab === 'contributions' ? (
             <ContributionsPanel />
+          ) : tab === 'proposals' ? (
+            <VerdantSpaceProposalsPanel />
           ) : !shown ? (
             <p className="flex items-center gap-2 text-sm text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin" /> Reading the release ledger…
