@@ -6566,11 +6566,10 @@ var STUDIO_KERNEL_PINS = {
 function sha256Hex2(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
-var AUTHORIZED_STUDIO_MAIN_AUTHORS = /* @__PURE__ */ new Set(["prism:claude-c401e749"]);
 function validateNonMainBranch(branch, options) {
   const trimmed = branch.trim();
   if (trimmed === "refs/heads/main" || trimmed === "main") {
-    if (trimmed === "refs/heads/main" && options?.allowMainForStudioLane === true && typeof options.authorPrismId === "string" && AUTHORIZED_STUDIO_MAIN_AUTHORS.has(options.authorPrismId)) {
+    if (trimmed === "refs/heads/main" && options?.allowMainForStudioLane === true && typeof options.authorPrismId === "string" && options.authorPrismId.length > 0) {
       return;
     }
     throw new Error(
@@ -9323,7 +9322,131 @@ function foldSpaceProposals(events, opts) {
   });
 }
 
+// src/engine/verdantStewardship.ts
+var STEWARD_ENROLLMENT_SCHEMA = "verdant-ui/steward-enrollment/1";
+var STEWARD_GRANT_SCHEMA = "verdant-ui/steward-grant/1";
+var live = (g2, at) => !g2.revokedAt || Date.parse(g2.revokedAt) > at;
+function stewardsOf(grants, context, at) {
+  return [...new Set(grants.filter((g2) => g2.context === context && live(g2, at)).map((g2) => g2.subject))];
+}
+function mayAct(grants, subject, context, action, at) {
+  const held = grants.filter((g2) => g2.subject === subject && g2.context === context && live(g2, at) && Date.parse(g2.at) <= at);
+  if (held.length === 0) return { ok: false, reason: `ERR_NOT_STEWARD: ${subject} holds no grant for context ${context}` };
+  if (!held.some((g2) => g2.actions.includes(action))) return { ok: false, reason: `ERR_ACTION_SCOPE: ${action} is outside ${subject}'s grant for ${context}` };
+  return { ok: true };
+}
+function admitEnrollment(params) {
+  const { request, policy } = params;
+  const now = Date.parse(params.at);
+  const ctx = request.context;
+  const quorum = policy.admissionQuorum[ctx];
+  if (!Number.isInteger(quorum) || quorum < 1) return { ok: false, reason: `ERR_NO_DECLARED_QUORUM: context ${ctx} has no declared admission quorum` };
+  const signers = [...new Set(params.signers)];
+  if (signers.includes(request.applicant)) return { ok: false, reason: "ERR_SELF_ADMISSION: an applicant cannot sign their own admission" };
+  const current = stewardsOf(params.grants, ctx, now);
+  const authorized = current.length > 0 ? signers.filter((s) => mayAct(params.grants, s, ctx, "maintain", now).ok) : signers.filter((s) => (policy.bootstrapSigners[ctx] ?? []).includes(s));
+  if (authorized.length < signers.length) {
+    return { ok: false, reason: `ERR_SIGNER_SCOPE: a signer is not authorized to admit stewards for ${ctx}` };
+  }
+  if (authorized.length < quorum) return { ok: false, reason: `ERR_QUORUM: ${authorized.length} of ${quorum} required signers for ${ctx}` };
+  return {
+    ok: true,
+    grant: {
+      schema: STEWARD_GRANT_SCHEMA,
+      id: params.id,
+      subject: request.applicant,
+      context: ctx,
+      actions: [...new Set(params.actions)],
+      grantedBy: authorized,
+      enrollment: request.id,
+      at: params.at
+    }
+  };
+}
+function bootstrapGrant(policy, context, subject, actions, at, id) {
+  if (!(policy.bootstrapSigners[context] ?? []).includes(subject)) {
+    throw new Error(`ERR_NOT_BOOTSTRAP_SIGNER: ${subject} is not a recorded bootstrap signer for ${context}`);
+  }
+  if (context === "*" || context.includes("*")) throw new Error("ERR_WILDCARD_CONTEXT");
+  return { schema: STEWARD_GRANT_SCHEMA, id, subject, context, actions: [...new Set(actions)], grantedBy: [subject], enrollment: null, at };
+}
+var STEWARD_THRESHOLD_SCHEMA = "verdant-ui/steward-threshold/1";
+var STEWARD_BOOTSTRAP_SCHEMA = "verdant-ui/steward-bootstrap/1";
+function signedByKeys(keys2) {
+  return (e) => keys2.some((k) => k.publicKeyXY[0] === e.publicKeyJwk?.x && k.publicKeyXY[1] === e.publicKeyJwk?.y);
+}
+function foldStewardship(events, isTrustedRoot) {
+  const ordered = [...events].sort((a, b) => a.at === b.at ? a.id < b.id ? -1 : 1 : a.at < b.at ? -1 : 1);
+  const grants = [];
+  const thresholds = {};
+  const bootstrapSigners = {};
+  const enrollments = /* @__PURE__ */ new Map();
+  const pending = /* @__PURE__ */ new Map();
+  const refusals = [];
+  for (const e of ordered) {
+    const d = e.data && typeof e.data === "object" ? e.data : {};
+    const at = Date.parse(e.at);
+    if (d.schema === STEWARD_BOOTSTRAP_SCHEMA) {
+      const contexts = Array.isArray(d.contexts) ? d.contexts.filter((c) => typeof c === "string" && !!c && !c.includes("*")) : [];
+      if (!isTrustedRoot(e)) {
+        refusals.push(`${e.id}: bootstrap by an untrusted signer`);
+        continue;
+      }
+      for (const ctx of contexts) {
+        if (stewardsOf(grants, ctx, at).length > 0) {
+          refusals.push(`${e.id}: ${ctx} already has stewards`);
+          continue;
+        }
+        (bootstrapSigners[ctx] ??= []).push(e.senderPrismId);
+        grants.push(bootstrapGrant({ bootstrapSigners, admissionQuorum: {} }, ctx, e.senderPrismId, ["maintain", "publish", "curate", "moderate"], e.at, `${e.id}:${ctx}`));
+      }
+    } else if (d.schema === STEWARD_THRESHOLD_SCHEMA) {
+      const ctx = typeof d.context === "string" ? d.context : "";
+      const t = Number(d.threshold);
+      if (!mayAct(grants, e.senderPrismId, ctx, "maintain", at).ok) {
+        refusals.push(`${e.id}: threshold by a non-steward of ${ctx}`);
+        continue;
+      }
+      if (!Number.isInteger(t) || t < 1) {
+        refusals.push(`${e.id}: threshold must be a whole number of at least 1`);
+        continue;
+      }
+      thresholds[ctx] = t;
+    } else if (d.schema === STEWARD_ENROLLMENT_SCHEMA) {
+      if (d.applicant !== e.senderPrismId) {
+        refusals.push(`${e.id}: enrollment for someone else`);
+        continue;
+      }
+      enrollments.set(e.id, { schema: STEWARD_ENROLLMENT_SCHEMA, id: e.id, applicant: e.senderPrismId, context: String(d.context ?? ""), work: String(d.work ?? ""), evidence: Array.isArray(d.evidence) ? d.evidence.map(String) : [], at: e.at });
+    } else if (d.schema === STEWARD_GRANT_SCHEMA) {
+      const req = enrollments.get(String(d.enrollment ?? ""));
+      if (!req) {
+        refusals.push(`${e.id}: admission names no enrollment`);
+        continue;
+      }
+      if (grants.some((g2) => g2.enrollment === req.id)) continue;
+      const actions = (Array.isArray(d.actions) ? d.actions : []).filter((a) => ["maintain", "publish", "curate", "moderate"].includes(String(a))).sort();
+      const pend = pending.get(req.id) ?? { signers: [], actions };
+      if (pend.actions.join(",") !== actions.join(",")) {
+        refusals.push(`${e.id}: admission names different actions`);
+        continue;
+      }
+      if (!mayAct(grants, e.senderPrismId, req.context, "maintain", at).ok) {
+        refusals.push(`${e.id}: admission by a non-steward of ${req.context}`);
+        continue;
+      }
+      if (!pend.signers.includes(e.senderPrismId)) pend.signers.push(e.senderPrismId);
+      pending.set(req.id, pend);
+      const res = admitEnrollment({ request: req, signers: pend.signers, actions, grants, policy: { bootstrapSigners, admissionQuorum: thresholds }, at: e.at, id: e.id });
+      if (res.ok) grants.push(res.grant);
+      else if (!/ERR_QUORUM/.test(res.reason)) refusals.push(`${e.id}: ${res.reason}`);
+    }
+  }
+  return { grants, thresholds, enrollments: [...enrollments.values()], refusals };
+}
+
 // scripts/verdant-mcp-server.ts
+var STUDIO_STEWARD_CONTEXT = "verdant-studio";
 var HELD_SENDS_FILE = "held-sends.jsonl";
 var IDENTITY_STREAM_SPEC = "verdant/identity-stream/1";
 var IDENTITY_STREAM_FILENAME = "verdant-identity-stream.json";
@@ -10344,14 +10467,14 @@ var VerdantMcpRuntime = class {
       }
       try {
         const wasFollowed = this.followedMailboxes.has(mbKey.ipnsName);
-        const live = await this.readVerifiedMailboxResource(mbKey.ipnsName);
+        const live2 = await this.readVerifiedMailboxResource(mbKey.ipnsName);
         if (!wasFollowed) this.followedMailboxes.delete(mbKey.ipnsName);
-        if (live.sequence > (prevState?.sequence ?? 0)) {
+        if (live2.sequence > (prevState?.sequence ?? 0)) {
           prevState = {
-            sequence: live.sequence,
-            envelopeId: live.envelope.id,
-            digest: live.envelope.digest,
-            envelopeJson: JSON.stringify(live.envelope)
+            sequence: live2.sequence,
+            envelopeId: live2.envelope.id,
+            digest: live2.envelope.digest,
+            envelopeJson: JSON.stringify(live2.envelope)
           };
         }
       } catch {
@@ -10514,6 +10637,19 @@ var VerdantMcpRuntime = class {
    * from participants' public-IPFS IPNS V2 mailboxes (starting with Alex's k51...zc13), walking
    * `prev` chains so fresh cloud agents with an empty DATA_DIR discover threads without ntfy.
    */
+  /** Steward grants folded from every held thread; bootstraps count only from release steward keys. */
+  heldStewardship() {
+    const rt = this;
+    const events = rt.readThreads().flatMap((t) => rt.readThreadEvents(t.id));
+    return foldStewardship(events, signedByKeys(this.owners));
+  }
+  stewardLookups() {
+    const s = this.heldStewardship();
+    return {
+      stewardsOf: (context, at) => stewardsOf(s.grants, context, at),
+      threshold: (context) => s.thresholds[context]
+    };
+  }
   /** One step of a VerdantUI Space proposal (see src/engine/verdantSpaceProposals.ts). */
   async spaceProposalStep(args) {
     const threadId = String(args.threadId ?? "");
@@ -10523,7 +10659,7 @@ var VerdantMcpRuntime = class {
     const self = (await this.ensureInitialized()).prismId;
     const [state] = foldSpaceProposals(
       events.filter((e) => e.data?.proposalId === proposalId),
-      { stewardsOf: () => [], threshold: () => void 0 }
+      this.stewardLookups()
     );
     const latest = state?.revisions[state.revisions.length - 1];
     const digestOf = (title, summary2, body, parent) => blake3Digest(canonicalJson2({ proposalId, title, summary: summary2, body: body ?? {}, parent }));
@@ -10558,7 +10694,7 @@ var VerdantMcpRuntime = class {
     const event = await this.sendThreadEvent({ threadId, kind: "frame-update", body: text, data: data2 });
     const [after] = foldSpaceProposals(
       [...events, event].filter((e) => e.data?.proposalId === proposalId),
-      { stewardsOf: () => [], threshold: () => void 0 }
+      this.stewardLookups()
     );
     return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
   }
@@ -11385,7 +11521,7 @@ var VerdantMcpRuntime = class {
       const result = await this.getDiskForge().write({
         ...req,
         author: `${ev.senderPrismId} <${ev.senderPrismId}>`,
-        allowMainForStudioLane: ev.senderPrismId === "prism:claude-c401e749"
+        allowMainForStudioLane: mayAct(this.heldStewardship().grants, ev.senderPrismId, STUDIO_STEWARD_CONTEXT, "maintain", Date.parse(ev.at)).ok
       });
       if (!result.ok || !result.pin) {
         await this.sendThreadEvent({
@@ -12016,7 +12152,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.13" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.14" }
         }
       };
     }
