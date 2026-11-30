@@ -170,6 +170,8 @@ export interface DiscussionEntry {
   readonly author: string;
   readonly kind: 'comment' | 'step';
   readonly text: string;
+  /** For a comment: the revision digest it was written about. */
+  readonly revisionDigest?: string;
 }
 
 const STEP_TEXT: Record<string, (d: Data) => string> = {
@@ -193,7 +195,10 @@ export function discussionOf(
     .flatMap((e): DiscussionEntry[] => {
       const d = data(e);
       const schema = str(d.schema);
-      if (schema === SPACE_COMMENT_SCHEMA) return [{ id: e.id, at: e.at, author: e.senderPrismId, kind: 'comment', text: str(e.body) }];
+      if (schema === SPACE_COMMENT_SCHEMA) {
+        const rev = str(d.revisionDigest);
+        return [{ id: e.id, at: e.at, author: e.senderPrismId, kind: 'comment', text: str(e.body), ...(rev ? { revisionDigest: rev } : {}) }];
+      }
       const step = STEP_TEXT[schema];
       return step ? [{ id: e.id, at: e.at, author: e.senderPrismId, kind: 'step', text: step(d) }] : [];
     });

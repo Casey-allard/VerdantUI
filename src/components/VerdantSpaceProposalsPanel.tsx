@@ -33,7 +33,7 @@ const STATUS_LABEL: Record<SpaceProposal['status'], string> = {
 };
 
 /** A proposal's own discussion: comments and signed steps in order, with a reply box. */
-const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: string | undefined }> = ({ proposalId, threadId }) => {
+const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: string | undefined; readonly revisions: readonly { readonly number: number; readonly digest: string }[] }> = ({ proposalId, threadId, revisions }) => {
   const client = getVerdantStitchSyncClient();
   const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot());
   const [open, setOpen] = useState(false);
@@ -45,6 +45,8 @@ const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: s
   const entries = threadId ? discussionOf(snap.eventsByThread[threadId] ?? [], proposalId, members) : [];
   const comments = entries.filter((e) => e.kind === 'comment').length;
   const name = (id: string) => (id === snap.localPrismId ? 'You' : id);
+  const latestRev = revisions[revisions.length - 1];
+  const revNumber = (digest?: string) => revisions.find((r) => r.digest === digest)?.number;
   return (
     <div className="mt-3 border-t border-slate-100 pt-2 dark:border-slate-800">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
@@ -57,6 +59,7 @@ const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: s
               <li key={e.id} className={e.kind === 'step' ? 'text-[11px] text-slate-500' : 'text-xs text-slate-800 dark:text-slate-100'}>
                 <span className="font-semibold">{name(e.author)}</span> {e.kind === 'step' ? e.text : null}
                 <span className="ml-1 text-slate-400">{new Date(e.at).toLocaleString()}</span>
+                {e.kind === 'comment' && revNumber(e.revisionDigest) !== undefined && <span className="ml-1 text-slate-400">on revision {revNumber(e.revisionDigest)}</span>}
                 {e.kind === 'comment' && <p className="mt-0.5 whitespace-pre-wrap">{e.text}</p>}
               </li>
             ))}
@@ -69,7 +72,7 @@ const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: s
                 if (!text.trim() || !threadId) return;
                 setBusy(true);
                 void client
-                  .sendEvent({ threadId, kind: 'message', body: text, data: { schema: SPACE_COMMENT_SCHEMA, proposalId } })
+                  .sendEvent({ threadId, kind: 'message', body: text, data: { schema: SPACE_COMMENT_SCHEMA, proposalId, ...(latestRev ? { revisionDigest: latestRev.digest } : {}) } })
                   .then((res) => {
                     setBusy(false);
                     if (res.ok) setText('');
@@ -200,7 +203,7 @@ export const VerdantSpaceProposalsPanel: FC = () => {
                       <span className="text-[11px] text-amber-700 dark:text-amber-300">No signing threshold is recorded for {p.context} yet.</span>
                     )}
                   </div>
-                  <ProposalDiscussion proposalId={p.id} threadId={threadId} />
+                  <ProposalDiscussion proposalId={p.id} threadId={threadId} revisions={p.revisions} />
                 </li>
               );
             })}

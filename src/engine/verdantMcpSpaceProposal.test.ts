@@ -39,6 +39,9 @@ describe('MCP verdant_space_proposal', () => {
       const held = (rt as unknown as { readThreadEvents(t: string): never[] }).readThreadEvents(thr.id);
       const d = discussionOf(held, 'observer-1', [me.prismId]);
       assert.deepEqual(d.filter((x) => x.kind === 'comment').map((x) => x.text), ['Why this threshold?']);
+      // A comment names the revision it was written about.
+      const latestDigest = d.filter((x) => x.kind === 'step').length ? held.map((e: { data?: { digest?: string } }) => e.data?.digest).filter(Boolean).pop() : undefined;
+      assert.equal(d.find((x) => x.kind === 'comment')?.revisionDigest, latestDigest);
     } finally {
       rt.dispose();
       rmSync(tmp, { recursive: true, force: true });

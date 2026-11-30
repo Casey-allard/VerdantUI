@@ -1692,7 +1692,7 @@ export class VerdantMcpRuntime {
       } else if (action === 'comment') {
         text = String(args.text ?? '').trim();
         if (!text) throw new Error('refused ERR_EMPTY_COMMENT: a comment needs text');
-        data = { schema: SPACE_COMMENT_SCHEMA, proposalId };
+        data = { schema: SPACE_COMMENT_SCHEMA, proposalId, revisionDigest: latest.digest };
         kind = 'message';
       } else {
         throw new Error(`refused ERR_UNKNOWN_ACTION: ${action}`);
