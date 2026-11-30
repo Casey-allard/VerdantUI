@@ -546,3 +546,16 @@ describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
     assert.equal(peerB.budget.limits.requests, 65_536);
   });
 });
+
+describe('kernel pin keeps Forge branch metadata', () => {
+  it('preserves head, refs and closure, and refuses malformed refs instead of dropping them', async () => {
+    const { parseKernelPin } = await import('./stitchKernelCustody');
+    const base = { spec: 'verdant/git-history-pin/2', name: 'stitch://verdant/studio', capsuleKappa: 'a'.repeat(64), capsuleByteLen: 10, dataShardsK: 4, totalShardsN: 8 };
+    const pin = parseKernelPin({ ...base, head: 'refs/heads/main', refs: { 'refs/heads/main': 'b'.repeat(40) }, closure: { files: 3 } });
+    assert.equal(pin.head, 'refs/heads/main');
+    assert.deepEqual(pin.refs, { 'refs/heads/main': 'b'.repeat(40) });
+    assert.deepEqual(pin.closure, { files: 3 });
+    assert.throws(() => parseKernelPin({ ...base, refs: { 'refs/heads/main': 'nope' } }), /malformed/);
+    assert.throws(() => parseKernelPin({ ...base, head: 'main' }), /refs\//);
+  });
+});

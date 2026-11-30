@@ -29,6 +29,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { dirname, join, resolve } from 'node:path';
 import {
   STCH2_HEADER_BYTES,
+  recoverStch2KofN,
   parseKernelPin,
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
@@ -156,6 +157,13 @@ export interface ForgeWriteResult {
   readonly parentCapsuleKappa?: string;
   readonly gates: readonly ForgeGateResult[];
 }
+
+/**
+ * The verdant-vcs.wasm digest accepted from authority custody. Source: Codex's replica review fixture
+ * (evt-af4a4cda25a8, fixture.mjs), stated as the Verdant Engine 2.22.4 release module; to be confirmed
+ * against that release's own digest.
+ */
+export const VERDANT_VCS_WASM_SHA256 = 'c445b90da528bd5339eaf5d8ab01a02185599efab8612a2743ddc6de5b95a35f';
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -374,11 +382,25 @@ export class VerdantDiskForge {
 
   private async ensureWasm(): Promise<VcsWasmExports> {
     if (this.wasm) return this.wasm;
-    if (!existsSync(this.wasmPath)) {
-      throw new Error(`refused: verdant-vcs.wasm not found at ${this.wasmPath}`);
+    let bytes: Buffer;
+    if (existsSync(this.wasmPath)) {
+      bytes = readFileSync(this.wasmPath);
+    } else {
+      // No installed copy: accept the module from authority custody only by its pinned digest, so a
+      // peer can supply it (pushed as a file manifest, stored by verdant_custody_put_authority).
+      const held = join(dirname(this.wasmPath), 'authorities-custody', VERDANT_VCS_WASM_SHA256);
+      if (!existsSync(held)) {
+        throw new Error(
+          `refused: verdant-vcs.wasm not found at ${this.wasmPath} nor in authority custody as sha256 ${VERDANT_VCS_WASM_SHA256}`,
+        );
+      }
+      bytes = readFileSync(held);
+      const actual = createHash('sha256').update(bytes).digest('hex');
+      if (actual !== VERDANT_VCS_WASM_SHA256) {
+        throw new Error(`refused: custody copy of verdant-vcs.wasm hashes to ${actual}, not ${VERDANT_VCS_WASM_SHA256}`);
+      }
     }
-    const bytes = readFileSync(this.wasmPath);
-    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const { instance } = await WebAssembly.instantiate(new Uint8Array(bytes), {});
     this.wasm = instance.exports as unknown as VcsWasmExports;
     return this.wasm;
   }
@@ -461,15 +483,27 @@ export class VerdantDiskForge {
     const wasm = await this.ensureWasm();
     const pin = this.readPin(clean);
     const shardLen = Math.ceil(pin.capsuleByteLen / pin.dataShardsK);
+    const shardPath = (i: number) => join(this.custodyDir, clean, `shard-${i}.stch`);
     const shards: Buffer[] = [];
-    for (let i = 0; i < pin.dataShardsK; i++) {
-      const shardPath = join(this.custodyDir, clean, `shard-${i}.stch`);
-      if (!existsSync(shardPath)) {
-        throw new Error(`refused: data shard ${i} of ${pin.name} (${clean}) is not held in custody`);
+    let recovered: Uint8Array | null = null;
+    if (Array.from({ length: pin.dataShardsK }, (_, i) => existsSync(shardPath(i))).every(Boolean)) {
+      for (let i = 0; i < pin.dataShardsK; i++) shards.push(readFileSync(shardPath(i)));
+    } else {
+      // A data shard is missing: rebuild from any k verified shards (parity included), then accept
+      // the capsule only if its digest is the pinned kappa (Codex evt-b4833cf86fd5).
+      const held: Uint8Array[] = [];
+      for (let i = 0; i < pin.totalShardsN; i++) if (existsSync(shardPath(i))) held.push(new Uint8Array(readFileSync(shardPath(i))));
+      if (held.length < pin.dataShardsK) {
+        throw new Error(`refused: ${pin.name} (${clean}) has ${held.length} of the ${pin.dataShardsK} shards needed in custody`);
       }
-      shards.push(readFileSync(shardPath));
+      const r = await recoverStch2KofN(held);
+      if (r.manifestRootHex !== pin.capsuleKappa || r.capsuleBytes.byteLength !== pin.capsuleByteLen) {
+        throw new Error(`refused: shards rebuilt ${r.manifestRootHex}, not pinned ${pin.capsuleKappa}`);
+      }
+      recovered = r.capsuleBytes;
     }
     const sliceCapsule = (offset: number, len: number): Uint8Array => {
+      if (recovered) return recovered.slice(offset, offset + len);
       const out = new Uint8Array(len);
       for (let got = 0; got < len; ) {
         const s = Math.floor((offset + got) / shardLen);
@@ -487,15 +521,20 @@ export class VerdantDiskForge {
     const packStart = MAGIC_BYTES + LEN_BYTES + metaLen;
     const packLen = pin.capsuleByteLen - packStart;
     const dst = this.mem(wasm, wasm.vcs_pack_reserve(packLen), packLen);
-    for (let got = 0; got < packLen; ) {
-      const offset = packStart + got;
-      const s = Math.floor(offset / shardLen);
-      const o = offset % shardLen;
-      const n = Math.min(packLen - got, shardLen - o);
-      dst.set(shards[s].subarray(STCH2_HEADER_BYTES + o, STCH2_HEADER_BYTES + o + n), got);
-      got += n;
+    if (recovered) {
+      dst.set(recovered.subarray(packStart, packStart + packLen));
+    } else {
+      for (let got = 0; got < packLen; ) {
+        const offset = packStart + got;
+        const s = Math.floor(offset / shardLen);
+        const o = offset % shardLen;
+        const n = Math.min(packLen - got, shardLen - o);
+        dst.set(shards[s].subarray(STCH2_HEADER_BYTES + o, STCH2_HEADER_BYTES + o + n), got);
+        got += n;
+      }
     }
     shards.length = 0;
+    recovered = null;
     const { reply } = this.callWasm(wasm, 'vcs_open', { refs: pin.refs, head: pin.head });
     if (String(reply.capsuleKappa ?? '').toLowerCase() !== pin.capsuleKappa) {
       throw new Error(

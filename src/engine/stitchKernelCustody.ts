@@ -396,6 +396,10 @@ export interface VerdantHistoryPinV2 {
   readonly mirrors?: readonly string[];
   readonly shardFiles?: readonly string[];
   readonly kernel?: KernelRecord;
+  /** Forge branch metadata carried by the pin; preserved so a receiver can open refs/heads/main. */
+  readonly head?: string;
+  readonly refs?: Readonly<Record<string, string>>;
+  readonly closure?: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -633,6 +637,24 @@ export function parseKernelPin(input: string | Record<string, unknown>): Verdant
   const shardFiles = Array.isArray(pin.shardFiles) ? pin.shardFiles.map(String) : undefined;
   const kernel =
     pin.kernel && typeof pin.kernel === 'object' ? (pin.kernel as KernelRecord) : undefined;
+  // Branch metadata is kept, never silently dropped (Codex evt-b4833cf86fd5); malformed is refused.
+  let head: string | undefined;
+  if (pin.head !== undefined) {
+    if (typeof pin.head !== 'string' || !pin.head.startsWith('refs/')) throw new Error('refused: pin head must be a refs/ name');
+    head = pin.head;
+  }
+  let refs: Record<string, string> | undefined;
+  if (pin.refs !== undefined) {
+    if (!pin.refs || typeof pin.refs !== 'object' || Array.isArray(pin.refs)) throw new Error('refused: pin refs must be an object');
+    refs = {};
+    for (const [ref, oid] of Object.entries(pin.refs as Record<string, unknown>)) {
+      if (!ref.startsWith('refs/') || typeof oid !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) {
+        throw new Error(`refused: pin ref ${ref} is malformed`);
+      }
+      refs[ref] = oid;
+    }
+  }
+  const closure = pin.closure;
   return {
     spec: KERNEL_PIN_SPEC,
     name,
@@ -643,6 +665,9 @@ export function parseKernelPin(input: string | Record<string, unknown>): Verdant
     ...(mirrors ? { mirrors } : {}),
     ...(shardFiles ? { shardFiles } : {}),
     ...(kernel ? { kernel } : {}),
+    ...(head ? { head } : {}),
+    ...(refs ? { refs } : {}),
+    ...(closure !== undefined ? { closure } : {}),
   };
 }
 
