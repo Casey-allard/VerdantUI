@@ -4,29 +4,29 @@
   "status": {
     "checked": {
       "source": "blake3:84e0f34175346cd41bbd1ba277e512eb19cdbdff1653c47036d1b7a71eebce83",
-      "at": "2026-11-29T00:07:01.502Z",
+      "at": "2026-11-30T13:28:43.130Z",
       "where": "wasm",
-      "ms": 204,
+      "ms": 235,
       "semanticId": "sha256:b1bc8523c798efb484bbdb2e114856684af07c60003c8382e98490223bf94224"
     },
     "proved": {
       "source": "blake3:84e0f34175346cd41bbd1ba277e512eb19cdbdff1653c47036d1b7a71eebce83",
-      "at": "2026-11-29T00:07:05.217Z",
+      "at": "2026-11-30T13:28:46.949Z",
       "where": "kernel",
       "seconds": 0.8,
       "semanticId": "sha256:b1bc8523c798efb484bbdb2e114856684af07c60003c8382e98490223bf94224"
     },
-    "holo": "/home/alex/Desktop/VerdantUI/app/.prism/build/verdant-ui.holo",
+    "holo": "/home/user/verdantui/app/.prism/build/verdant-ui.holo",
     "built": {
       "source": "blake3:84e0f34175346cd41bbd1ba277e512eb19cdbdff1653c47036d1b7a71eebce83",
       "page": null,
       "pageKind": "generated",
-      "path": "/home/alex/Desktop/VerdantUI/app/.prism/build/verdant-ui.holo",
-      "site": "/home/alex/Desktop/VerdantUI/app/.prism/site",
+      "path": "/home/user/verdantui/app/.prism/build/verdant-ui.holo",
+      "site": "/home/user/verdantui/app/.prism/site",
       "address": "blake3:0c7aa77ccfac6c141dbcdd0a2a52e345c9f2c18bfb0e6e5809589d24b17ef952",
       "semanticId": "sha256:b1bc8523c798efb484bbdb2e114856684af07c60003c8382e98490223bf94224",
-      "at": "2026-11-29T00:07:12.426Z",
-      "seconds": 7.8,
+      "at": "2026-11-30T13:28:55.668Z",
+      "seconds": 9.3,
       "passed": 83,
       "total": 83,
       "builder": "evaluator-guest",
