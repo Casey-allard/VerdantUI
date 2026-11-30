@@ -140,6 +140,8 @@ export interface StitchHeldDraft {
   readonly waitingFor: readonly string[];
   readonly heldAt: string;
   readonly needsReview: boolean;
+  /** Already delivered, sealed, to every member whose key was held; waiting only for the rest. */
+  readonly sentToOthers: boolean;
 }
 
 export interface StitchSyncSnapshot {
@@ -181,6 +183,7 @@ interface HeldEntry {
   waitingFor: readonly string[];
   readonly heldAt: string;
   needsReview: boolean;
+  sentToOthers: boolean;
 }
 
 function audienceOf(thread: { readonly participants: readonly { readonly prismId: string }[] } | undefined | null): string[] {
@@ -1156,6 +1159,7 @@ export class VerdantStitchSyncClient {
           waitingFor: h.waitingFor,
           heldAt: h.heldAt,
           needsReview: h.needsReview,
+          sentToOthers: h.sentToOthers,
         };
       }),
     });
@@ -1222,37 +1226,62 @@ export class VerdantStitchSyncClient {
         this.heldThreadPayloads.push(retry);
         return { ok: false, error: 'Held as a draft: the members changed since you pressed Send; review it before it goes out' };
       }
+      const missingKeys = targetThread
+        ? targetThread.participants
+            .map((p) => p.prismId)
+            .filter((pid) => pid !== id.prismId && pid !== 'prism:verdant-assistant' && !this.peerProfilesMap.get(pid)?.hpkePublicKey)
+        : [];
+      // An earlier partial send already reached everyone whose key was held: it goes out again
+      // (receivers deduplicate by event digest) only once every remaining key has arrived.
+      if (retry?.sentToOthers && missingKeys.length > 0) {
+        retry.waitingFor = missingKeys;
+        this.heldThreadPayloads.push(retry);
+        return { ok: true };
+      }
       if (targetThread && myHpkePub) {
         const recipientKeys: Record<string, string> = { [id.prismId]: myHpkePub };
-        let allResolved = true;
         for (const p of targetThread.participants) {
           if (p.prismId === id.prismId || p.prismId === 'prism:verdant-assistant') continue;
           const pk = this.peerProfilesMap.get(p.prismId)?.hpkePublicKey;
-          if (pk) {
-            recipientKeys[p.prismId] = pk;
-          } else {
-            allResolved = false;
-          }
+          if (pk) recipientKeys[p.prismId] = pk;
         }
-        if (allResolved && Object.keys(recipientKeys).length > 0) {
-          const sealed = await sealChatPayload({
-            threadId: targetThread.id,
-            senderPrismId: id.prismId,
-            innerPayload: payload as unknown as Record<string, unknown>,
-            recipientHpkeKeys: recipientKeys,
-          });
-          wirePayload = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed };
-          wirePayloadKind = 'mls-ciphertext';
+        const sealed = await sealChatPayload({
+          threadId: targetThread.id,
+          senderPrismId: id.prismId,
+          innerPayload: payload as unknown as Record<string, unknown>,
+          recipientHpkeKeys: recipientKeys,
+        });
+        wirePayload = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed };
+        wirePayloadKind = 'mls-ciphertext';
+        // A member without a key never holds the message for everyone else: it goes out sealed to
+        // every key held now, and to the rest when their signed profile arrives.
+        if (missingKeys.length > 0) {
+          if (retry) {
+            retry.waitingFor = missingKeys;
+            retry.sentToOthers = true;
+            this.heldThreadPayloads.push(retry);
+          } else {
+            this.heldThreadPayloads.push({
+              heldId: `held-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`,
+              threadId: targetThread.id,
+              cfg,
+              id,
+              payload,
+              deliveryClass,
+              audience: audienceOf(targetThread),
+              waitingFor: missingKeys,
+              heldAt: new Date().toISOString(),
+              needsReview: false,
+              sentToOthers: true,
+            });
+          }
+          this.emitHeld();
         }
       }
-      // Thread traffic never leaves this browser in the clear. Until every participant's key is
-      // held, the payload waits here and goes out sealed once their signed profile arrives.
+      // Thread traffic never leaves this browser in the clear. Without this device's own key or the
+      // thread record, the payload waits here and goes out sealed once they are available.
       if (wirePayloadKind !== 'mls-ciphertext') {
-        const waitingForKeys = targetThread
-          ? targetThread.participants
-              .map((p) => p.prismId)
-              .filter((pid) => pid !== id.prismId && pid !== 'prism:verdant-assistant' && !this.peerProfilesMap.get(pid)?.hpkePublicKey)
-          : [];
+        const waitingForKeys = missingKeys;
         if (retry) {
           retry.waitingFor = waitingForKeys;
           this.heldThreadPayloads.push(retry);
@@ -1268,13 +1297,14 @@ export class VerdantStitchSyncClient {
             waitingFor: waitingForKeys,
             heldAt: new Date().toISOString(),
             needsReview: false,
+            sentToOthers: false,
           });
           this.emitHeld();
         }
         return {
           ok: false,
-          error: waitingForKeys.length
-            ? `Held as a draft: waiting for a key refresh from ${waitingForKeys.join(', ')}`
+          error: targetThread
+            ? 'Held as a draft: this device has no message key yet'
             : 'Held as a draft: this thread is not open on this device yet',
         };
       }

@@ -23,14 +23,20 @@ export function HeldDraftsNotice(props: {
           className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
         >
           <div className="font-semibold">
-            {d.kind === 'message' ? 'Message held on this device' : 'Membership change held on this device'}
+            {d.sentToOthers
+              ? d.kind === 'message'
+                ? 'Sent to everyone else; one or more members still to reach'
+                : 'Membership change sent; one or more members still to reach'
+              : d.kind === 'message'
+                ? 'Message held on this device'
+                : 'Membership change held on this device'}
           </div>
           {d.preview && <div className="mt-0.5 line-clamp-2 italic">“{d.preview}”</div>}
           <div className="mt-1">
             {d.needsReview
               ? 'The members changed after you pressed Send. Review who will receive it before it goes out.'
               : d.waitingFor.length > 0
-                ? `Waiting for a current key from ${d.waitingFor.map(props.nameOf).join(', ')}. It sends on its own once the key arrives.`
+                ? `Waiting for a current key from ${d.waitingFor.map(props.nameOf).join(', ')}. ${d.sentToOthers ? 'They' : 'It'} will be reached on their own once the key arrives.`
                 : 'Waiting until this conversation is open on this device.'}
           </div>
           <div className="mt-1 text-[11px] opacity-80">For: {d.audience.map(props.nameOf).join(', ')}</div>
@@ -70,7 +76,7 @@ export function HeldDraftsNotice(props: {
               onClick={() => client.cancelHeldDraft(d.heldId)}
               className="rounded border border-amber-400 px-2 py-0.5 font-medium hover:bg-amber-100"
             >
-              Cancel draft
+              {d.sentToOthers ? 'Stop waiting' : 'Cancel draft'}
             </button>
           </div>
         </div>

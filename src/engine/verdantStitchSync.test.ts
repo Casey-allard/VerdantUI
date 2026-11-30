@@ -214,7 +214,7 @@ describe('VerdantStitchSyncClient live updates', () => {
     }
   });
 
-  it('holds thread traffic as a draft until every participant key is held, then sends it sealed', async () => {
+  it('a member without a key never holds a message: it goes sealed to held keys now and to the rest later', async () => {
     const client = new VerdantStitchSyncClient();
     const published: Array<{ payloadKind: string; payload: unknown }> = [];
     const kp = async () => {
@@ -240,25 +240,37 @@ describe('VerdantStitchSyncClient live updates', () => {
       participants: [{ prismId: 'prism:me' }, { prismId: 'prism:peer' }],
     });
     const payload = { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'private words' } };
-    const res = await c.publishToTransports(null, { prismId: 'prism:me' }, payload);
-    assert.equal(res.ok, false);
-    assert.match(res.error ?? '', /waiting for a key refresh from prism:peer/);
-    assert.equal(published.length, 0, 'nothing leaves the browser in the clear');
 
-    c.peerProfilesMap.set('prism:peer', { prismId: 'prism:peer', hpkePublicKey: await kp() });
-    await c.retryHeldThreadPayloads();
+    // No profile for prism:peer: the message still goes out now, sealed, and never in the clear.
+    const res = await c.publishToTransports(null, { prismId: 'prism:me' }, payload);
+    assert.equal(res.ok, true);
     assert.equal(published.length, 1);
     assert.equal(published[0]!.payloadKind, 'mls-ciphertext');
     assert.doesNotMatch(JSON.stringify(published[0]!.payload), /private words/);
+    const pending = client.getSnapshot().heldDrafts;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.sentToOthers, true);
+    assert.deepEqual(pending[0]!.waitingFor, ['prism:peer']);
 
-    // The audience is frozen when held: a roster change moves the draft to review, never to new members.
-    const p2 = { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'second' } };
+    // Retrying without the key sends nothing more.
+    await c.retryHeldThreadPayloads();
+    assert.equal(published.length, 1);
+
+    // The key arrives: it goes out again sealed to the whole frozen audience, and the wait ends.
+    c.peerProfilesMap.set('prism:peer', { prismId: 'prism:peer', hpkePublicKey: await kp() });
+    await c.retryHeldThreadPayloads();
+    assert.equal(published.length, 2);
+    assert.equal(published[1]!.payloadKind, 'mls-ciphertext');
+    assert.doesNotMatch(JSON.stringify(published[1]!.payload), /private words/);
+    assert.equal(client.getSnapshot().heldDrafts.length, 0);
+
+    // The audience is frozen: a roster change moves a pending delivery to review, never to new members.
     c.threadsMap.set('thr-held', {
       id: 'thr-held',
       participants: [{ prismId: 'prism:me' }, { prismId: 'prism:peer' }, { prismId: 'prism:retired' }],
     });
-    await c.publishToTransports(null, { prismId: 'prism:me' }, p2);
-    assert.equal(client.getSnapshot().heldDrafts.length, 1);
+    await c.publishToTransports(null, { prismId: 'prism:me' }, { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'second' } });
+    assert.equal(published.length, 3, 'sent at once to everyone with a key');
     assert.deepEqual(client.getSnapshot().heldDrafts[0]!.waitingFor, ['prism:retired']);
     c.threadsMap.set('thr-held', {
       id: 'thr-held',
@@ -266,22 +278,17 @@ describe('VerdantStitchSyncClient live updates', () => {
     });
     c.peerProfilesMap.set('prism:newcomer', { prismId: 'prism:newcomer', hpkePublicKey: await kp() });
     await c.retryHeldThreadPayloads();
-    assert.equal(published.length, 1, 'not sent to a roster it was not written for');
+    assert.equal(published.length, 3, 'not sent to a roster it was not written for');
     const held = client.getSnapshot().heldDrafts[0]!;
     assert.equal(held.needsReview, true);
-    assert.equal(await client.approveHeldDraft(held.heldId), true);
-    assert.equal(published.length, 2);
+    assert.equal(client.cancelHeldDraft(held.heldId), true);
     assert.equal(client.getSnapshot().heldDrafts.length, 0);
 
-    // A cancelled draft is never sent.
-    c.threadsMap.set('thr-held', { id: 'thr-held', participants: [{ prismId: 'prism:me' }, { prismId: 'prism:ghost' }] });
-    await c.publishToTransports(null, { prismId: 'prism:me' }, { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'third' } });
-    const third = client.getSnapshot().heldDrafts[0]!;
-    assert.equal(client.cancelHeldDraft(third.heldId), true);
-    c.peerProfilesMap.set('prism:ghost', { prismId: 'prism:ghost', hpkePublicKey: await kp() });
-    await c.retryHeldThreadPayloads();
-    assert.equal(published.length, 2);
-    assert.equal(client.getSnapshot().heldDrafts.length, 0);
+    // Without this device's own message key, nothing leaves in the clear: it is held.
+    c.bootedRoot = { keys: {} };
+    const r3 = await c.publishToTransports(null, { prismId: 'prism:me' }, { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'third' } });
+    assert.equal(r3.ok, false);
+    assert.equal(published.length, 3);
   });
 
   it('accepts a thread record only from a member, and an update only from a member of the held record', () => {
