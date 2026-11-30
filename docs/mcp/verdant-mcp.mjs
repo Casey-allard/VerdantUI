@@ -3901,6 +3901,10 @@ function finalTargetStates(receipts) {
   }
   return [...last.values()].map(({ ordinal: _o, ...t }) => t);
 }
+function withRequired(targets, required) {
+  const req = required ? new Set(required) : null;
+  return targets.map((t) => ({ ...t, required: req ? req.has(t.target) : !DEFAULT_OPTIONAL_TARGETS.has(t.target) }));
+}
 function grantedMcpSha256(grant) {
   const digest = String(grant?.data?.proposalDigest ?? "");
   return /\+mcp\.sha256-([0-9a-f]{64})$/.exec(digest)?.[1] ?? null;
@@ -3927,7 +3931,7 @@ function buildReleaseLedger(releasesDir) {
         gates: pin.qa?.gates ?? null,
         mcpSha256: pin.mcpSha256 ?? grantedMcpSha256(grant),
         grant,
-        targets: rec?.receipts ? finalTargetStates(rec.receipts) : null,
+        targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
         overall: rec?.summary?.overall ?? null
       });
     }
@@ -3942,11 +3946,13 @@ function writeReleaseLedger(releasesDir, distDir) {
 `);
   return ledger;
 }
-var RELEASE_LEDGER_SCHEMA, RELEASE_LEDGER_PATH;
+var RELEASE_LEDGER_SCHEMA, RELEASE_LEDGER_PATH, RELEASE_RECEIPTS_SCHEMA, DEFAULT_OPTIONAL_TARGETS;
 var init_release_ledger = __esm({
   "scripts/release-ledger.ts"() {
     RELEASE_LEDGER_SCHEMA = "verdant-ui/release-ledger/1";
     RELEASE_LEDGER_PATH = "releases/ledger.json";
+    RELEASE_RECEIPTS_SCHEMA = "verdant-ui/release-receipts/1";
+    DEFAULT_OPTIONAL_TARGETS = /* @__PURE__ */ new Set(["github-mirror", "archive-tier", "ipfs-gateway"]);
   }
 });
 
@@ -4270,7 +4276,7 @@ async function runCli() {
   });
   writeFileSync5(
     join5(releasesDir, `${pinId}-receipts.json`),
-    `${JSON.stringify({ releasePin, summary: summary2, receipts }, null, 2)}
+    `${JSON.stringify({ releasePin, summary: summary2, requiredTargets, optionalTargets, receipts }, null, 2)}
 `
   );
   console.log(
@@ -8633,11 +8639,25 @@ var VerdantMcpStudioAdapter = class {
   async tryOpenEncryptedChat(sealed) {
     const id = await this.host.getIdentity();
     const keys2 = await this.ensureDerivedPushKeys();
-    return openChatPayload({
-      sealed,
-      recipientPrismIds: [id.prismId],
-      hpkePrivateJwk: keys2.hpkeJwk
-    });
+    try {
+      return await openChatPayload({
+        sealed,
+        recipientPrismIds: [id.prismId],
+        hpkePrivateJwk: keys2.hpkeJwk
+      });
+    } catch (err) {
+      const earlier = this.readEarlierHpkeJwk();
+      if (!earlier) throw err;
+      return openChatPayload({ sealed, recipientPrismIds: [id.prismId], hpkePrivateJwk: earlier });
+    }
+  }
+  readEarlierHpkeJwk() {
+    try {
+      const jwk = JSON.parse(readFileSync3(join3(this.host.dataDir, "hpke-x25519-key.json"), "utf8"));
+      return jwk.kty === "OKP" && typeof jwk.d === "string" ? jwk : null;
+    } catch {
+      return null;
+    }
   }
   async sealChatForParticipants(params) {
     const id = await this.host.getIdentity();
@@ -9118,6 +9138,7 @@ var VerdantMcpStudioAdapter = class {
 // scripts/verdant-mcp-server.ts
 init_entry_module();
 init_verdant_mcp_release();
+init_release_ledger();
 var IDENTITY_STREAM_SPEC = "verdant/identity-stream/1";
 var IDENTITY_STREAM_FILENAME = "verdant-identity-stream.json";
 var IDENTITY_STREAM_GIST_DESC = "Verdant GitHub Identity Stream \u2014 Prism ID Sync & Stitch Rendezvous";
@@ -11303,7 +11324,9 @@ var VerdantMcpRuntime = class {
     });
     const lines = stdout.trim().split("\n");
     const summaryLine = [...lines].reverse().find((l) => l.startsWith("verdant-release:")) ?? lines[lines.length - 1] ?? "";
+    const receiptsEventId = dryRun ? null : await this.postReleaseReceipts(grant.threadId, expectedDigest, summaryLine).catch(() => null);
     return {
+      ...receiptsEventId ? { receiptsEventId } : {},
       ok: true,
       approvalEventId: params.approvalEventId,
       stage,
@@ -11311,6 +11334,35 @@ var VerdantMcpRuntime = class {
       includeGitHubMirror,
       summary: summaryLine.slice(0, 512)
     };
+  }
+  /**
+   * The ledger in a release is written before its targets are deployed, so its own row has no
+   * outcomes. After deployment the publisher signs the final target states into the grant's thread;
+   * the VerdantUI Space attaches them to the same pin.
+   */
+  async postReleaseReceipts(threadId, releaseDigest, summaryLine) {
+    const pin = /pin=(vrel-[0-9a-f]+)/.exec(summaryLine)?.[1];
+    if (!pin || !threadId) return null;
+    const rec = JSON.parse(
+      readFileSync6(join6(this.cwd, ".verdant", "releases", `${pin}-receipts.json`), "utf8")
+    );
+    const required = new Set(rec.requiredTargets ?? []);
+    const targets = finalTargetStates(rec.receipts ?? []).map((t) => ({ ...t, required: required.has(t.target) }));
+    const version = /^verdantui-v([^@]+)@/.exec(releaseDigest)?.[1] ?? "";
+    const event = await this.sendThreadEvent({
+      threadId,
+      kind: "message",
+      body: `Release receipts for v${version} (${pin}): ${rec.summary?.overall ?? "unknown"}. ${targets.map((t) => `${t.target} ${t.state}${t.required ? "" : " (optional)"}`).join(", ")}.`,
+      data: {
+        schema: RELEASE_RECEIPTS_SCHEMA,
+        pin,
+        version,
+        releaseDigest,
+        overall: rec.summary?.overall ?? null,
+        targets
+      }
+    });
+    return event.id ?? null;
   }
   async callTool(name, args = {}) {
     const id = await this.ensureInitialized();
@@ -11664,7 +11716,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.5" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.6" }
         }
       };
     }

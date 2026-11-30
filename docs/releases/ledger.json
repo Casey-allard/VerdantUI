@@ -2,6 +2,100 @@
   "schema": "verdant-ui/release-ledger/1",
   "releases": [
     {
+      "version": "0.18.6",
+      "pin": "vrel-74614735afb22de3",
+      "rev": "28c38fc6589a",
+      "commit": "2532391dc9c77fccf5bd84433b978e6e8d5993fd",
+      "issuedAt": "2026-11-30T18:07:29.025Z",
+      "stage": "production",
+      "gatesPassed": 11,
+      "gatesFailed": 0,
+      "gates": [
+        {
+          "name": "prism:build",
+          "ok": true,
+          "ms": 220
+        },
+        {
+          "name": "prism:check",
+          "ok": true,
+          "ms": 272
+        },
+        {
+          "name": "prism:vectors",
+          "ok": true,
+          "ms": 303
+        },
+        {
+          "name": "eval:surface",
+          "ok": true,
+          "ms": 533
+        },
+        {
+          "name": "eval:facets",
+          "ok": true,
+          "ms": 1168
+        },
+        {
+          "name": "ratchet",
+          "ok": true,
+          "ms": 856
+        },
+        {
+          "name": "studio:check",
+          "ok": true,
+          "ms": 212
+        },
+        {
+          "name": "lint",
+          "ok": true,
+          "ms": 1574
+        },
+        {
+          "name": "test",
+          "ok": true,
+          "ms": 35509
+        },
+        {
+          "name": "test:bench",
+          "ok": true,
+          "ms": 1905
+        },
+        {
+          "name": "build:pages",
+          "ok": true,
+          "ms": 6887
+        }
+      ],
+      "mcpSha256": "81a71287ce6c373d4b0d478f8e544d5d47b06202da6cca83d55bc81e451221a6",
+      "grant": {
+        "schema": "verdant/thread-event/1",
+        "threadId": "thr-ea625339b348",
+        "kind": "approval",
+        "at": "2026-11-30T18:05:36.556Z",
+        "senderPrismId": "prism:afflom-27bcb0c3",
+        "senderKind": "human",
+        "mlsEpoch": 1,
+        "body": "Approved",
+        "data": {
+          "proposalDigest": "verdantui-v0.18.6@2532391dc9c77fccf5bd84433b978e6e8d5993fd+mcp.sha256-81a71287ce6c373d4b0d478f8e544d5d47b06202da6cca83d55bc81e451221a6",
+          "decision": "grant"
+        },
+        "id": "evt-2e371fdcc55b",
+        "digest": "blake3:2e371fdcc55ba9910a56fe90ac19de5f89c6238de68fb083f1f358a960909913",
+        "signatureHex": "588b04444fb141554b9f8a54d998c144f8b6e5a506ddc861de1a38a0de26bf7f6fc9271408c428c9d49e28201163799c82e8a864d3a3b221f2ab12027530ddf2",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+          "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+          "ext": true
+        }
+      },
+      "targets": null,
+      "overall": null
+    },
+    {
       "version": "0.18.5",
       "pin": "vrel-cc011e8494816b85",
       "rev": "3b289c3a771c",
@@ -92,8 +186,35 @@
           "ext": true
         }
       },
-      "targets": null,
-      "overall": null
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link failed: This operation was aborted",
+          "required": false
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed",
+          "required": false
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified",
+          "required": false
+        }
+      ],
+      "overall": "degraded"
     },
     {
       "version": "0.18.4",
@@ -189,24 +310,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link failed: This operation was aborted"
+          "reason": "smoke-boot probe https://trustless-gateway.link failed: This operation was aborted",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "verified"
+          "state": "verified",
+          "required": false
         }
       ],
       "overall": "degraded"
@@ -249,24 +375,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link failed: This operation was aborted"
+          "reason": "smoke-boot probe https://trustless-gateway.link failed: This operation was aborted",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "verified"
+          "state": "verified",
+          "required": false
         }
       ],
       "overall": "degraded"
@@ -309,24 +440,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreifsq36wwrfkztdykmlkanl66t5vhgq7ctitvyintt2d5zsdhaa6bu returned HTTP 521 (not yet provided on Amino DHT)"
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreifsq36wwrfkztdykmlkanl66t5vhgq7ctitvyintt2d5zsdhaa6bu returned HTTP 521 (not yet provided on Amino DHT)",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "verified"
+          "state": "verified",
+          "required": false
         }
       ],
       "overall": "degraded"
@@ -369,24 +505,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreihqfp3gk6k5iwdfb5pgtwo424oxfiy6xih3yljyyzcbj3sqipmohm returned HTTP 525 (not yet provided on Amino DHT)"
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreihqfp3gk6k5iwdfb5pgtwo424oxfiy6xih3yljyyzcbj3sqipmohm returned HTTP 525 (not yet provided on Amino DHT)",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "verified"
+          "state": "verified",
+          "required": false
         }
       ],
       "overall": "degraded"
@@ -429,24 +570,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreiakrnoflgraqgxpq626q6m7m566sm57ixjxec3a6ydb3eggeyf564 returned HTTP 521 (not yet provided on Amino DHT)"
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreiakrnoflgraqgxpq626q6m7m566sm57ixjxec3a6ydb3eggeyf564 returned HTTP 521 (not yet provided on Amino DHT)",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "verified"
+          "state": "verified",
+          "required": false
         }
       ],
       "overall": "degraded"
@@ -489,24 +635,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreicoy24hieckl6xgbxi7lfu43iwoqgsgyjivvkg55coezpoxoslgvq returned HTTP 521 (not yet provided on Amino DHT)"
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreicoy24hieckl6xgbxi7lfu43iwoqgsgyjivvkg55coezpoxoslgvq returned HTTP 521 (not yet provided on Amino DHT)",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "verified"
+          "state": "verified",
+          "required": false
         }
       ],
       "overall": "degraded"
@@ -549,24 +700,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreihrg5x7ex7onmmkoxtkbwauj56hgviufnsqgwwv3pcasooimi7wcm returned HTTP 525 (not yet provided on Amino DHT)"
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreihrg5x7ex7onmmkoxtkbwauj56hgviufnsqgwwv3pcasooimi7wcm returned HTTP 525 (not yet provided on Amino DHT)",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "verified"
+          "state": "verified",
+          "required": false
         }
       ],
       "overall": "degraded"
@@ -609,24 +765,29 @@
       "targets": [
         {
           "target": "live-browser-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "live-mcp-peers",
-          "state": "deployed"
+          "state": "deployed",
+          "required": true
         },
         {
           "target": "ipfs-gateway",
           "state": "failed",
-          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreiasxjnf4jcwfhlujfuxlnztomkxkp6tfp3z7bosczvlbpt7vd5rpu returned HTTP 525 (not yet provided on Amino DHT)"
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreiasxjnf4jcwfhlujfuxlnztomkxkp6tfp3z7bosczvlbpt7vd5rpu returned HTTP 525 (not yet provided on Amino DHT)",
+          "required": false
         },
         {
           "target": "archive-tier",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         },
         {
           "target": "github-mirror",
-          "state": "deployed"
+          "state": "deployed",
+          "required": false
         }
       ],
       "overall": "degraded"

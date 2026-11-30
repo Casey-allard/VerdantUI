@@ -2,7 +2,7 @@
   "schema": "verdant-ui/pages-app/2",
   "verdantUri": "stitch://verdant/verdant-ui",
   "name": "VerdantUI",
-  "version": "0.18.5",
+  "version": "0.18.6",
   "description": "100% client-side local AI workbench powered by Verdant Tensor multi-threaded WASM SIMD and vTensor.",
   "hostingModel": "mirror-only",
   "githubRole": "mirror",
@@ -22,7 +22,7 @@
   "catalogPin": "./catalog-pin.json",
   "servicePins": "./generated/service-pins.json",
   "precacheManifest": "./precache-manifest.json",
-  "kernelKappa": "a3bea3632fd46dc04de422456f0f4f16103b6041c58398facef02c64821783f9",
+  "kernelKappa": "8fba887410806998ce7d03219fe15432234116a92909a34a4c76e1ec15ac2c7a",
   "publicBenefit": {
     "freePublicBenefitService": true,
     "license": "Apache-2.0",
