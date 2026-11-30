@@ -19,6 +19,7 @@ import {
   STEWARD_ENROLLMENT_SCHEMA,
   STEWARD_THRESHOLD_SCHEMA,
   foldStewardship,
+  signedByKeys,
   stewardsOf,
 } from '../engine/verdantStewardship';
 
@@ -46,8 +47,10 @@ export const VerdantSpaceProposalsPanel: FC = () => {
         return e;
       }),
     );
-    const roots = new Set(releaseGrantKeys().map((k) => k.prismId));
-    const stewardship = foldStewardship(events, roots);
+    const isRootKey = signedByKeys(releaseGrantKeys());
+    const stewardship = foldStewardship(events, isRootKey);
+    // Prism IDs seen signing with a release steward key (the viewer included, once it has signed).
+    const roots = new Set(events.filter((e) => isRootKey(e)).map((e) => e.senderPrismId));
     const proposals = foldSpaceProposals(events, {
       stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
       threshold: (ctx) => stewardship.thresholds[ctx],

@@ -92,7 +92,7 @@ describe('VerdantUI Stewards', () => {
 
 describe('stewardship from signed Space events', () => {
   const e = (id: string, sender: string, m: number, data: Record<string, unknown>) => ({ id, senderPrismId: sender, at: T(m), data });
-  const ROOT = new Set(['prism:root']);
+  const ROOT = (ev: { senderPrismId: string }) => ev.senderPrismId === 'prism:root';
 
   it('bootstraps only from a trusted root, per named context, never a wildcard', () => {
     const st = foldStewardship([

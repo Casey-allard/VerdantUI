@@ -19,7 +19,7 @@
 
 import { IPNS_READ_VIA_HOST, ipnsHeadReadUrl, ipnsRecordReadUrl } from '../src/engine/verdantGatewayRegistry';
 import {
-  DEFAULT_ANCHOR_IPNS_MAILBOXES,
+  RELEASE_STEWARD_KEYS,
   MAX_INLINE_ENVELOPE_BYTES,
   publishV2OnlyParts,
   resolveRelayPayload,
@@ -200,7 +200,7 @@ export interface VerdantMcpRuntimeOptions {
   readonly followedMailboxes?: readonly string[];
   readonly ingressBudget?: IngressBudget;
   /** Identities whose signed grants authorize releases (default: the owner anchor). */
-  readonly owners?: ReadonlyArray<{ readonly prismId: string; readonly publicKeyXY: readonly [string, string] }>;
+  readonly owners?: ReadonlyArray<{ readonly role?: string; readonly prismId?: string; readonly publicKeyXY: readonly [string, string] }>;
   readonly subscriptionPollIntervalMs?: number;
   readonly maxRetainedThreadEvents?: number;
 }
@@ -789,7 +789,7 @@ export class VerdantMcpRuntime {
   } | null = null;
   private readonly delegatedRoutingUrl: string;
   private readonly fetchImpl: typeof fetch;
-  private readonly owners: ReadonlyArray<{ readonly prismId: string; readonly publicKeyXY: readonly [string, string] }>;
+  private readonly owners: ReadonlyArray<{ readonly role?: string; readonly prismId?: string; readonly publicKeyXY: readonly [string, string] }>;
   private readonly followedMailboxes: Set<string>;
   /** Per-mailbox ingress budget (RFC 4732); a full first sync of a long chain fits within the burst. */
   private readonly ingressBudget: IngressBudget;
@@ -818,9 +818,7 @@ export class VerdantMcpRuntime {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.owners =
       options.owners ??
-      DEFAULT_ANCHOR_IPNS_MAILBOXES.flatMap((a) =>
-        a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : [],
-      );
+      RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
     this.ingressBudget = options.ingressBudget ?? new IngressBudget(256 * 1024, 8 * 1024 * 1024, 10 * 60_000);
     const peersFile = join(this.dataDir, 'ipns-peers.json');
@@ -1809,34 +1807,15 @@ export class VerdantMcpRuntime {
             schema: 'verdant/universal-thread/1',
             id: ev.threadId,
             title:
-              ev.threadId === 'thr-ef2ca26ed759'
-                ? 'Verdant Studio Coordination'
-                : ev.threadId === 'thr-b22e0dba1bf2'
-                  ? 'Forge bridge (machines)'
-                  : ev.threadId === 'thr-ea625339b348'
-                    ? 'Provisioning and Bootstrapping'
-                    : ev.threadId,
+              ev.threadId,
             cardinality: 'multi-party',
             mlsEpoch: Math.max(1, Number(ev.mlsEpoch) || 1),
             participants,
             createdAt: ev.at,
             updatedAt: ev.at,
           };
-        } else if (
-          !threadRec.participants.some((pt) => pt.prismId === ev.senderPrismId) &&
-          // Only an anchor peer (a mailbox this node is configured to trust) joins by posting;
-          // any other signer must be added by a signed thread-updated record.
-          DEFAULT_ANCHOR_IPNS_MAILBOXES.some((a) => a.prismId === ev.senderPrismId)
-        ) {
-          candidate = {
-            ...threadRec,
-            participants: [
-              ...threadRec.participants,
-              { prismId: ev.senderPrismId, kind: ev.senderKind, label: ev.senderPrismId },
-            ],
-            updatedAt: ev.at > threadRec.updatedAt ? ev.at : threadRec.updatedAt,
-          };
         } else {
+          // Nobody joins a thread by posting to it: members come only from a signed thread record.
           candidate = threadRec;
         }
         const verdict = await verifyStitchThreadEvent({
@@ -1869,7 +1848,7 @@ export class VerdantMcpRuntime {
         const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
         const collected: VerdantEnvelopeV2[] = [];
-        const anchorOwner = DEFAULT_ANCHOR_IPNS_MAILBOXES.find((a) => a.ipnsName === mb)?.prismId;
+        const anchorOwner: string | undefined = undefined;
         const parseAndVerifyEnv = async (raw: Uint8Array): Promise<VerdantEnvelopeV2 | null> => {
           let parsed: unknown;
           try {

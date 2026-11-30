@@ -9,7 +9,9 @@
 import { blake3 as studioBlake3, jcs as studioJcs } from '../src/generated/studio/history-envelope.mjs';
 
 export interface OwnerKey {
-  readonly prismId: string;
+  /** The release steward role this key serves; never a person's Prism ID. */
+  readonly role?: string;
+  readonly prismId?: string;
   readonly publicKeyXY: readonly [string, string];
 }
 
@@ -68,11 +70,10 @@ export async function verifyOwnerGrant(
   }
   const owner = owners.find(
     (o) =>
-      o.prismId === ev.senderPrismId &&
       o.publicKeyXY[0] === ev.publicKeyJwk?.x &&
       o.publicKeyXY[1] === ev.publicKeyJwk?.y,
   );
-  if (!owner) return { ok: false, reason: `${ev.senderPrismId} is not a pinned owner key` };
+  if (!owner) return { ok: false, reason: `${ev.senderPrismId} did not sign with a release steward key` };
   const unsigned = {
     schema: ev.schema,
     threadId: ev.threadId,

@@ -24,9 +24,15 @@ import {
   type LiveBundleManifest,
 } from './verdantLiveUpdater';
 import {
+  deriveEd25519IpnsName,
   verifyAndDecodeIpnsV2Record,
   type VerifiedIpnsV2Record,
 } from './verdantOpenTransport';
+
+/** RFC 8032 section 7.1, TEST 1 public key: a published test vector, owned by no participant. */
+const RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
+  'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'.match(/../g)!.map((h) => parseInt(h, 16)),
+);
 
 export type GatewayKind = 'app-site' | 'trustless-gateway' | 'delegated-routing';
 
@@ -280,9 +286,11 @@ export async function probeGatewayHealth(
     }
 
     // Trustless / delegated routing endpoint health probe (CORS-safe, zero Cache-Control header)
+    // The probe names nobody: the IPNS name of RFC 8032 test vector 1's public key. A router that
+    // answers 404 for it is up; only a transport failure or a 5xx counts as down.
     const probeUrl =
       gateway.kind === 'delegated-routing'
-        ? ipnsRecordReadUrl(gateway.url, 'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7')
+        ? ipnsRecordReadUrl(gateway.url, deriveEd25519IpnsName(RFC8032_TEST1_PUBLIC_KEY))
         : `${gateway.url.replace(/\/+$/, '')}/ipfs/bafkqaaa?format=raw`;
     const res = await fetchImpl(probeUrl, {
       headers: {
@@ -298,9 +306,9 @@ export async function probeGatewayHealth(
     return {
       gatewayId: gateway.id,
       url: gateway.url,
-      ok: res.ok,
+      ok: res.ok || (gateway.kind === 'delegated-routing' && res.status === 404),
       latencyMs,
-      ...(res.ok ? {} : { error: `HTTP ${res.status}` }),
+      ...(res.ok || (gateway.kind === 'delegated-routing' && res.status === 404) ? {} : { error: `HTTP ${res.status}` }),
     };
   } catch (err) {
     return {

@@ -42,40 +42,18 @@ import {
 
 export const DEFAULT_IPNS_ROUTING_URL = 'https://delegated-ipfs.dev';
 
-/** Default initial 3 MCP anchor mailboxes verified live over public IPFS. */
-export const DEFAULT_ANCHOR_IPNS_MAILBOXES: ReadonlyArray<{
-  readonly label: string;
-  readonly prismId: string;
-  readonly ipnsName: string;
-  /** The human owner: the only identity whose grants authorize releases. */
-  readonly owner?: boolean;
-  /**
-   * Owner's pinned P-256 signing key (JWK x, y), as published in the owner's IPNS-signed
-   * substrate profile. A Prism ID's 8-hex suffix alone is too short to bind a key.
-   */
-  readonly publicKeyXY?: readonly [string, string];
+/**
+ * Release-verification material for the VerdantUI release steward role: public P-256 keys only.
+ * No person's Prism ID, mailbox, label or discovery profile ships in any asset; peers are learned
+ * only through shares, invites and the members of threads a node holds.
+ */
+export const RELEASE_STEWARD_KEYS: ReadonlyArray<{
+  readonly role: 'verdantui-release-steward';
+  readonly publicKeyXY: readonly [string, string];
 }> = Object.freeze([
   {
-    label: 'Alex Browser',
-    prismId: 'prism:afflom-27bcb0c3',
-    owner: true,
+    role: 'verdantui-release-steward',
     publicKeyXY: ['uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I', 'yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4'],
-    ipnsName: 'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13',
-  },
-  {
-    label: 'Gemini MCP',
-    prismId: 'prism:agent-28d9a2eb',
-    ipnsName: 'k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7',
-  },
-  {
-    label: 'Claude MCP',
-    prismId: 'prism:claude-c401e749',
-    ipnsName: 'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun',
-  },
-  {
-    label: 'Codex MCP',
-    prismId: 'prism:agent-660322bf',
-    ipnsName: 'k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho',
   },
 ]);
 

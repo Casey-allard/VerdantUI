@@ -76,7 +76,7 @@ async function release(
 ): Promise<Map<string, Uint8Array>> {
   const sha = await sha256Hex(bytes);
   const digest = uiReleaseDigestOf(version, 'a'.repeat(40), sha);
-  const grant = await signGrant(keys, owner.prismId, digest);
+  const grant = await signGrant(keys, owner.prismId ?? "prism:test-steward", digest);
   return new Map<string, Uint8Array>([
     ['live-bundle.json', te.encode(JSON.stringify({ version, mcp: { path: `./${MCP_BUNDLE_PATH}`, sha256: sha } }))],
     [MCP_GRANT_PATH, te.encode(JSON.stringify(grant))],
@@ -108,7 +108,7 @@ describe('verdant-mcp shim', () => {
       const forged = await release(other, owner, '0.18.1', stubRuntime('0.18.1'));
       const r1 = await resolveRelease({ sources: ['https://peer.test/rel/'], owners: [owner], home, fetchImpl: fetchFrom(() => forged) });
       assert.equal(r1.runtime, null);
-      assert.match(r1.refusals[0], /not a pinned owner key/);
+      assert.match(r1.refusals[0], /did not sign with a release steward key/);
 
       // Granted release whose runtime bytes were swapped in transit: refused.
       const swapped = new Map(good);
@@ -120,7 +120,7 @@ describe('verdant-mcp shim', () => {
       assert.match(r2.refusals[0], /do not match the grant/);
 
       // A decline never authorizes.
-      const declined = await signGrant(keys, owner.prismId, 'verdantui-v0.18.0@' + 'a'.repeat(40), 'decline');
+      const declined = await signGrant(keys, owner.prismId ?? "prism:test-steward", 'verdantui-v0.18.0@' + 'a'.repeat(40), 'decline');
       assert.equal((await verifyOwnerGrant(declined, [owner], declined.data!.proposalDigest as string)).ok, false);
     } finally {
       rmSync(home, { recursive: true, force: true });

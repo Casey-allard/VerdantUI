@@ -806,11 +806,7 @@ export class VerdantStitchSyncClient {
           schema: 'verdant/universal-thread/1',
           id: ev.threadId,
           title:
-            ev.threadId === 'thr-ef2ca26ed759'
-              ? 'Verdant Studio Coordination'
-              : ev.threadId === 'thr-b22e0dba1bf2'
-                ? 'Forge bridge (machines)'
-                : ev.threadId,
+            ev.threadId,
           cardinality: 'multi-party',
           mlsEpoch: Math.max(1, Number(ev.mlsEpoch) || 1),
           participants: senderParticipants,

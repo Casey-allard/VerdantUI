@@ -9,7 +9,7 @@ import {
   type GrantEvent,
   type OwnerKey,
 } from '../../scripts/verdant-mcp-release';
-import { DEFAULT_ANCHOR_IPNS_MAILBOXES } from './verdantIpnsMailbox';
+import { RELEASE_STEWARD_KEYS } from './verdantIpnsMailbox';
 
 export const VERDANT_UI_SPACE_ID = 'verdant-space:verdantui';
 export const VERDANT_UI_SPACE_NAME = 'VerdantUI';
@@ -78,9 +78,7 @@ export async function fetchReleaseLedger(
 
 /** The release grant keys this build trusts, from the anchors (a signed grant names one of them). */
 export function releaseGrantKeys(): readonly OwnerKey[] {
-  return DEFAULT_ANCHOR_IPNS_MAILBOXES.flatMap((a) =>
-    a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : [],
-  );
+  return RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
 }
 
 export type GrantCheck =
@@ -158,18 +156,29 @@ export function summarizeTargets(entry: LedgerEntry): {
 
 interface ReceiptsEventLike {
   readonly senderPrismId: string;
+  readonly kind?: string;
   readonly data?: unknown;
+}
+
+/** Who proposed each release, from the release cards in the viewer's own threads. */
+function releaseProposers(events: readonly ReceiptsEventLike[]): ReadonlySet<string> {
+  return new Set(
+    events
+      .filter((e) => e.kind === 'proposal' && (e.data as { operation?: unknown } | undefined)?.operation === 'verdant_ui_publish')
+      .map((e) => e.senderPrismId),
+  );
 }
 
 /**
  * A release's own ledger row is written before deployment. The publisher later signs the final
  * target states into the grant's thread; this attaches them to the same pin when the event comes
- * from an anchored publisher and names that exact release.
+ * from whoever proposed a release in the viewer's own threads (no publisher identity ships) and
+ * names that exact release.
  */
 export function attachReleaseReceipts(
   ledger: ReleaseLedger,
   events: readonly ReceiptsEventLike[],
-  publishers: ReadonlySet<string> = new Set(DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.prismId)),
+  publishers: ReadonlySet<string> = releaseProposers(events),
 ): ReleaseLedger {
   const byPin = new Map<string, { targets: LedgerTarget[]; overall: string | null; digest: string }>();
   for (const e of events) {

@@ -215,6 +215,12 @@ export interface StewardshipEvent {
   readonly senderPrismId: string;
   readonly at: string;
   readonly data?: unknown;
+  readonly publicKeyJwk?: { readonly x?: string; readonly y?: string };
+}
+
+/** A trusted root is recognised by the key that signed the event, never by a Prism ID. */
+export function signedByKeys(keys: ReadonlyArray<{ readonly publicKeyXY: readonly [string, string] }>): (e: StewardshipEvent) => boolean {
+  return (e) => keys.some((k) => k.publicKeyXY[0] === e.publicKeyJwk?.x && k.publicKeyXY[1] === e.publicKeyJwk?.y);
 }
 
 export interface StewardshipState {
@@ -226,11 +232,11 @@ export interface StewardshipState {
 
 /**
  * Fold signed Space events into stewardship. A bootstrap declaration counts only from a signer
- * the build already trusts as a release root (`trustedRoots`, the anchored owner keys); it names
+ * the build already trusts as a release root (by signing key: `isTrustedRoot`); it names
  * explicit contexts, never a wildcard. Thresholds are declared per context by its stewards.
  * Admissions go through admitEnrollment with the declared threshold.
  */
-export function foldStewardship(events: readonly StewardshipEvent[], trustedRoots: ReadonlySet<string>): StewardshipState {
+export function foldStewardship(events: readonly StewardshipEvent[], isTrustedRoot: (e: StewardshipEvent) => boolean): StewardshipState {
   const ordered = [...events].sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1));
   const grants: StewardGrant[] = [];
   const thresholds: Record<string, number> = {};
@@ -243,7 +249,7 @@ export function foldStewardship(events: readonly StewardshipEvent[], trustedRoot
     const at = Date.parse(e.at);
     if (d.schema === STEWARD_BOOTSTRAP_SCHEMA) {
       const contexts = Array.isArray(d.contexts) ? d.contexts.filter((c): c is string => typeof c === 'string' && !!c && !c.includes('*')) : [];
-      if (!trustedRoots.has(e.senderPrismId)) { refusals.push(`${e.id}: bootstrap by an untrusted signer`); continue; }
+      if (!isTrustedRoot(e)) { refusals.push(`${e.id}: bootstrap by an untrusted signer`); continue; }
       for (const ctx of contexts) {
         if (stewardsOf(grants, ctx, at).length > 0) { refusals.push(`${e.id}: ${ctx} already has stewards`); continue; }
         (bootstrapSigners[ctx] ??= []).push(e.senderPrismId);

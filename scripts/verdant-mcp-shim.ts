@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { DEFAULT_ANCHOR_IPNS_MAILBOXES } from '../src/engine/verdantIpnsMailbox';
+import { RELEASE_STEWARD_KEYS } from '../src/engine/verdantIpnsMailbox';
 import {
   MCP_BUNDLE_PATH,
   MCP_GRANT_PATH,
@@ -50,9 +50,7 @@ function log(msg: string): void {
 export function ownerKeysFromEnv(): OwnerKey[] {
   const raw = process.env.VERDANT_OWNER_KEYS;
   if (raw) return JSON.parse(raw) as OwnerKey[];
-  return DEFAULT_ANCHOR_IPNS_MAILBOXES.flatMap((a) =>
-    a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : [],
-  );
+  return RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
 }
 
 function semverGt(a: string, b: string): boolean {

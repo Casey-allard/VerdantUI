@@ -35,7 +35,6 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  DEFAULT_ANCHOR_IPNS_MAILBOXES,
   DEFAULT_IPNS_ROUTING_URL,
   VerdantIpnsMailboxClient,
 } from '../src/engine/verdantIpnsMailbox';
@@ -369,9 +368,8 @@ async function runPersistentBridge(options: {
   // Primary: public-IPFS IPNS V2 peer mailbox watcher (zero ntfy.sh dependency!)
   const ipnsClient = new VerdantIpnsMailboxClient({ routingUrl: DEFAULT_IPNS_ROUTING_URL });
   const loadPeerMailboxes = (): string[] => {
-    const peers = new Set<string>(
-      DEFAULT_ANCHOR_IPNS_MAILBOXES.filter((a) => a.prismId !== identity.prismId).map((a) => a.ipnsName),
-    );
+    // No default peers: mailboxes come only from this node's own configured peers file.
+    const peers = new Set<string>();
     const peersPath = join(dataDir, 'ipns-peers.json');
     if (existsSync(peersPath)) {
       try {
