@@ -299,7 +299,8 @@ interface ContributionsModule {
     readonly entries: readonly {
       readonly id: string;
       readonly title: string;
-      readonly authorPrismId: string;
+      /** Absent unless the viewer may read the author's identity (canReadIdentityField). */
+      readonly authorPrismId?: string;
       readonly status: string;
       readonly refusalCode: string | null;
       readonly humanSignature: { readonly signerLegalName?: string } | null;
@@ -386,9 +387,11 @@ const ContributionsPanel: FC = () => {
             <p className="text-sm text-slate-900 dark:text-slate-100">{e.title}</p>
             <p className="mt-1 flex flex-wrap gap-x-3 text-slate-500">
               <span className="font-mono">{e.id}</span>
-              <span className="font-mono">{e.authorPrismId}</span>
+              <span className="font-mono">{e.authorPrismId ?? 'Author not shared with you'}</span>
               {e.status === 'verified' ? (
-                <span className="text-emerald-700 dark:text-emerald-300">Signed by {e.humanSignature?.signerLegalName}</span>
+                <span className="text-emerald-700 dark:text-emerald-300">
+                  {e.humanSignature?.signerLegalName ? `Signed by ${e.humanSignature.signerLegalName}` : 'Signed by a verified person'}
+                </span>
               ) : (
                 <span className="text-amber-700 dark:text-amber-300" title={e.refusalCode ?? ''}>
                   {REFUSAL_TEXT[e.refusalCode ?? ''] ?? e.refusalCode}

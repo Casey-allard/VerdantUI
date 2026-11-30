@@ -1,5 +1,6 @@
-// Zero-owner, share-or-inherit visibility, verified human legal-name credential lookup,
-// and signed public-mailbox ingress verification.
+// Zero-owner, share-or-inherit visibility (direct shares, shared catalogs, author-authorized
+// 2nd-degree catalog delegation, revocation, private-by-default identity fields, zero personal
+// shipped defaults), verified human legal-name credential lookup, and signed mailbox ingress.
 // Zero external dependencies; WebCrypto ECDSA P-256 + SHA-256 only.
 
 const utf8 = new TextEncoder();
@@ -57,6 +58,43 @@ export function canRemoveSpace(spaceRecord) {
   return { ok: true };
 }
 
+// Release-gate check for shipped product defaults ("I AM NOT VerdantUI, so don't make me a default"):
+// Refuses any personal Prism ID, human display label, personal mailbox anchor, or personal grant
+// embedded in shipped browser/MCP defaults or public Space publication records.
+export function validateShippedDefaults({
+  anchors = [],
+  defaultLocalHandle = null,
+  publicReleaseRecord = null
+} = {}) {
+  const violations = [];
+  if (typeof defaultLocalHandle === 'string' && defaultLocalHandle.trim().length > 0) {
+    violations.push({ field: 'defaultLocalHandle', code: 'ERR_PERSONAL_DEFAULT_EMBEDDED' });
+  }
+  for (const a of anchors) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.kind !== 'space-release-channel') {
+      violations.push({ anchor: a.id ?? a.prismId ?? null, code: 'ERR_PERSONAL_DEFAULT_EMBEDDED' });
+    }
+    if (typeof a.prismId === 'string' && a.prismId.length > 0) {
+      violations.push({ anchor: a.prismId, code: 'ERR_PERSONAL_DEFAULT_EMBEDDED' });
+    }
+    if (a.followsPersonalMailbox === true) {
+      violations.push({ anchor: a.id ?? null, code: 'ERR_PERSONAL_DEFAULT_EMBEDDED' });
+    }
+  }
+  if (publicReleaseRecord && typeof publicReleaseRecord === 'object') {
+    if (Array.isArray(publicReleaseRecord.activationBackLinks) && publicReleaseRecord.activationBackLinks.length > 0) {
+      violations.push({ field: 'activationBackLinks', code: 'ERR_PUBLICATION_LEAKS_ACTIVATION' });
+    }
+    if ((Array.isArray(publicReleaseRecord.personalGrants) && publicReleaseRecord.personalGrants.length > 0) ||
+        (Array.isArray(publicReleaseRecord.approverPrismIds) && publicReleaseRecord.approverPrismIds.length > 0) ||
+        typeof publicReleaseRecord.approverPrismId === 'string' && publicReleaseRecord.approverPrismId.length > 0) {
+      violations.push({ field: 'personalGrants', code: 'ERR_PUBLICATION_LEAKS_PERSONAL_IDENTITY' });
+    }
+  }
+  return violations.length === 0 ? { ok: true, violations: [] } : { ok: false, code: violations[0].code, violations };
+}
+
 function buildParentMaps(edges) {
   const parentsOf = new Map(); // child -> Set<parent>
   const verifiedAddHelper = [];
@@ -97,17 +135,45 @@ function findAncestorPath(parentsOf, start, target) {
   return null;
 }
 
+function isCatalogMember(edges, parentsOf, catalogId, readerPrismId) {
+  for (const e of edges) {
+    if (!e || e.revoked === true || e.verified !== true) continue;
+    if (e.kind !== 'catalog-member' || e.catalogId !== catalogId) continue;
+    if (e.grantee === readerPrismId) {
+      return { ok: true, grantee: e.grantee, viaParent: false };
+    }
+    if (findAncestorPath(parentsOf, e.grantee, readerPrismId)) {
+      return { ok: true, grantee: e.grantee, viaParent: true };
+    }
+  }
+  return { ok: false };
+}
+
 // Pure zero-owner, share-or-inherit read predicate.
+// Supports:
+//   1. Holder (origin profile)
+//   2. Transitive parent inheritance (`add-helper` chain)
+//   3. Direct share (`direct-share`) + parent visibility over grantee
+//   4. Delegated subtree inheritance (`delegate-inheritance`, strictly scoped to `subtreeRoot`)
+//   5. Shared catalog (1st-degree: author places item into catalog C + reader is member of C)
+//   6. Author-authorized 2nd-degree catalog delegation (`second-degree-catalog-grant` by original
+//      author naming exact itemId, intermediary, sourceCatalogId, and targetCatalogId; NO 3rd degree!)
 // Note: owner/admin/anchor flags or possessing a CID/ciphertext confer ZERO read privilege.
 export function canRead(graph, readerPrismId, item) {
   if (typeof readerPrismId !== 'string' || !readerPrismId || !item || typeof item.id !== 'string' || !item.id) {
     return { ok: false, code: 'ERR_INVALID_REQUEST' };
   }
 
-  // Public Space listing or public Space publication receipt (must never leak activation back-links).
+  // Public Space listing or public Space publication receipt (must never leak activation back-links
+  // or private personal contributor/approver Prism IDs).
   if (item.visibility === 'public-space-listing' || item.visibility === 'public-publication-receipt') {
     if (Array.isArray(item.activationBackLinks) && item.activationBackLinks.length > 0) {
       return { ok: false, code: 'ERR_PUBLICATION_LEAKS_ACTIVATION' };
+    }
+    if ((Array.isArray(item.personalGrants) && item.personalGrants.length > 0) ||
+        (Array.isArray(item.approverPrismIds) && item.approverPrismIds.length > 0) ||
+        (typeof item.approverPrismId === 'string' && item.approverPrismId.length > 0)) {
+      return { ok: false, code: 'ERR_PUBLICATION_LEAKS_PERSONAL_IDENTITY' };
     }
     return { ok: true, basis: 'public_listing', witnessPath: [item.id] };
   }
@@ -130,11 +196,12 @@ export function canRead(graph, readerPrismId, item) {
     return { ok: true, basis: 'parent_chain', witnessPath: parentPath.reverse() };
   }
 
+  const isOriginalAuthority = (actor) =>
+    actor === item.holderPrismId || Boolean(findAncestorPath(parentsOf, item.holderPrismId, actor));
+
   // Helper: can `actor` legitimately grant a direct share of `item`?
-  // Only holder, a verified ancestor of holder, or an existing explicit member of the item.
   const canGrantItem = (actor) => {
-    if (actor === item.holderPrismId) return true;
-    if (findAncestorPath(parentsOf, item.holderPrismId, actor)) return true;
+    if (isOriginalAuthority(actor)) return true;
     if (Array.isArray(item.members) && item.members.includes(actor)) return true;
     return false;
   };
@@ -160,13 +227,11 @@ export function canRead(graph, readerPrismId, item) {
   for (const e of edges) {
     if (!e || e.revoked === true || e.verified !== true) continue;
     if (e.kind !== 'delegate-inheritance' || !e.parent || !e.delegate || !e.subtreeRoot) continue;
-    // Grantor `e.parent` must actually control `e.subtreeRoot` via parent chain.
     if (!findAncestorPath(parentsOf, e.subtreeRoot, e.parent)) continue;
     const readerMatchesDelegate =
       e.delegate === readerPrismId || Boolean(findAncestorPath(parentsOf, e.delegate, readerPrismId));
     if (!readerMatchesDelegate) continue;
 
-    // Does `item.holderPrismId` lie inside `e.subtreeRoot`?
     const inSubtree = findAncestorPath(parentsOf, item.holderPrismId, e.subtreeRoot);
     if (inSubtree) {
       return {
@@ -175,9 +240,68 @@ export function canRead(graph, readerPrismId, item) {
         witnessPath: [e.parent, `delegate:${e.delegate}`, ...inSubtree.reverse()]
       };
     }
-    // Reader has a delegation from an ancestor of the item, but for a different subtree.
     if (findAncestorPath(parentsOf, item.holderPrismId, e.parent) || item.holderPrismId === e.parent) {
       sawOutOfScopeDelegation = true;
+    }
+  }
+
+  // 5. Shared catalog (1st-degree): original authority placed `item.id` in catalog C,
+  //    and reader (or reader's descendant helper) holds a verified, non-revoked membership in C.
+  const firstDegreeCatalogs = new Set();
+  for (const entry of edges) {
+    if (!entry || entry.revoked === true || entry.verified !== true) continue;
+    if (entry.kind !== 'catalog-entry' || entry.itemId !== item.id || !entry.catalogId) continue;
+    if (!isOriginalAuthority(entry.grantor)) continue;
+    firstDegreeCatalogs.add(entry.catalogId);
+    const mem = isCatalogMember(edges, parentsOf, entry.catalogId, readerPrismId);
+    if (mem.ok) {
+      return {
+        ok: true,
+        basis: 'shared_catalog',
+        catalogId: entry.catalogId,
+        witnessPath: [entry.grantor, `catalog:${entry.catalogId}`, readerPrismId]
+      };
+    }
+  }
+
+  // 6. Author-authorized 2nd-degree catalog delegation (strictly max 1 additional hop; NO 3rd degree!):
+  //    Intermediary B holds valid 1st-degree membership in an author-populated sourceCatalogId (C),
+  //    B places `item.id` in targetCatalogId (C2), original author has a verified non-revoked
+  //    `second-degree-catalog-grant` authorizing (itemId, intermediary=B, sourceCatalogId=C, targetCatalogId=C2),
+  //    and reader (or reader's descendant helper) is a verified member of C2.
+  for (const entry of edges) {
+    if (!entry || entry.revoked === true || entry.verified !== true) continue;
+    if (entry.kind !== 'catalog-entry' || entry.itemId !== item.id || !entry.catalogId) continue;
+    if (isOriginalAuthority(entry.grantor)) continue; // handled as 1st-degree above
+    const intermediary = entry.grantor;
+    const sourceCatalogId = entry.viaCatalogId;
+    const targetCatalogId = entry.catalogId;
+    if (!sourceCatalogId || !firstDegreeCatalogs.has(sourceCatalogId)) continue;
+    // Intermediary MUST currently hold valid 1st-degree membership in sourceCatalogId (prevents 3rd-degree chaining!).
+    if (!isCatalogMember(edges, parentsOf, sourceCatalogId, intermediary).ok) continue;
+
+    // Require explicit, verified, non-revoked 2nd-degree delegation from original author.
+    const grant = edges.find(g =>
+      g && g.revoked !== true && g.verified === true &&
+      g.kind === 'second-degree-catalog-grant' &&
+      isOriginalAuthority(g.grantor) &&
+      g.itemId === item.id &&
+      g.intermediary === intermediary &&
+      g.sourceCatalogId === sourceCatalogId &&
+      g.targetCatalogId === targetCatalogId
+    );
+    if (!grant) continue;
+
+    const mem = isCatalogMember(edges, parentsOf, targetCatalogId, readerPrismId);
+    if (mem.ok) {
+      return {
+        ok: true,
+        basis: 'second_degree_catalog',
+        sourceCatalogId,
+        targetCatalogId,
+        intermediary,
+        witnessPath: [grant.grantor, `catalog:${sourceCatalogId}`, intermediary, `catalog:${targetCatalogId}`, readerPrismId]
+      };
     }
   }
 
@@ -185,7 +309,6 @@ export function canRead(graph, readerPrismId, item) {
     return { ok: false, code: 'ERR_DELEGATION_OUT_OF_SCOPE' };
   }
   if (sawUnverified) {
-    // Check if an unverified edge would have granted access so callers get the exact diagnostic.
     const relaxedEdges = edges.map(e => (e && e.revoked !== true ? { ...e, verified: true } : e));
     const relaxed = canRead({ edges: relaxedEdges }, readerPrismId, item);
     if (relaxed.ok) return { ok: false, code: 'ERR_UNVERIFIED_EDGE' };
@@ -193,8 +316,23 @@ export function canRead(graph, readerPrismId, item) {
   return { ok: false, code: 'ERR_NO_ACCESS_PATH' };
 }
 
+// Private-by-default identity field access check:
+// A person's Prism ID, display label, handle, and mailbox anchor are private by default and
+// visible to another user ONLY through self, parent chain, direct identity share, shared catalog,
+// or author-authorized 2nd-degree catalog delegation for that exact identity field item.
+export function canReadIdentityField(graph, viewerPrismId, subjectPrismId, field = 'prismId') {
+  if (typeof viewerPrismId !== 'string' || !viewerPrismId ||
+      typeof subjectPrismId !== 'string' || !subjectPrismId ||
+      typeof field !== 'string' || !field) {
+    return { ok: false, code: 'ERR_INVALID_REQUEST' };
+  }
+  return canRead(graph, viewerPrismId, {
+    id: `identity:${subjectPrismId}:${field}`,
+    holderPrismId: subjectPrismId
+  });
+}
+
 // Pluggable verified human legal-name credential lookup compatible with Codex's verifyPublication().
-// Returns { key: CryptoKey, status: 'verified-human' | 'revoked' | 'unverified', ... }.
 export function createCredentialLookup({ trustedIssuers, attestations, revocations = [], nowIso } = {}) {
   const issuerMap = new Map(Object.entries(trustedIssuers ?? {}));
   const attMap = new Map();
@@ -281,7 +419,6 @@ export async function verifyMailboxIngress({
   );
   if (!mbOk) return { accepted: false, code: 'ERR_INVALID_MAILBOX_SIGNATURE' };
 
-  // Inner authorship check: mailbox signature NEVER proves inner authorship of forwarded content.
   const ev = envelope.event;
   if (!(ev.signature instanceof Uint8Array) || ev.signature.length !== 64) {
     return { accepted: false, code: 'ERR_INVALID_EVENT_SIGNATURE' };
@@ -296,11 +433,17 @@ export async function verifyMailboxIngress({
   );
   if (!evOk) return { accepted: false, code: 'ERR_SPOOFED_SENDER' };
 
-  // Membership / permission check (NO anchor auto-join, NO owner bypass).
   if (!thread || ev.threadId !== thread.id) {
     return { accepted: false, code: 'ERR_NOT_A_MEMBER' };
   }
-  const members = Array.isArray(thread.members) ? thread.members : [];
+  const rawMembers = Array.isArray(thread.participants)
+    ? thread.participants
+    : Array.isArray(thread.members)
+      ? thread.members
+      : [];
+  const members = rawMembers
+    .map(m => (typeof m === 'string' ? m : m && typeof m.prismId === 'string' ? m.prismId : null))
+    .filter(Boolean);
   const access = members.includes(ev.senderPrismId)
     ? { ok: true, basis: 'direct_member' }
     : canRead(graph, ev.senderPrismId, { id: thread.id, holderPrismId: thread.holderPrismId, members });
@@ -308,7 +451,6 @@ export async function verifyMailboxIngress({
     return { accepted: false, code: 'ERR_NOT_A_MEMBER' };
   }
 
-  // Idempotent deduplication: duplicate delivery yields one observation only.
   if (seenEventIds && seenEventIds.has(ev.id)) {
     return { accepted: false, duplicate: true, code: 'ERR_DUPLICATE_EVENT' };
   }

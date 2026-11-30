@@ -263,12 +263,12 @@ export const SPACE_PANELS = {
     source: 'evt-0547c368f1bb',
   },
   'verdant-visibility.mjs': {
-    sha256: '5816254488e32732ebb0c20c796deeb9fd9aeb035b02790229de63c440a7f598',
-    source: 'evt-d72045cb031d',
+    sha256: '0af41b88299633b9cb9bbceeb77a9c0f6c74139111902c93046e6176b22ec80c',
+    source: 'evt-0ec647b5f5db',
   },
   'verdant-contributions-view.mjs': {
-    sha256: '397ddaf9561d451746e6a605f60a751e0c9a303e548d987c6888e9a8d9891575',
-    source: 'evt-d2e402e41b3a',
+    sha256: '1bf9debcd4ae1e59b56785e4b0831b74696d5a1c8106542773174acd0e7870ff',
+    source: 'evt-0ec647b5f5db',
   },
 } as const;
 export type SpacePanelPath = keyof typeof SPACE_PANELS;
