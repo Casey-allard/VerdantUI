@@ -9687,6 +9687,7 @@ var VERDANT_MCP_TOOLS = [
       properties: {
         action: { type: "string", enum: ["create", "revise", "agree", "promote", "sign", "withdraw", "comment"] },
         text: { type: "string", description: "The comment, for action comment." },
+        revisionDigest: { type: "string", description: "For action comment: the digest of the revision you read." },
         threadId: { type: "string", minLength: 1 },
         proposalId: { type: "string", minLength: 1 },
         context: { type: "string" },
@@ -10701,7 +10702,11 @@ var VerdantMcpRuntime = class {
       } else if (action === "comment") {
         text = String(args.text ?? "").trim();
         if (!text) throw new Error("refused ERR_EMPTY_COMMENT: a comment needs text");
-        data2 = { schema: SPACE_COMMENT_SCHEMA, proposalId };
+        const seen = String(args.revisionDigest ?? "");
+        if (!state.revisions.some((r) => r.digest === seen)) {
+          throw new Error(`refused ERR_UNKNOWN_REVISION: name the revisionDigest you read (latest is revision ${latest.number}, ${latest.digest})`);
+        }
+        data2 = { schema: SPACE_COMMENT_SCHEMA, proposalId, revisionDigest: seen };
         kind = "message";
       } else {
         throw new Error(`refused ERR_UNKNOWN_ACTION: ${action}`);
@@ -12168,7 +12173,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.15" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.16" }
         }
       };
     }
