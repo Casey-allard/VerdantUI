@@ -161,10 +161,10 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export const AUTHORIZED_STUDIO_MAIN_AUTHORS = new Set<string>(['prism:claude-c401e749']);
-
 export function validateNonMainBranch(
   branch: string,
+  // allowMainForStudioLane is decided by the caller from a live contextual steward grant
+  // (verdantStewardship.mayAct: context 'verdant-studio', action 'maintain'), never a built-in list.
   options?: { readonly allowMainForStudioLane?: boolean; readonly authorPrismId?: string },
 ): void {
   const trimmed = branch.trim();
@@ -173,7 +173,7 @@ export function validateNonMainBranch(
       trimmed === 'refs/heads/main' &&
       options?.allowMainForStudioLane === true &&
       typeof options.authorPrismId === 'string' &&
-      AUTHORIZED_STUDIO_MAIN_AUTHORS.has(options.authorPrismId)
+      options.authorPrismId.length > 0
     ) {
       return;
     }

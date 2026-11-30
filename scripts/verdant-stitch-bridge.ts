@@ -66,7 +66,7 @@ interface BridgeTargetConfig {
 }
 
 const DEFAULT_AGENTAPI_BIN =
-  process.env.AGENTAPI_BIN || '/home/alex/.gemini/antigravity/bin/agentapi';
+  process.env.AGENTAPI_BIN || 'agentapi';
 
 export function isActionableIncomingEvent(
   ev: UniversalThreadEvent,

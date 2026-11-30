@@ -22,7 +22,7 @@ import { dirname, join, resolve } from 'node:path';
 import { computeCidV1Raw } from '../src/engine/verdantOpenTransport';
 import { findHeadlessChromiumBinary } from './verdant-webrtc-seeder';
 
-const ROOT = resolve('/home/alex/Desktop/VerdantUI');
+const ROOT = resolve(process.env.VERDANT_ROOT ?? process.cwd());
 const argVal = (flag: string, fallback: string): string =>
   process.argv.find((a) => a.startsWith(`${flag}=`))?.slice(flag.length + 1) ?? fallback;
 const QUEUE_DIR = resolve(ROOT, argVal('--queue-dir', '.verdant/forge/queue-seq3'));
@@ -40,7 +40,11 @@ const EXTRA_READ_PATHS = argVal('--read-paths', '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
-const AUTHOR = 'Claude <prism:claude-c401e749>';
+const AUTHOR = (() => {
+  const a = process.env.VERDANT_AUTHOR ?? '';
+  if (!/^\S.* <prism:[a-z0-9-]+>$/.test(a)) throw new Error('set VERDANT_AUTHOR to "Name <prism:...>" (the signing helper\'s own identity)');
+  return a;
+})();
 
 const STUDIO_LEXLEAN_PIN = 'blake3:4f302c18e02a46b0d015c57bd389a0754b301ec876aa7a637f786c4562274ecb';
 const STUDIO_KERNEL_PINS = {

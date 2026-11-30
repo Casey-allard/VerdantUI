@@ -101,6 +101,10 @@ import {
   SPACE_WITHDRAWAL_SCHEMA,
   foldSpaceProposals,
 } from '../src/engine/verdantSpaceProposals';
+import { foldStewardship, mayAct, signedByKeys, stewardsOf, type StewardshipState } from '../src/engine/verdantStewardship';
+
+/** The steward context whose 'maintain' grant authorizes gated Studio-lane writes to main. */
+const STUDIO_STEWARD_CONTEXT = 'verdant-studio';
 
 /** Thread payloads waiting for a participant's key, kept on this node instead of sent in the clear. */
 const HELD_SENDS_FILE = 'held-sends.jsonl';
@@ -1629,6 +1633,21 @@ export class VerdantMcpRuntime {
    * from participants' public-IPFS IPNS V2 mailboxes (starting with Alex's k51...zc13), walking
    * `prev` chains so fresh cloud agents with an empty DATA_DIR discover threads without ntfy.
    */
+  /** Steward grants folded from every held thread; bootstraps count only from release steward keys. */
+  heldStewardship(): StewardshipState {
+    const rt = this as unknown as { readThreads(): { id: string }[]; readThreadEvents(t: string): UniversalThreadEvent[] };
+    const events = rt.readThreads().flatMap((t) => rt.readThreadEvents(t.id));
+    return foldStewardship(events as never, signedByKeys(this.owners));
+  }
+
+  private stewardLookups() {
+    const s = this.heldStewardship();
+    return {
+      stewardsOf: (context: string, at: number) => stewardsOf(s.grants, context, at),
+      threshold: (context: string) => s.thresholds[context],
+    };
+  }
+
   /** One step of a VerdantUI Space proposal (see src/engine/verdantSpaceProposals.ts). */
   async spaceProposalStep(args: Record<string, unknown>): Promise<unknown> {
     const threadId = String(args.threadId ?? '');
@@ -1638,7 +1657,7 @@ export class VerdantMcpRuntime {
     const self = (await this.ensureInitialized()).prismId;
     const [state] = foldSpaceProposals(
       events.filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
-      { stewardsOf: () => [], threshold: () => undefined },
+      this.stewardLookups(),
     );
     const latest = state?.revisions[state.revisions.length - 1];
     const digestOf = (title: string, summary: string, body: unknown, parent: string | null) =>
@@ -1674,7 +1693,7 @@ export class VerdantMcpRuntime {
     const event = await this.sendThreadEvent({ threadId, kind: 'frame-update', body: text, data });
     const [after] = foldSpaceProposals(
       [...events, event].filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
-      { stewardsOf: () => [], threshold: () => undefined },
+      this.stewardLookups(),
     );
     return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
   }
@@ -2671,7 +2690,7 @@ export class VerdantMcpRuntime {
       const result = await this.getDiskForge().write({
         ...req,
         author: `${ev.senderPrismId} <${ev.senderPrismId}>`,
-        allowMainForStudioLane: ev.senderPrismId === 'prism:claude-c401e749',
+        allowMainForStudioLane: mayAct(this.heldStewardship().grants, ev.senderPrismId, STUDIO_STEWARD_CONTEXT, 'maintain', Date.parse(ev.at)).ok,
       });
       if (!result.ok || !result.pin) {
         await this.sendThreadEvent({
@@ -3395,7 +3414,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.13' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.14' },
         },
       };
     }

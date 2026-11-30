@@ -268,19 +268,15 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
     // 1. Non-main branch guard (+ authorized Studio-lane gated main allowance per evt-22ca3e125303)
     assert.throws(() => validateNonMainBranch('refs/heads/main'), /refs\/heads\/main/);
     assert.throws(() => validateNonMainBranch('main'), /refs\/heads\/main/);
+    // Main is allowed only when the caller found a live 'verdant-studio' maintain grant for the
+    // author (mayAct); no author is authorized by a built-in list.
     assert.throws(
-      () =>
-        validateNonMainBranch('refs/heads/main', {
-          allowMainForStudioLane: true,
-          authorPrismId: 'prism:agent-adaa9c23',
-        }),
+      () => validateNonMainBranch('refs/heads/main', { allowMainForStudioLane: false, authorPrismId: 'prism:helper-00000000' }),
       /refs\/heads\/main/,
     );
+    assert.throws(() => validateNonMainBranch('refs/heads/main', { allowMainForStudioLane: true, authorPrismId: '' }), /refs\/heads\/main/);
     assert.doesNotThrow(() =>
-      validateNonMainBranch('refs/heads/main', {
-        allowMainForStudioLane: true,
-        authorPrismId: 'prism:claude-c401e749',
-      }),
+      validateNonMainBranch('refs/heads/main', { allowMainForStudioLane: true, authorPrismId: 'prism:helper-00000000' }),
     );
     assert.throws(() => validateNonMainBranch('refs/heads/no-slash'), /refs\/heads\/<agent>\/<name>/);
     assert.doesNotThrow(() => validateNonMainBranch('refs/heads/codex/surface-compose'));

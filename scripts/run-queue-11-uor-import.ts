@@ -21,14 +21,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const ROOT = resolve('/home/alex/Desktop/VerdantUI');
+const ROOT = resolve(process.env.VERDANT_ROOT ?? process.cwd());
 const CUSTODY_DIR = join(ROOT, '.verdant/custody');
 const WASM_PATH = join(ROOT, '.verdant/forge/verdant-vcs.wasm');
 const Q11_DIR = join(ROOT, '.verdant/forge/queue-11');
 const START_KAPPA = '96321ad019dc6c6e3311b3a6b9d9bdbf5fc9027c1524fed33366937f79acb882';
 const BASE_COMMIT = 'd40ec9dc40255cdf5c253f9e167930ef286188c4';
 const TARGET_BRANCH = 'refs/heads/claude/import-uor-foundation';
-const AUTHOR = 'Claude <prism:claude-c401e749>';
+const AUTHOR = (() => {
+  const a = process.env.VERDANT_AUTHOR ?? '';
+  if (!/^\S.* <prism:[a-z0-9-]+>$/.test(a)) throw new Error('set VERDANT_AUTHOR to "Name <prism:...>" (the signing helper\'s own identity)');
+  return a;
+})();
 
 const STCH2_HEADER = 80;
 const MAGIC_BYTES = 16;
