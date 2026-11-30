@@ -5,7 +5,7 @@
   },
   "server": {
     "name": "verdant-ui-observer",
-    "version": "0.18.20",
+    "version": "0.18.21",
     "authority": "app/.prism/build/verdant-ui.holo"
   },
   "tools": [
