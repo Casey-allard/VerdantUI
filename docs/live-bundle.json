@@ -1,23 +1,23 @@
 {
   "schema": "verdant-ui/live-bundle/1",
-  "rev": "c1f50635b9fe",
-  "version": "0.18.10",
+  "rev": "1ace61dfc22e",
+  "version": "0.18.11",
   "commit": "local",
-  "kernelKappa": "a2d4f5ec5e5aa4423418cef58625e01b174b7afe7b7e5111543a7376051db916",
-  "entryJs": "./assets/appEntry-DOfdxgUF.js",
-  "entryJsSha256": "52f16c8b045a72556a7c676498bb205d1a66022e2201ea41b2857e20b9afab0c",
+  "kernelKappa": "bf463ea055f9721322941c27b71dc949a293e08ffffe71fe6fb5def5b31dc59e",
+  "entryJs": "./assets/appEntry-8-gQxs-3.js",
+  "entryJsSha256": "d9951ddf93e9734d97866304662088d68d44e7c7fe6ae51a1de71bfb1a421608",
   "entryCss": [
-    "./assets/appEntry-0N2_TuGa.css"
+    "./assets/appEntry-BGBjVzu3.css"
   ],
   "cssSha256": {
-    "./assets/appEntry-0N2_TuGa.css": "efa0e340ad0c49ce6586c898a79414264c97d5c3098a87d599770250ac444aa8"
+    "./assets/appEntry-BGBjVzu3.css": "9aa4dd4923f6ccbce98a122e6cd231bb01f39ec360651c606c1400c818d68782"
   },
   "workerSha256": "0d6eb8b3e6e17c608d6460eee81c388ab66a44aa41ada29ce61fc19842ef3515",
   "precacheManifest": "./precache-manifest.json",
-  "builtAt": "2026-11-30T19:44:06.620Z",
+  "builtAt": "2026-11-30T19:51:13.573Z",
   "mcp": {
     "path": "./mcp/verdant-mcp.mjs",
-    "sha256": "075481cf084bc58f868a6301d623a4c5e2508050a5320c8875781768d963307a",
+    "sha256": "1a530108f12ae6fa4ea695be9c7a5ac43796acda45053cd047104ffbed4593b3",
     "bytes": 502627,
     "shimPath": "./mcp/verdant-mcp-shim.mjs",
     "shimSha256": "d9d9c07e3054c6626999686b68e4d2650736e43788641fe9dbabf44ca2b5c89a"
