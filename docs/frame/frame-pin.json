@@ -1,7 +1,7 @@
 {
   "spec": "verdant/frame-pin/1",
-  "releaseVersion": "0.18.1",
-  "releaseKappaHex": "30b0b19e149f1b59721ec06c3848dfcd4aa2e64a7423458096ce6d2299bb836d",
+  "releaseVersion": "0.18.2",
+  "releaseKappaHex": "7e7fde107dbb1e52f01d718b73322a9f788d4a694991386489c1edc6d1c3fffd",
   "prevKappaHex": "genesis",
   "defaultStitchUri": "stitch://verdant/verdant-ui",
   "dataShardsK": 4,
@@ -9,11 +9,11 @@
   "capsuleByteLen": 18006,
   "catalogPin": "../catalog-pin.json",
   "kernel": {
-    "kappa": "30b0b19e149f1b59721ec06c3848dfcd4aa2e64a7423458096ce6d2299bb836d",
-    "genesisKappa": "30b0b19e149f1b59721ec06c3848dfcd4aa2e64a7423458096ce6d2299bb836d",
+    "kappa": "7e7fde107dbb1e52f01d718b73322a9f788d4a694991386489c1edc6d1c3fffd",
+    "genesisKappa": "7e7fde107dbb1e52f01d718b73322a9f788d4a694991386489c1edc6d1c3fffd",
     "parent": null,
     "verification": {
-      "verifier": "30b0b19e149f1b59721ec06c3848dfcd4aa2e64a7423458096ce6d2299bb836d",
+      "verifier": "7e7fde107dbb1e52f01d718b73322a9f788d4a694991386489c1edc6d1c3fffd",
       "verdict": "passed",
       "checks": [
         {
@@ -23,7 +23,7 @@
         },
         {
           "name": "stch2-parity-rebuild",
-          "kappa": "30b0b19e149f1b59721ec06c3848dfcd4aa2e64a7423458096ce6d2299bb836d",
+          "kappa": "7e7fde107dbb1e52f01d718b73322a9f788d4a694991386489c1edc6d1c3fffd",
           "verdict": "passed"
         }
       ]

@@ -3473,7 +3473,7 @@ function isEntryModule(importMetaUrl, ...names) {
   if (argv1 === void 0) return false;
   if (resolve(argv1) !== resolve(fileURLToPath(importMetaUrl))) return false;
   const base = basename(argv1).replace(/\.(ts|mts|js|mjs)$/, "");
-  return names.includes(base);
+  return names.some((n) => typeof n === "string" ? n === base : n.test(base));
 }
 var init_entry_module = __esm({
   "scripts/entry-module.ts"() {
@@ -11445,7 +11445,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.1" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.2" }
         }
       };
     }
@@ -11870,7 +11870,7 @@ ${json}`);
     void queue.finally(() => process.exit(0));
   });
 }
-var isMain2 = isEntryModule(import.meta.url, "verdant-mcp-server", "verdant-mcp");
+var isMain2 = isEntryModule(import.meta.url, "verdant-mcp-server", "verdant-mcp", /^runtime-[0-9a-f]{64}$/);
 if (isMain2) {
   const runtime = new VerdantMcpRuntime({
     cwd: process.env.VERDANT_CWD || process.cwd(),
