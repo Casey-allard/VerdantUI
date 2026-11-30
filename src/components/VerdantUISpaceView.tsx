@@ -4,7 +4,7 @@
  * live; Gates shows what each release gate said for each release. Proposals waiting for a decision
  * appear only from threads the viewer is a member of.
  */
-import { useEffect, useMemo, useState, useSyncExternalStore, type FC } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FC } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -20,7 +20,11 @@ import {
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 import {
   VERDANT_UI_SPACE_ID,
+  attachReleaseReceipts,
   checkReleaseGrant,
+  loadSpacePanel,
+  releaseFeatures,
+  fetchSpacePanelText,
   fetchReleaseLedger,
   getPinnedSpaces,
   setSpacePinned,
@@ -28,10 +32,19 @@ import {
   summarizeTargets,
   type GrantCheck,
   type LedgerEntry,
+  type ReleaseFeature,
   type ReleaseLedger,
 } from '../engine/verdantUiProgram';
 
-type SpaceTab = 'releases' | 'gates';
+type SpaceTab = 'releases' | 'gates' | 'features' | 'contributions';
+
+function useStitchSnapshot() {
+  const client = getVerdantStitchSyncClient();
+  return useSyncExternalStore(
+    (cb) => client.subscribe(cb),
+    () => client.getSnapshot(),
+  );
+}
 
 interface PendingProposal {
   readonly threadId: string;
@@ -43,11 +56,7 @@ interface PendingProposal {
 }
 
 function usePendingReleaseProposals(): readonly PendingProposal[] {
-  const client = getVerdantStitchSyncClient();
-  const snap = useSyncExternalStore(
-    (cb) => client.subscribe(cb),
-    () => client.getSnapshot(),
-  );
+  const snap = useStitchSnapshot();
   return useMemo(() => {
     const out: PendingProposal[] = [];
     for (const thread of snap.threads) {
@@ -152,7 +161,7 @@ const ReleaseRow: FC<{ readonly entry: LedgerEntry; readonly check: GrantCheck |
         <div className="flex gap-2 sm:col-span-2">
           <dt className="w-20 shrink-0 text-slate-500">Live on</dt>
           <dd className="text-slate-800 dark:text-slate-200">
-            {t.pending ? 'being published' : t.live.length ? t.live.join(', ') : 'nowhere yet'}
+            {t.pending ? 'awaiting target receipts' : t.live.length ? t.live.join(', ') : 'nowhere yet'}
           </dd>
         </div>
         {t.degraded.map((d) => (
@@ -160,6 +169,7 @@ const ReleaseRow: FC<{ readonly entry: LedgerEntry; readonly check: GrantCheck |
             <dt className="w-20 shrink-0 text-amber-700 dark:text-amber-300">Not live</dt>
             <dd className="text-amber-800 dark:text-amber-200">
               {d.target}
+              {d.required === false ? ' (optional)' : d.required ? ' (required)' : ''}
               {d.reason ? `: ${d.reason}` : ''}
             </dd>
           </div>
@@ -229,6 +239,167 @@ const GatesMatrix: FC<{ readonly releases: readonly LedgerEntry[] }> = ({ releas
   );
 };
 
+interface ReleaseViewModule {
+  releaseView(features: readonly ReleaseFeature[]): unknown[];
+  renderReleaseView(container: HTMLElement, records: unknown[]): void;
+}
+
+const PanelRefusal: FC<{ readonly what: string; readonly error: string }> = ({ what, error }) => (
+  <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
+    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+    <span>
+      The {what} panel was not loaded: {error}
+    </span>
+  </div>
+);
+
+/** Codex's release view (evt-0547c368f1bb): features, the gates holding them, and waiting automations. */
+const FeaturesPanel: FC<{ readonly features: readonly ReleaseFeature[] }> = ({ features }) => {
+  const host = useRef<HTMLDivElement>(null);
+  const [mod, setMod] = useState<ReleaseViewModule | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([loadSpacePanel<ReleaseViewModule>('release-view.mjs'), fetchSpacePanelText('release-view.css')])
+      .then(([m, css]) => {
+        if (cancelled) return;
+        if (!document.getElementById('verdant-space-release-view-css')) {
+          const style = document.createElement('style');
+          style.id = 'verdant-space-release-view-css';
+          style.textContent = css;
+          document.head.append(style);
+        }
+        setMod(m);
+      })
+      .catch((err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (mod && host.current) mod.renderReleaseView(host.current, mod.releaseView(features));
+  }, [mod, features]);
+  if (error) return <PanelRefusal what="Features" error={error} />;
+  return (
+    <div
+      ref={host}
+      data-testid="space-features"
+      className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-800 dark:border-slate-800 dark:bg-[#0F141C] dark:text-slate-200"
+    />
+  );
+};
+
+interface ContributionsModule {
+  evaluateContributionsView(args: Record<string, unknown>): Promise<{
+    readonly totalVisible: number;
+    readonly verifiedCount: number;
+    readonly refusedCount: number;
+    readonly entries: readonly {
+      readonly id: string;
+      readonly title: string;
+      readonly authorPrismId: string;
+      readonly status: string;
+      readonly refusalCode: string | null;
+      readonly humanSignature: { readonly signerLegalName?: string } | null;
+    }[];
+  }>;
+}
+interface VisibilityModule {
+  createCredentialLookup(args: Record<string, unknown>): (id: string) => Promise<unknown>;
+}
+
+const REFUSAL_TEXT: Record<string, string> = {
+  ERR_MISSING_HUMAN_SIGNATURE: 'No human legal-name signature yet',
+  ERR_UNVERIFIED_LEGAL_IDENTITY: 'Signer has no verified legal identity',
+  ERR_REVOKED_IDENTITY: "Signer's identity was revoked",
+  ERR_INVALID_SIGNATURE: 'Signature does not verify',
+};
+
+/**
+ * Gemini's Contributions view (evt-d2e402e41b3a): every proposal the viewer can read, and whether a
+ * verified human legal name signed it. Visibility comes from thread membership, so a viewer only
+ * sees proposals in threads shared with them.
+ */
+const ContributionsPanel: FC = () => {
+  const snap = useStitchSnapshot();
+  const [view, setView] = useState<Awaited<ReturnType<ContributionsModule['evaluateContributionsView']>> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const reader = snap.localPrismId ?? '';
+    const proposals: Record<string, unknown>[] = [];
+    const edges: Record<string, unknown>[] = [];
+    for (const thread of snap.threads) {
+      const members = new Set(thread.participants.map((p) => p.prismId));
+      for (const e of snap.eventsByThread[thread.id] ?? []) {
+        const digest = String((e.data as { proposalDigest?: unknown } | undefined)?.proposalDigest ?? '');
+        if (e.kind !== 'proposal' || !digest) continue;
+        proposals.push({ id: e.id, title: e.body, digest, authorPrismId: e.senderPrismId });
+        // The author shared the proposal into a thread the reader is a member of.
+        if (members.has(e.senderPrismId) && members.has(reader)) {
+          edges.push({ kind: 'direct-share', itemId: e.id, grantor: e.senderPrismId, grantee: reader, verified: true });
+        }
+      }
+    }
+    void Promise.all([
+      loadSpacePanel<ContributionsModule>('verdant-contributions-view.mjs'),
+      loadSpacePanel<VisibilityModule>('verdant-visibility.mjs'),
+    ])
+      .then(([c, v]) =>
+        c.evaluateContributionsView({
+          graph: { edges },
+          readerPrismId: reader,
+          spaceId: VERDANT_UI_SPACE_ID,
+          proposals,
+          signatures: [],
+          lookupCredential: v.createCredentialLookup({ trustedIssuers: {}, attestations: [], nowIso: new Date().toISOString() }),
+        }),
+      )
+      .then((r) => !cancelled && setView(r))
+      .catch((err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [snap]);
+  if (error) return <PanelRefusal what="Contributions" error={error} />;
+  if (!view) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-slate-500">
+        <Loader2 className="h-4 w-4 animate-spin" /> Checking contributions…
+      </p>
+    );
+  }
+  return (
+    <section data-testid="space-contributions" className="space-y-3">
+      <p className="text-xs text-slate-600 dark:text-slate-300">
+        {view.totalVisible} contributions visible to you · {view.verifiedCount} signed by a verified human legal name ·{' '}
+        {view.refusedCount} not yet
+      </p>
+      <ul className="space-y-2">
+        {view.entries.map((e) => (
+          <li
+            key={e.id}
+            className="rounded-xl border border-slate-200 bg-white p-3 text-xs dark:border-slate-800 dark:bg-[#0F141C]"
+          >
+            <p className="text-sm text-slate-900 dark:text-slate-100">{e.title}</p>
+            <p className="mt-1 flex flex-wrap gap-x-3 text-slate-500">
+              <span className="font-mono">{e.id}</span>
+              <span className="font-mono">{e.authorPrismId}</span>
+              {e.status === 'verified' ? (
+                <span className="text-emerald-700 dark:text-emerald-300">Signed by {e.humanSignature?.signerLegalName}</span>
+              ) : (
+                <span className="text-amber-700 dark:text-amber-300" title={e.refusalCode ?? ''}>
+                  {REFUSAL_TEXT[e.refusalCode ?? ''] ?? e.refusalCode}
+                </span>
+              )}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+};
+
 export interface VerdantUISpaceViewProps {
   readonly currentVersion: string;
   readonly onOpenThread: (threadId: string) => void;
@@ -241,6 +412,12 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
   const [checks, setChecks] = useState<Record<string, GrantCheck>>({});
   const pinned = useSyncExternalStore(subscribePinnedSpaces, getPinnedSpaces).has(VERDANT_UI_SPACE_ID);
   const pending = usePendingReleaseProposals();
+  const snap = useStitchSnapshot();
+  const shown = useMemo(
+    () => (ledger ? attachReleaseReceipts(ledger, Object.values(snap.eventsByThread).flat()) : null),
+    [ledger, snap],
+  );
+  const features = useMemo(() => (shown ? releaseFeatures(shown, checks) : []), [shown, checks]);
 
   useEffect(() => {
     let cancelled = false;
@@ -265,6 +442,8 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
   const tabs: readonly { readonly id: SpaceTab; readonly label: string }[] = [
     { id: 'releases', label: 'Releases' },
     { id: 'gates', label: 'Gates' },
+    { id: 'features', label: 'Features' },
+    { id: 'contributions', label: 'Contributions' },
   ];
 
   return (
@@ -342,18 +521,22 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>The release ledger could not be read: {error}</span>
             </div>
-          ) : !ledger ? (
+          ) : tab === 'contributions' ? (
+            <ContributionsPanel />
+          ) : !shown ? (
             <p className="flex items-center gap-2 text-sm text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin" /> Reading the release ledger…
             </p>
           ) : tab === 'releases' ? (
             <ul className="space-y-3">
-              {ledger.releases.map((r) => (
+              {shown.releases.map((r) => (
                 <ReleaseRow key={r.pin} entry={r} check={checks[r.pin]} current={r.version === currentVersion} />
               ))}
             </ul>
+          ) : tab === 'features' ? (
+            <FeaturesPanel features={features} />
           ) : (
-            <GatesMatrix releases={ledger.releases} />
+            <GatesMatrix releases={shown.releases} />
           )}
         </div>
       </div>

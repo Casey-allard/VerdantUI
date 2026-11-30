@@ -9,6 +9,10 @@ import { join } from 'node:path';
 
 export const RELEASE_LEDGER_SCHEMA = 'verdant-ui/release-ledger/1' as const;
 export const RELEASE_LEDGER_PATH = 'releases/ledger.json';
+/** Schema of the signed thread event the publisher posts once a release's targets are final. */
+export const RELEASE_RECEIPTS_SCHEMA = 'verdant-ui/release-receipts/1' as const;
+/** Targets a release may lose without halting, when a receipts file predates recording them. */
+const DEFAULT_OPTIONAL_TARGETS: ReadonlySet<string> = new Set(['github-mirror', 'archive-tier', 'ipfs-gateway']);
 
 export interface LedgerGate {
   readonly name: string;
@@ -20,6 +24,8 @@ export interface LedgerTarget {
   readonly target: string;
   readonly state: string;
   readonly reason?: string;
+  /** Whether losing this target halts the release; optional targets only degrade it. */
+  readonly required?: boolean;
 }
 
 export interface LedgerEntry {
@@ -66,6 +72,7 @@ interface StoredPin {
 
 interface StoredReceipts {
   readonly summary?: { readonly overall?: string };
+  readonly requiredTargets?: readonly string[];
   readonly receipts?: readonly { readonly target: string; readonly ordinal: number; readonly state: string; readonly reason?: string }[];
 }
 
@@ -81,6 +88,11 @@ export function finalTargetStates(
     }
   }
   return [...last.values()].map(({ ordinal: _o, ...t }) => t);
+}
+
+function withRequired(targets: readonly LedgerTarget[], required: readonly string[] | undefined): LedgerTarget[] {
+  const req = required ? new Set(required) : null;
+  return targets.map((t) => ({ ...t, required: req ? req.has(t.target) : !DEFAULT_OPTIONAL_TARGETS.has(t.target) }));
 }
 
 /** The MCP runtime sha256 a signed release grant names (`…+mcp.sha256-<hex>`), if any. */
@@ -112,7 +124,7 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
         gates: pin.qa?.gates ?? null,
         mcpSha256: pin.mcpSha256 ?? grantedMcpSha256(grant),
         grant,
-        targets: rec?.receipts ? finalTargetStates(rec.receipts) : null,
+        targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
         overall: rec?.summary?.overall ?? null,
       });
     }

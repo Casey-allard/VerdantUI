@@ -437,7 +437,7 @@ async function runCli(): Promise<void> {
   });
   writeFileSync(
     join(releasesDir, `${pinId}-receipts.json`),
-    `${JSON.stringify({ releasePin, summary, receipts }, null, 2)}\n`,
+    `${JSON.stringify({ releasePin, summary, requiredTargets, optionalTargets, receipts }, null, 2)}\n`,
   );
   console.log(
     `verdant-release: ${summary.overall.toUpperCase()} · v${pkg.version} · pin=${pinId} · live=[${summary.liveTargets.join(',')}] · degradedOptional=[${summary.degradedOptionalTargets.join(',')}]`,

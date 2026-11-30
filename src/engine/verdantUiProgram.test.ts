@@ -6,7 +6,18 @@ import { describe, it } from 'node:test';
 import { blake3 as studioBlake3, jcs as studioJcs } from '../generated/studio/history-envelope.mjs';
 import { RELEASE_LEDGER_PATH, buildReleaseLedger, finalTargetStates, writeReleaseLedger } from '../../scripts/release-ledger';
 import type { GrantEvent, OwnerKey } from '../../scripts/verdant-mcp-release';
-import { checkReleaseGrant, parseReleaseLedger, summarizeTargets, type LedgerEntry } from './verdantUiProgram';
+import {
+  RELEASE_RECEIPTS_SCHEMA,
+  SPACE_PANELS,
+  attachReleaseReceipts,
+  checkReleaseGrant,
+  fetchSpacePanelText,
+  parseReleaseLedger,
+  releaseFeatures,
+  summarizeTargets,
+  type LedgerEntry,
+  type ReleaseLedger,
+} from './verdantUiProgram';
 
 const te = new TextEncoder();
 
@@ -112,5 +123,76 @@ describe('VerdantUI Space release ledger', () => {
       /ERR_LEDGER_ENTRY/,
     );
     assert.equal(buildReleaseLedger(join(tmpdir(), 'no-such-releases-dir')).releases.length, 0);
+  });
+});
+
+describe('VerdantUI Space target receipts and contributed panels', () => {
+  const entry: LedgerEntry = {
+    version: '0.18.6',
+    pin: 'vrel-00aa11bb22cc33dd',
+    rev: 'r',
+    commit: 'c0ffee',
+    issuedAt: '2026-11-30T18:00:00.000Z',
+    stage: 'production',
+    gatesPassed: 1,
+    gatesFailed: 0,
+    gates: [{ name: 'test:unit', ok: true, ms: 1000 }],
+    mcpSha256: null,
+    grant: null,
+    targets: null,
+    overall: null,
+  };
+  const ledger: ReleaseLedger = { schema: 'verdant-ui/release-ledger/1', releases: [entry] };
+  const receipts = (sender: string, digest: string) => ({
+    id: 'evt-r',
+    senderPrismId: sender,
+    data: {
+      schema: RELEASE_RECEIPTS_SCHEMA,
+      pin: entry.pin,
+      version: entry.version,
+      releaseDigest: digest,
+      overall: 'degraded',
+      targets: [
+        { target: 'live-browser-peers', state: 'deployed', required: true },
+        { target: 'ipfs-gateway', state: 'failed', required: false },
+      ],
+    },
+  });
+
+  it('shows awaiting receipts until a publisher signs them, then attaches them to the same pin', () => {
+    assert.equal(summarizeTargets(entry).pending, true);
+    const publishers = new Set(['prism:publisher']);
+    const got = attachReleaseReceipts(ledger, [receipts('prism:publisher', 'verdantui-v0.18.6@c0ffee+mcp.sha256-ab')], publishers);
+    const t = summarizeTargets(got.releases[0]!);
+    assert.deepEqual(t.live, ['live-browser-peers']);
+    assert.equal(t.degraded[0]?.required, false);
+    // Planted defects: an unanchored sender, or receipts naming another commit, attach nothing.
+    assert.equal(attachReleaseReceipts(ledger, [receipts('prism:mallory', 'verdantui-v0.18.6@c0ffee')], publishers).releases[0]!.targets, null);
+    assert.equal(attachReleaseReceipts(ledger, [receipts('prism:publisher', 'verdantui-v0.18.6@beef')], publishers).releases[0]!.targets, null);
+  });
+
+  it('feeds the release view one feature per release, holding publish on the signed grant', () => {
+    const [f] = releaseFeatures(ledger, { [entry.pin]: { state: 'verified', signer: 'prism:alex', eventId: 'evt-g' } });
+    assert.equal(f!.name, 'v0.18.6');
+    assert.deepEqual(f!.gates.map((g) => [g.id, g.state]), [['gate:test:unit', 'passed'], ['grant', 'passed']]);
+    assert.deepEqual(f!.automations[0]!.requires, ['gate:test:unit', 'grant']);
+    const [unsigned] = releaseFeatures(ledger, {});
+    assert.equal(unsigned!.gates.find((g) => g.id === 'grant')!.state, 'pending');
+  });
+
+  it('serves each contributed panel only with the bytes that were approved', async () => {
+    for (const [path, { sha256 }] of Object.entries(SPACE_PANELS)) {
+      const bytes = readFileSync(join('public', 'space', path));
+      const serve: typeof fetch = async () => new Response(bytes);
+      await fetchSpacePanelText(path as keyof typeof SPACE_PANELS, 'http://localhost/', serve);
+      assert.equal(sha256.length, 64);
+    }
+    // Planted defect: one changed byte is refused before it can run.
+    const tampered = Buffer.from(readFileSync(join('public', 'space', 'release-view.mjs')));
+    tampered[0] ^= 1;
+    await assert.rejects(
+      fetchSpacePanelText('release-view.mjs', 'http://localhost/', async () => new Response(tampered)),
+      /ERR_PANEL_DIGEST/,
+    );
   });
 });

@@ -818,11 +818,28 @@ export class VerdantMcpStudioAdapter {
   ): Promise<Record<string, unknown> | null> {
     const id = await this.host.getIdentity();
     const keys = await this.ensureDerivedPushKeys();
-    return openChatPayload({
-      sealed,
-      recipientPrismIds: [id.prismId],
-      hpkePrivateJwk: keys.hpkeJwk,
-    });
+    try {
+      return await openChatPayload({
+        sealed,
+        recipientPrismIds: [id.prismId],
+        hpkePrivateJwk: keys.hpkeJwk,
+      });
+    } catch (err) {
+      // A peer still holding this node's earlier profile seals to the earlier HPKE key; this node
+      // keeps that private key, so it still opens what was sealed to it.
+      const earlier = this.readEarlierHpkeJwk();
+      if (!earlier) throw err;
+      return openChatPayload({ sealed, recipientPrismIds: [id.prismId], hpkePrivateJwk: earlier });
+    }
+  }
+
+  private readEarlierHpkeJwk(): JsonWebKey | null {
+    try {
+      const jwk = JSON.parse(readFileSync(join(this.host.dataDir, 'hpke-x25519-key.json'), 'utf8')) as JsonWebKey;
+      return jwk.kty === 'OKP' && typeof jwk.d === 'string' ? jwk : null;
+    } catch {
+      return null;
+    }
   }
 
   async sealChatForParticipants(params: {

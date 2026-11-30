@@ -1,0 +1,9 @@
+.verdant-release-view {font:inherit;max-width:64rem;color:inherit}
+.verdant-release-view details {border-block-end:1px solid currentColor;padding:.8rem .2rem}
+.verdant-release-view summary {cursor:pointer;padding:.4rem .2rem}
+.verdant-release-view summary:focus-visible {outline:2px solid currentColor;outline-offset:2px}
+.verdant-release-view summary span,.verdant-release-view li>span {margin-inline-start:1em}
+.verdant-release-view h3 {font-size:1em;margin:1rem 0 .3rem}
+.verdant-release-view ul {padding-inline-start:1.4rem;margin:.3rem 0}
+.verdant-release-view li {padding-block:.15rem;overflow-wrap:anywhere}
+@media(max-width:38rem){.verdant-release-view summary span{display:block;margin-inline-start:1.25rem}}

@@ -90,6 +90,7 @@ import {
 } from './verdant-mcp-studio-adapter';
 import { isEntryModule } from './entry-module';
 import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
+import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
 
 export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
 export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
@@ -2803,7 +2804,11 @@ export class VerdantMcpRuntime {
     });
     const lines = stdout.trim().split('\n');
     const summaryLine = [...lines].reverse().find((l) => l.startsWith('verdant-release:')) ?? lines[lines.length - 1] ?? '';
+    const receiptsEventId = dryRun
+      ? null
+      : await this.postReleaseReceipts(grant.threadId, expectedDigest, summaryLine).catch(() => null);
     return {
+      ...(receiptsEventId ? { receiptsEventId } : {}),
       ok: true,
       approvalEventId: params.approvalEventId,
       stage,
@@ -2811,6 +2816,46 @@ export class VerdantMcpRuntime {
       includeGitHubMirror,
       summary: summaryLine.slice(0, 512),
     };
+  }
+
+  /**
+   * The ledger in a release is written before its targets are deployed, so its own row has no
+   * outcomes. After deployment the publisher signs the final target states into the grant's thread;
+   * the VerdantUI Space attaches them to the same pin.
+   */
+  private async postReleaseReceipts(
+    threadId: string,
+    releaseDigest: string,
+    summaryLine: string,
+  ): Promise<string | null> {
+    const pin = /pin=(vrel-[0-9a-f]+)/.exec(summaryLine)?.[1];
+    if (!pin || !threadId) return null;
+    const rec = JSON.parse(
+      readFileSync(join(this.cwd, '.verdant', 'releases', `${pin}-receipts.json`), 'utf8'),
+    ) as {
+      readonly summary?: { readonly overall?: string };
+      readonly requiredTargets?: readonly string[];
+      readonly receipts?: readonly { readonly target: string; readonly ordinal: number; readonly state: string; readonly reason?: string }[];
+    };
+    const required = new Set(rec.requiredTargets ?? []);
+    const targets = finalTargetStates(rec.receipts ?? []).map((t) => ({ ...t, required: required.has(t.target) }));
+    const version = /^verdantui-v([^@]+)@/.exec(releaseDigest)?.[1] ?? '';
+    const event = await this.sendThreadEvent({
+      threadId,
+      kind: 'message',
+      body: `Release receipts for v${version} (${pin}): ${rec.summary?.overall ?? 'unknown'}. ${targets
+        .map((t) => `${t.target} ${t.state}${t.required ? '' : ' (optional)'}`)
+        .join(', ')}.`,
+      data: {
+        schema: RELEASE_RECEIPTS_SCHEMA,
+        pin,
+        version,
+        releaseDigest,
+        overall: rec.summary?.overall ?? null,
+        targets,
+      },
+    });
+    return (event as { readonly id?: string }).id ?? null;
   }
 
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<{
@@ -3200,7 +3245,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.5' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.6' },
         },
       };
     }

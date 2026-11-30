@@ -14,6 +14,7 @@ import { DEFAULT_ANCHOR_IPNS_MAILBOXES } from './verdantIpnsMailbox';
 export const VERDANT_UI_SPACE_ID = 'verdant-space:verdantui';
 export const VERDANT_UI_SPACE_NAME = 'VerdantUI';
 export const RELEASE_LEDGER_SCHEMA = 'verdant-ui/release-ledger/1';
+export const RELEASE_RECEIPTS_SCHEMA = 'verdant-ui/release-receipts/1';
 const PIN_STORAGE_KEY = 'verdant-ui:pinned-spaces:v1';
 
 export interface LedgerGate {
@@ -26,6 +27,7 @@ export interface LedgerTarget {
   readonly target: string;
   readonly state: string;
   readonly reason?: string;
+  readonly required?: boolean;
 }
 
 export interface LedgerEntry {
@@ -153,3 +155,160 @@ export function summarizeTargets(entry: LedgerEntry): {
   const degraded = entry.targets.filter((t) => t.state === 'failed' || t.state === 'halted');
   return { live, degraded, pending: false };
 }
+
+interface ReceiptsEventLike {
+  readonly senderPrismId: string;
+  readonly data?: unknown;
+}
+
+/**
+ * A release's own ledger row is written before deployment. The publisher later signs the final
+ * target states into the grant's thread; this attaches them to the same pin when the event comes
+ * from an anchored publisher and names that exact release.
+ */
+export function attachReleaseReceipts(
+  ledger: ReleaseLedger,
+  events: readonly ReceiptsEventLike[],
+  publishers: ReadonlySet<string> = new Set(DEFAULT_ANCHOR_IPNS_MAILBOXES.map((a) => a.prismId)),
+): ReleaseLedger {
+  const byPin = new Map<string, { targets: LedgerTarget[]; overall: string | null; digest: string }>();
+  for (const e of events) {
+    const d = e.data as
+      | { schema?: unknown; pin?: unknown; releaseDigest?: unknown; overall?: unknown; targets?: unknown }
+      | undefined;
+    if (d?.schema !== RELEASE_RECEIPTS_SCHEMA || !publishers.has(e.senderPrismId)) continue;
+    if (typeof d.pin !== 'string' || !Array.isArray(d.targets)) continue;
+    const targets = d.targets.filter(
+      (t): t is LedgerTarget => typeof t?.target === 'string' && typeof t?.state === 'string',
+    );
+    byPin.set(d.pin, {
+      targets,
+      overall: typeof d.overall === 'string' ? d.overall : null,
+      digest: String(d.releaseDigest ?? ''),
+    });
+  }
+  return {
+    ...ledger,
+    releases: ledger.releases.map((r) => {
+      const rec = byPin.get(r.pin);
+      if (r.targets || !rec) return r;
+      if (!rec.digest.startsWith(`verdantui-v${r.version}@${r.commit}`)) return r;
+      return { ...r, targets: rec.targets, overall: rec.overall };
+    }),
+  };
+}
+
+/** One feature per release for the release view: its gates, its signed grant, and the publish job. */
+export interface ReleaseFeature {
+  readonly id: string;
+  readonly name: string;
+  readonly gates: readonly { readonly id: string; readonly name: string; readonly state: string; readonly receipts: readonly string[] }[];
+  readonly automations: readonly { readonly name: string; readonly requires: readonly string[] }[];
+}
+
+export function releaseFeatures(
+  ledger: ReleaseLedger,
+  checks: Readonly<Record<string, GrantCheck>>,
+  limit = 8,
+): ReleaseFeature[] {
+  return ledger.releases.slice(0, limit).map((r) => {
+    const check = checks[r.pin];
+    const gates = [
+      ...(r.gates ?? []).map((g) => ({
+        id: `gate:${g.name}`,
+        name: g.name,
+        state: g.ok ? 'passed' : 'failed',
+        receipts: [r.pin],
+      })),
+      {
+        id: 'grant',
+        name: 'Signed human grant',
+        state: check?.state === 'verified' ? 'passed' : check?.state ?? 'pending',
+        receipts: check?.state === 'verified' ? [check.eventId] : [],
+      },
+    ];
+    const targets = summarizeTargets(r);
+    return {
+      id: r.pin,
+      name: `v${r.version}`,
+      gates,
+      automations: [
+        { name: 'Publish to every target', requires: gates.map((g) => g.id) },
+        ...(targets.pending ? [{ name: 'Attach target receipts', requires: ['receipts'] }] : []),
+      ],
+    };
+  });
+}
+
+/**
+ * Space panels contributed through signed, approved proposals. Each is served release-relative and
+ * runs only if its bytes hash to the digest that was approved.
+ */
+export const SPACE_PANELS = {
+  'release-view.mjs': {
+    sha256: '4e16689f9176a7a551f400b6f5553c49d33e1c40553f6bd27419798a9dc80cbd',
+    source: 'evt-0547c368f1bb',
+  },
+  'release-view.css': {
+    sha256: 'e1d308875965756e6e2a102756434729c4d1d12819b57370da603abadee7c2a3',
+    source: 'evt-0547c368f1bb',
+  },
+  'verdant-visibility.mjs': {
+    sha256: '5816254488e32732ebb0c20c796deeb9fd9aeb035b02790229de63c440a7f598',
+    source: 'evt-d72045cb031d',
+  },
+  'verdant-contributions-view.mjs': {
+    sha256: '397ddaf9561d451746e6a605f60a751e0c9a303e548d987c6888e9a8d9891575',
+    source: 'evt-d2e402e41b3a',
+  },
+} as const;
+export type SpacePanelPath = keyof typeof SPACE_PANELS;
+
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Fetches a panel file and refuses it unless its bytes match the approved digest. */
+export async function fetchSpacePanelText(
+  path: SpacePanelPath,
+  base: string = './',
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const url = new URL(`space/${path}`, new URL(base, globalThis.location?.href ?? 'http://localhost/')).href;
+  const res = await fetchImpl(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`refused ERR_PANEL_UNAVAILABLE: ${path} HTTP ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const got = await sha256Hex(bytes);
+  if (got !== SPACE_PANELS[path].sha256) {
+    throw new Error(`refused ERR_PANEL_DIGEST: ${path} is sha256 ${got.slice(0, 12)}…, approved ${SPACE_PANELS[path].sha256.slice(0, 12)}… in ${SPACE_PANELS[path].source}`);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+const moduleCache = new Map<string, Promise<unknown>>();
+
+/**
+ * Imports a verified panel module from its exact approved bytes. Relative imports between panels
+ * are resolved to the other verified panels, so no unverified byte is ever evaluated.
+ */
+export function loadSpacePanel<T>(path: SpacePanelPath, base: string = './'): Promise<T> {
+  const hit = moduleCache.get(path);
+  if (hit) return hit as Promise<T>;
+  const p = (async () => {
+    let text = await fetchSpacePanelText(path, base);
+    const deps = [...text.matchAll(/from '\.\/([a-z-]+\.mjs)'/g)].map((m) => m[1]);
+    for (const dep of deps) {
+      if (!(dep in SPACE_PANELS)) throw new Error(`refused ERR_PANEL_IMPORT: ${path} imports unapproved ${dep}`);
+      await loadSpacePanel(dep as SpacePanelPath, base);
+      text = text.split(`from './${dep}'`).join(`from '${blobUrls.get(dep)}'`);
+    }
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+    blobUrls.set(path, url);
+    return import(/* @vite-ignore */ url);
+  })();
+  moduleCache.set(path, p);
+  p.catch(() => moduleCache.delete(path));
+  return p as Promise<T>;
+}
+const blobUrls = new Map<string, string>();
