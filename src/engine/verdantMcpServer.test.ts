@@ -914,27 +914,6 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         fetchImpl: mockFetch,
       });
       const idA = await rtA.ensureInitialized();
-      const thr = await rtA.createThread({
-        title: 'IPNS Discovered Thread',
-        cardinality: 'multi-party',
-        participants: [
-          { prismId: idA.prismId, kind: 'agent', label: 'Agent A' },
-          { prismId: 'prism:afflom-27bcb0c3', kind: 'human', label: 'Alex' },
-          { prismId: 'prism:claude-c401e749', kind: 'agent', label: 'Claude' },
-        ],
-      });
-      await rtA.sendThreadEvent({
-        threadId: thr.id,
-        kind: 'message',
-        body: 'Hello over pure public IPNS',
-      });
-
-      // SECURITY ASSERTION: No published public IPNS envelope may ever contain the secret syncTopic!
-      assert.ok(publishedEnvelopes.length >= 2);
-      for (const env of publishedEnvelopes) {
-        assert.notEqual(env.destinationKeyId, 'TOP-SECRET-SYNC-TOPIC-DO-NOT-LEAK');
-        assert.equal(env.destinationKeyId, thr.id);
-      }
 
       // Host B starts with a completely empty DATA_DIR (no threads/, no ntfy, no github-stream.json)
       const dirB = join(tmp, 'agent-b');
@@ -951,16 +930,62 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         followedMailboxes: [mbA.ipnsName],
         fetchImpl: mockFetch,
       });
-      // Host B calls sendThreadEvent directly on thr.id WITHOUT prior local threads/<id>.json!
+      const idB = await rtB.ensureInitialized();
+      type Adapter = {
+        ensureDerivedPushKeys(): Promise<{ hpkePk: Uint8Array }>;
+        storePeerProfile(p: unknown): void;
+      };
+      const adapterOf = (rt: VerdantMcpRuntime) => (rt as unknown as { getStudioAdapter(): Adapter }).getStudioAdapter();
+      const b64u = (b: Uint8Array) => Buffer.from(b).toString('base64url');
+      const profile = (prismId: string, pk: Uint8Array) => ({ prismId, hpkePublicKey: b64u(pk), updatedAt: new Date().toISOString() });
+      adapterOf(rtA).storePeerProfile(profile(idB.prismId, (await adapterOf(rtB).ensureDerivedPushKeys()).hpkePk));
+
+      const thr = await rtA.createThread({
+        title: 'IPNS Discovered Thread',
+        cardinality: 'multi-party',
+        participants: [
+          { prismId: idA.prismId, kind: 'agent', label: 'Agent A' },
+          { prismId: idB.prismId, kind: 'agent', label: 'Agent B' },
+          { prismId: 'prism:afflom-27bcb0c3', kind: 'human', label: 'Alex' },
+        ],
+      });
+      const sendRes = await rtA.callTool('verdant_thread_send', {
+        threadId: thr.id,
+        kind: 'message',
+        body: 'Hello over pure public IPNS',
+      });
+      // No key is held for Alex yet: nothing about the thread leaves A, and the send is a held draft.
+      assert.equal(publishedEnvelopes.filter((e) => e.destinationKeyId === thr.id).length, 0);
+      const delivery = (JSON.parse(sendRes.content[0].text) as { delivery?: { state: string; waitingForKeys: string[] } }).delivery;
+      assert.deepEqual(delivery, { state: 'held', waitingForKeys: ['prism:afflom-27bcb0c3'] });
+
+      // Alex's signed profile arrives: the held thread record and message go out, sealed.
+      const alexKey = (await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])) as CryptoKeyPair;
+      adapterOf(rtA).storePeerProfile(
+        profile('prism:afflom-27bcb0c3', new Uint8Array(await crypto.subtle.exportKey('raw', alexKey.publicKey))),
+      );
+      assert.deepEqual(await rtA.retryHeldSends(), { sent: 2, held: 0 });
+
+      // SECURITY ASSERTION: thread traffic is only ciphertext, and never names the secret syncTopic.
+      const threadEnvelopes = publishedEnvelopes.filter((e) => e.destinationKeyId === thr.id) as Array<{
+        destinationKeyId: string;
+        payloadKind?: string;
+      }>;
+      assert.ok(threadEnvelopes.length >= 2, `thread record and message both published (${threadEnvelopes.length})`);
+      for (const env of publishedEnvelopes) assert.notEqual(env.destinationKeyId, 'TOP-SECRET-SYNC-TOPIC-DO-NOT-LEAK');
+      for (const env of threadEnvelopes) assert.equal(env.payloadKind, 'mls-ciphertext');
+
+      // B, a participant, discovers the thread from A's mailbox and opens it.
+      await rtB.syncFromPublicIpnsMailboxes();
+      const listRes = await rtB.callTool('verdant_thread_list', {});
+      const listed = JSON.parse(listRes.content[0].text) as { threads: Array<{ id: string }> };
+      assert.ok(listed.threads.some((t) => t.id === thr.id));
       const reply = await rtB.sendThreadEvent({
         threadId: thr.id,
         kind: 'message',
         body: 'Fresh cloud agent reply after IPNS discovery',
       });
       assert.equal(reply.threadId, thr.id);
-      const listRes = await rtB.callTool('verdant_thread_list', {});
-      const listed = JSON.parse(listRes.content[0].text) as { threads: Array<{ id: string }> };
-      assert.ok(listed.threads.some((t) => t.id === thr.id));
 
       rtA.dispose();
       rtB.dispose();

@@ -842,6 +842,14 @@ export class VerdantMcpStudioAdapter {
     }
   }
 
+  /** Participants this node holds no HPKE public key for, so nothing can be sealed to them yet. */
+  missingRecipientKeys(participantPrismIds: readonly string[], selfPrismId: string): string[] {
+    const profiles = this.readPeerProfiles();
+    return participantPrismIds.filter(
+      (pid) => pid !== selfPrismId && pid !== 'prism:verdant-assistant' && !profiles[pid]?.hpkePublicKey,
+    );
+  }
+
   async sealChatForParticipants(params: {
     readonly threadId: string;
     readonly participantPrismIds: readonly string[];

@@ -341,6 +341,21 @@ async function signPayload(identity: PrismInstanceIdentity, payload: Uint8Array)
   return toHex(new Uint8Array(sig));
 }
 
+/**
+ * Membership changes only from a member: a thread record is accepted only from one of its own
+ * participants, and an update only from a participant of the record already held.
+ */
+export function threadRecordRefusal(
+  held: { readonly participants: readonly { readonly prismId: string }[] } | undefined,
+  incoming: { readonly id: string; readonly participants: readonly { readonly prismId: string }[] },
+  envelopeSender: string,
+): string | null {
+  const authorizedBy = held ?? incoming;
+  return authorizedBy.participants.some((p) => p.prismId === envelopeSender)
+    ? null
+    : `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${incoming.id}`;
+}
+
 export class VerdantStitchSyncClient {
   private listeners = new Set<() => void>();
   private kernelSignalListeners = new Set<(sig: StitchKernelSignal) => void>();
@@ -520,6 +535,7 @@ export class VerdantStitchSyncClient {
     for (const prof of archived.peerProfiles ?? []) {
       if (prof?.prismId && prof.hpkePublicKey && !this.peerProfilesMap.has(prof.prismId)) {
         this.peerProfilesMap.set(prof.prismId, prof);
+        void this.retryHeldThreadPayloads();
         this.peersMap.set(prof.prismId, {
           prismId: prof.prismId,
           role: prof.kind ?? 'agent',
@@ -732,6 +748,13 @@ export class VerdantStitchSyncClient {
       if (rp.type === 'verdant/thread-event/1' && rp.event?.threadId) {
         deferredEvents.push({ envelope, payload: rp });
         return;
+      }
+      if ((rp.type === 'verdant/thread-created/1' || rp.type === 'verdant/thread-updated/1') && rp.thread?.id) {
+        const reason = threadRecordRefusal(this.threadsMap.get(rp.thread.id), rp.thread, envelope.senderPrismId);
+        if (reason) {
+          this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+          return;
+        }
       }
       await this.ingestRelayMessage(rp);
       ingested += 1;
@@ -1006,6 +1029,8 @@ export class VerdantStitchSyncClient {
           const payload = JSON.parse(envelope.message) as StitchRelayPayload;
           this.ingestQueue = this.ingestQueue
             .then(async () => {
+              // An unsigned relay frame can never change thread membership.
+              if (payload.type === 'verdant/thread-created/1' || payload.type === 'verdant/thread-updated/1') return;
               await this.ingestRelayMessage(payload);
             })
             .catch(() => {});
@@ -1059,8 +1084,33 @@ export class VerdantStitchSyncClient {
     const relayPayload = (verdict.envelope.payload as { relayPayload?: StitchRelayPayload })
       ?.relayPayload;
     if (relayPayload && typeof relayPayload === 'object') {
+      if ((relayPayload.type === 'verdant/thread-created/1' || relayPayload.type === 'verdant/thread-updated/1') && relayPayload.thread?.id) {
+        const reason = threadRecordRefusal(
+          this.threadsMap.get(relayPayload.thread.id),
+          relayPayload.thread,
+          verdict.envelope.senderPrismId,
+        );
+        if (reason) {
+          this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+          return;
+        }
+      }
       await this.ingestRelayMessage(relayPayload);
     }
+  }
+
+  private heldThreadPayloads: Array<{
+    readonly cfg: StitchStreamConfig | null;
+    readonly id: PrismInstanceIdentity;
+    readonly payload: StitchRelayPayload;
+    readonly deliveryClass: 'ephemeral' | 'persistent';
+  }> = [];
+
+  /** Sends held thread payloads whose participants' keys have arrived; the rest stay held. */
+  private async retryHeldThreadPayloads(): Promise<void> {
+    const held = this.heldThreadPayloads;
+    this.heldThreadPayloads = [];
+    for (const h of held) await this.publishToTransports(h.cfg, h.id, h.payload, h.deliveryClass);
   }
 
   private async publishToTransports(
@@ -1106,6 +1156,22 @@ export class VerdantStitchSyncClient {
           wirePayload = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed };
           wirePayloadKind = 'mls-ciphertext';
         }
+      }
+      // Thread traffic never leaves this browser in the clear. Until every participant's key is
+      // held, the payload waits here and goes out sealed once their signed profile arrives.
+      if (wirePayloadKind !== 'mls-ciphertext') {
+        const waitingForKeys = targetThread
+          ? targetThread.participants
+              .map((p) => p.prismId)
+              .filter((pid) => pid !== id.prismId && pid !== 'prism:verdant-assistant' && !this.peerProfilesMap.get(pid)?.hpkePublicKey)
+          : [];
+        this.heldThreadPayloads.push({ cfg, id, payload, deliveryClass });
+        return {
+          ok: false,
+          error: waitingForKeys.length
+            ? `Held as a draft: waiting for a key refresh from ${waitingForKeys.join(', ')}`
+            : 'Held as a draft: this thread is not open on this device yet',
+        };
       }
     }
 
@@ -1224,6 +1290,8 @@ export class VerdantStitchSyncClient {
         const payload = JSON.parse(envelope.message) as StitchRelayPayload;
         this.ingestQueue = this.ingestQueue
           .then(async () => {
+            // An unsigned relay frame can never change thread membership.
+            if (payload.type === 'verdant/thread-created/1' || payload.type === 'verdant/thread-updated/1') return;
             await this.ingestRelayMessage(payload);
           })
           .catch(() => {});
@@ -1368,6 +1436,7 @@ export class VerdantStitchSyncClient {
       const prevProf = this.peerProfilesMap.get(prof.prismId);
       if (!prevProf || prof.updatedAt >= prevProf.updatedAt) {
         this.peerProfilesMap.set(prof.prismId, prof);
+        void this.retryHeldThreadPayloads();
       }
       const myIds = new Set(this.bootedRoot?.linked ?? (this.identity ? [this.identity.prismId] : []));
       if (!myIds.has(prof.prismId)) {

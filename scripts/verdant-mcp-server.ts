@@ -92,6 +92,9 @@ import { isEntryModule } from './entry-module';
 import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
 import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
 
+/** Thread payloads waiting for a participant's key, kept on this node instead of sent in the clear. */
+const HELD_SENDS_FILE = 'held-sends.jsonl';
+
 export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
 export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
 export const IDENTITY_STREAM_GIST_DESC =
@@ -1354,7 +1357,7 @@ export class VerdantMcpRuntime {
     };
     writeFileSync(join(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}\n`);
     this.emitResourcesListChanged(`thread-created:${threadId}`);
-    await this.publishRelayPayloadToPublicIpns(id, threadId, {
+    await this.publishThreadPayloadSealed(id, threadId, {
       type: 'verdant/thread-created/1',
       thread: record,
     });
@@ -1507,32 +1510,73 @@ export class VerdantMcpRuntime {
     }
   }
 
+  /**
+   * Thread traffic leaves this node only sealed to every participant. When a participant's key is
+   * not held, the payload is kept here as a draft instead of being published in the clear, and is
+   * sent once their signed profile arrives.
+   */
+  private async publishThreadPayloadSealed(
+    id: PrismInstanceIdentity,
+    threadId: string,
+    inner: Readonly<Record<string, unknown>>,
+  ): Promise<{ readonly state: 'sealed' } | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }> {
+    const thread = this.readThread(threadId);
+    const participants = thread ? thread.participants.map((p) => p.prismId) : [];
+    const missing = thread
+      ? this.getStudioAdapter().missingRecipientKeys(participants, id.prismId)
+      : ['(thread record not held)'];
+    const sealed = missing.length
+      ? null
+      : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
+    if (!sealed) {
+      const waitingForKeys = missing.length ? missing : participants.filter((p) => p !== id.prismId);
+      appendFileSync(
+        join(this.dataDir, HELD_SENDS_FILE),
+        `${JSON.stringify({ threadId, inner, waitingForKeys, at: new Date().toISOString() })}\n`,
+      );
+      return { state: 'held', waitingForKeys };
+    }
+    await this.publishRelayPayloadToPublicIpns(
+      id,
+      threadId,
+      { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
+      { payloadKind: 'mls-ciphertext' },
+    );
+    return { state: 'sealed' };
+  }
+
+  /** Sends every held draft whose recipients' keys are now held; the rest stay held. */
+  async retryHeldSends(): Promise<{ readonly sent: number; readonly held: number }> {
+    const path = join(this.dataDir, HELD_SENDS_FILE);
+    if (!existsSync(path)) return { sent: 0, held: 0 };
+    const id = await this.ensureInitialized();
+    const lines = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim());
+    writeFileSync(path, '');
+    let sent = 0;
+    for (const line of lines) {
+      let held: { threadId: string; inner: Record<string, unknown> };
+      try {
+        held = JSON.parse(line) as typeof held;
+      } catch {
+        continue;
+      }
+      const res = await this.publishThreadPayloadSealed(id, held.threadId, held.inner);
+      if (res.state === 'sealed') sent += 1;
+    }
+    return { sent, held: lines.length - sent };
+  }
+
+  private lastDelivery: { readonly state: 'sealed' } | { readonly state: 'held'; readonly waitingForKeys: readonly string[] } | null =
+    null;
+
   private async publishThreadEventToPublicIpns(
     id: PrismInstanceIdentity,
     event: UniversalThreadEvent,
   ): Promise<void> {
-    const inner = {
+    this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, {
       type: 'verdant/thread-event/1',
       event,
-    };
-    const thread = this.readThread(event.threadId);
-    if (thread) {
-      const sealed = await this.getStudioAdapter().sealChatForParticipants({
-        threadId: thread.id,
-        participantPrismIds: thread.participants.map((p) => p.prismId),
-        innerPayload: inner,
-      });
-      if (sealed) {
-        await this.publishRelayPayloadToPublicIpns(
-          id,
-          event.threadId,
-          { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
-          { payloadKind: 'mls-ciphertext' },
-        );
-        return;
-      }
-    }
-    await this.publishRelayPayloadToPublicIpns(id, event.threadId, inner);
+    });
   }
 
   private readonly seenIpnsEnvelopeDigests = new Set<string>();
@@ -1582,19 +1626,23 @@ export class VerdantMcpRuntime {
       return dec;
     };
 
-    const ingestRelayPayload = async (msg: {
-      readonly type?: string;
-      readonly profile?: SubstrateProfileRecord;
-      readonly sealedChat?: SealedChatEnvelopePayload;
-      readonly thread?: UniversalThreadRecord;
-      readonly event?: UniversalThreadEvent;
-    }) => {
+    const ingestRelayPayload = async (
+      msg: {
+        readonly type?: string;
+        readonly profile?: SubstrateProfileRecord;
+        readonly sealedChat?: SealedChatEnvelopePayload;
+        readonly thread?: UniversalThreadRecord;
+        readonly event?: UniversalThreadEvent;
+      },
+      // The signed envelope's sender, already bound to the mailbox it came from.
+      envelopeSender: string,
+    ) => {
       if (msg?.type === ENCRYPTED_CHAT_SCHEMA || msg?.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA) {
         const sealed = (msg.sealedChat ?? msg) as SealedChatEnvelopePayload;
         try {
           const opened = await this.getStudioAdapter().tryOpenEncryptedChat(sealed);
           if (opened) {
-            await ingestRelayPayload(opened as typeof msg);
+            await ingestRelayPayload(opened as typeof msg, envelopeSender);
           }
         } catch {
           // Not addressed to this node
@@ -1610,6 +1658,17 @@ export class VerdantMcpRuntime {
         msg.thread?.id
       ) {
         const p = join(this.threadsDir, `${msg.thread.id}.json`);
+        // Membership changes only from a member: a record must come from one of its own
+        // participants, and an update from a participant of the record this node already holds.
+        const held = existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord) : null;
+        const authorizedBy = held ?? msg.thread;
+        if (!authorizedBy.participants?.some((q) => q.prismId === envelopeSender)) {
+          refused.push({
+            eventId: `thread:${msg.thread.id}`,
+            reason: `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${msg.thread.id}`,
+          });
+          return;
+        }
         if (!existsSync(p)) {
           writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
           this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
@@ -1711,6 +1770,7 @@ export class VerdantMcpRuntime {
         const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
         const collected: VerdantEnvelopeV2[] = [];
+        const anchorOwner = DEFAULT_ANCHOR_IPNS_MAILBOXES.find((a) => a.ipnsName === mb)?.prismId;
         const parseAndVerifyEnv = async (raw: Uint8Array): Promise<VerdantEnvelopeV2 | null> => {
           let parsed: unknown;
           try {
@@ -1720,6 +1780,8 @@ export class VerdantMcpRuntime {
           }
           const v = await verifyEnvelopeV2(parsed, { seenNonces: new Set() });
           if (!v.ok) return null;
+          // An anchored mailbox speaks only for its own Prism ID.
+          if (anchorOwner && v.envelope.senderPrismId !== anchorOwner) return null;
           if (this.seenIpnsEnvelopeDigests.has(v.envelope.digest)) return null;
           this.seenIpnsEnvelopeDigests.add(v.envelope.digest);
           return v.envelope;
@@ -1783,7 +1845,7 @@ export class VerdantMcpRuntime {
             event?: UniversalThreadEvent;
           }>(env, this.delegatedRoutingUrl, this.fetchImpl);
           if (relayPayload && typeof relayPayload === 'object') {
-            await ingestRelayPayload(relayPayload);
+            await ingestRelayPayload(relayPayload, env.senderPrismId);
           }
         }
       } catch {
@@ -1791,6 +1853,8 @@ export class VerdantMcpRuntime {
       }
     }
 
+    // Profiles just ingested may carry the keys a held draft was waiting for.
+    await this.retryHeldSends().catch(() => undefined);
     return { ingested, refused };
   }
 
@@ -2891,16 +2955,17 @@ export class VerdantMcpRuntime {
             }),
           };
           break;
-        case 'verdant_thread_send':
-          out = {
-            event: await this.sendThreadEvent({
-              threadId: String(args.threadId ?? ''),
-              kind: String(args.kind ?? 'message') as ThreadEventKind,
-              body: String(args.body ?? ''),
-              data: (args.data as Record<string, unknown> | undefined) ?? undefined,
-            }),
-          };
+        case 'verdant_thread_send': {
+          this.lastDelivery = null;
+          const event = await this.sendThreadEvent({
+            threadId: String(args.threadId ?? ''),
+            kind: String(args.kind ?? 'message') as ThreadEventKind,
+            body: String(args.body ?? ''),
+            data: (args.data as Record<string, unknown> | undefined) ?? undefined,
+          });
+          out = { event, ...(this.lastDelivery ? { delivery: this.lastDelivery } : {}) };
           break;
+        }
         case 'verdant_thread_poll': {
           const threadId =
             typeof args.threadId === 'string' && args.threadId ? args.threadId : undefined;
@@ -3245,7 +3310,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.6' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.7' },
         },
       };
     }

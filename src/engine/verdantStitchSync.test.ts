@@ -4,6 +4,7 @@ import { createPrismIdentity, type PrismInstanceIdentity } from './stitchKernelC
 import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
 import {
   VerdantStitchSyncClient,
+  threadRecordRefusal,
   type StitchThread,
   type StitchThreadEvent,
 } from './verdantStitchSync';
@@ -211,5 +212,55 @@ describe('VerdantStitchSyncClient live updates', () => {
       g.EventSource = saved.EventSource;
       g.fetch = saved.fetch;
     }
+  });
+
+  it('holds thread traffic as a draft until every participant key is held, then sends it sealed', async () => {
+    const client = new VerdantStitchSyncClient();
+    const published: Array<{ payloadKind: string; payload: unknown }> = [];
+    const kp = async () => {
+      const k = (await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])) as CryptoKeyPair;
+      return Buffer.from(await crypto.subtle.exportKey('raw', k.publicKey)).toString('base64url');
+    };
+    const c = client as unknown as {
+      bootedRoot: unknown;
+      ipnsMailbox: unknown;
+      threadsMap: Map<string, unknown>;
+      peerProfilesMap: Map<string, unknown>;
+      publishToTransports(cfg: unknown, id: unknown, payload: unknown): Promise<{ ok: boolean; error?: string }>;
+      retryHeldThreadPayloads(): Promise<void>;
+    };
+    c.bootedRoot = { keys: { hpke: { x: await kp() } } };
+    c.ipnsMailbox = {
+      publishEnvelope: async (_id: unknown, env: { payloadKind: string; payload: unknown }) => {
+        published.push(env);
+      },
+    };
+    c.threadsMap.set('thr-held', {
+      id: 'thr-held',
+      participants: [{ prismId: 'prism:me' }, { prismId: 'prism:peer' }],
+    });
+    const payload = { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'private words' } };
+    const res = await c.publishToTransports(null, { prismId: 'prism:me' }, payload);
+    assert.equal(res.ok, false);
+    assert.match(res.error ?? '', /waiting for a key refresh from prism:peer/);
+    assert.equal(published.length, 0, 'nothing leaves the browser in the clear');
+
+    c.peerProfilesMap.set('prism:peer', { prismId: 'prism:peer', hpkePublicKey: await kp() });
+    await c.retryHeldThreadPayloads();
+    assert.equal(published.length, 1);
+    assert.equal(published[0]!.payloadKind, 'mls-ciphertext');
+    assert.doesNotMatch(JSON.stringify(published[0]!.payload), /private words/);
+  });
+
+  it('accepts a thread record only from a member, and an update only from a member of the held record', () => {
+    const held = { id: 'thr-x', participants: [{ prismId: 'prism:a' }, { prismId: 'prism:b' }] };
+    assert.equal(threadRecordRefusal(undefined, held, 'prism:a'), null);
+    assert.equal(threadRecordRefusal(held, { ...held, participants: [...held.participants, { prismId: 'prism:c' }] }, 'prism:b'), null);
+    // Planted spoofs: a stranger creates a thread naming others, or adds itself to a held thread.
+    assert.match(threadRecordRefusal(undefined, held, 'prism:m') ?? '', /ERR_SPOOFED_THREAD_MEMBERSHIP/);
+    assert.match(
+      threadRecordRefusal(held, { ...held, participants: [...held.participants, { prismId: 'prism:m' }] }, 'prism:m') ?? '',
+      /ERR_SPOOFED_THREAD_MEMBERSHIP/,
+    );
   });
 });
