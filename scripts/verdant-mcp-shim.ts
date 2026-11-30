@@ -113,7 +113,9 @@ export class McpSessionProxy {
   private initRequest: Json | null = null;
   private initialized = false;
   private readonly subscriptions = new Map<string, Json>();
-  private readonly inflight = new Set<string>();
+  private readonly inflight = new Map<string, Json>();
+  /** Client messages that arrive while a swap is replaying state; they go to the new runtime. */
+  private held: Json[] | null = null;
   private pendingSwap: VerifiedRuntime | null = null;
   private readonly replayWaiters = new Map<string, (msg: Json) => void>();
   current: VerifiedRuntime | null = null;
@@ -134,8 +136,9 @@ export class McpSessionProxy {
     if (msg.method === 'resources/unsubscribe') {
       this.subscriptions.delete(String((msg.params as Json | undefined)?.uri ?? ''));
     }
-    if (msg.id !== undefined && typeof msg.method === 'string') this.inflight.add(String(msg.id));
-    this.child?.stdin.write(`${JSON.stringify(msg)}\n`);
+    if (msg.id !== undefined && typeof msg.method === 'string') this.inflight.set(String(msg.id), msg);
+    if (this.held) this.held.push(msg);
+    else this.child?.stdin.write(`${JSON.stringify(msg)}\n`);
   }
 
   private fromChild(child: RuntimeChild, msg: Json): void {
@@ -208,6 +211,8 @@ export class McpSessionProxy {
     }
     this.pendingSwap = null;
     const old = this.child;
+    // A restart lost the old runtime's answers to requests still in flight, so they are sent again.
+    this.held = restart ? [...this.inflight.values()] : [];
     // The new child's output reaches the client only once it is current, so its replies to
     // the replayed initialize and subscriptions stay inside the shim.
     const next = this.launch(rt);
@@ -221,6 +226,9 @@ export class McpSessionProxy {
     }
     this.current = rt;
     this.child = next;
+    const held = this.held;
+    this.held = null;
+    for (const m of held) next.stdin.write(`${JSON.stringify(m)}\n`);
     if (old && old !== next) {
       old.removeAllListeners('exit');
       old.kill();

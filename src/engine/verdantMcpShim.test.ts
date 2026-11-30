@@ -128,6 +128,7 @@ describe('verdant-mcp shim', () => {
   it('moves a live session to a new runtime and tells the client its tools changed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'shim-rt-'));
     const lines: Record<string, unknown>[] = [];
+    let proxy: McpSessionProxy | undefined;
     try {
       const v1 = join(dir, 'v1.mjs');
       const v2 = join(dir, 'v2.mjs');
@@ -135,7 +136,7 @@ describe('verdant-mcp shim', () => {
       writeFileSync(v2, stubRuntime('2.0.0'));
       // The runtime children must not inherit the test runner's child-process context.
       const { NODE_TEST_CONTEXT: _ctx, ...env } = process.env;
-      const proxy = new McpSessionProxy((l) => lines.push(JSON.parse(l)), env, dir);
+      proxy = new McpSessionProxy((l) => lines.push(JSON.parse(l)), env, dir);
       await proxy.start({ version: '1.0.0', digest: 'd1', sha256: '1'.repeat(64), path: v1 });
       const waitFor = async (pred: (m: Record<string, unknown>) => boolean) => {
         for (let i = 0; i < 200 && !lines.some(pred); i++) await new Promise((r) => setTimeout(r, 25));
@@ -155,9 +156,22 @@ describe('verdant-mcp shim', () => {
       proxy.fromClient({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
       const l2 = await waitFor((m) => m.id === 3);
       assert.equal((l2!.result as { tools: { name: string }[] }).tools[0].name, 'tool_2_0_0');
-      (proxy as unknown as { child: { removeAllListeners(e: string): void; kill(): void } }).child.removeAllListeners('exit');
-      (proxy as unknown as { child: { kill(): void } }).child.kill();
+
+      // A request that arrives while the swap is replaying state is answered once, by the new runtime.
+      const v3 = join(dir, 'v3.mjs');
+      writeFileSync(v3, stubRuntime('3.0.0'));
+      const swapping = proxy.swapTo({ version: '3.0.0', digest: 'd3', sha256: '3'.repeat(64), path: v3 });
+      proxy.fromClient({ jsonrpc: '2.0', id: 4, method: 'tools/list' });
+      await swapping;
+      const l3 = await waitFor((m) => m.id === 4);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(lines.filter((m) => m.id === 4).length, 1);
+      assert.equal((l3!.result as { tools: { name: string }[] }).tools[0].name, 'tool_3_0_0');
     } finally {
+      // A failed assertion must not leave the runtime child holding the test runner open.
+      const child = (proxy as unknown as { child: { removeAllListeners(e: string): void; kill(): void } | null } | undefined)?.child;
+      child?.removeAllListeners('exit');
+      child?.kill();
       rmSync(dir, { recursive: true, force: true });
     }
   });
