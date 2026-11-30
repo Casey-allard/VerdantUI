@@ -270,7 +270,10 @@ async function main(): Promise<void> {
     log('no owner-granted MCP runtime is reachable from any release source');
     process.exit(1);
   }
-  const proxy = new McpSessionProxy((line) => process.stdout.write(`${line}\n`), process.env, home);
+  // The runtime keeps its data (.verdant: forge service, custody, mailbox state) where the host
+  // runs it, never inside the shim's own cache.
+  const runtimeCwd = process.env.VERDANT_CWD || process.cwd();
+  const proxy = new McpSessionProxy((line) => process.stdout.write(`${line}\n`), process.env, runtimeCwd);
   await proxy.start(current);
   const rl = createInterface({ input: process.stdin });
   rl.on('line', (line) => {

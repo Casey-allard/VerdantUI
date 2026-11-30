@@ -2887,9 +2887,43 @@ export class VerdantMcpRuntime {
         case 'verdant_thread_event':
           out = await this.getStudioAdapter().handleThreadEvent(args);
           break;
+        case 'verdant_push_send': {
+          // Bytes come from the call, or from this host's own custody by path, so no agent has to
+          // hand-encode a file; anything over one push record goes as CID-addressed chunks.
+          const source = args.source as
+            | { capsuleKappa?: unknown; branch?: unknown; path?: unknown; hostAsset?: unknown }
+            | undefined;
+          let bytes: Uint8Array | null = null;
+          let label = typeof args.label === 'string' ? args.label : '';
+          let sourcePath = '';
+          if (source && typeof source === 'object') {
+            if (source.hostAsset === 'forge-service') {
+              sourcePath = join(this.cwd, '.verdant', 'forge', 'verdant-vcs.wasm');
+              if (!existsSync(sourcePath)) throw new Error(`refused ERR_SOURCE_NOT_FOUND: no forge service at ${sourcePath}`);
+              bytes = new Uint8Array(readFileSync(sourcePath));
+              label ||= 'forge-service/verdant-vcs.wasm';
+            } else {
+              const capsuleKappa = String(source.capsuleKappa ?? '').trim().toLowerCase();
+              const branch = typeof source.branch === 'string' && source.branch ? source.branch : 'refs/heads/main';
+              sourcePath = String(source.path ?? '');
+              const found = await this.getDiskForge().read(capsuleKappa, branch, sourcePath);
+              if (!found) throw new Error(`refused ERR_SOURCE_NOT_FOUND: "${sourcePath}" not in ${capsuleKappa} (${branch})`);
+              bytes = found.bytes;
+              label ||= `${capsuleKappa.slice(0, 8)}:${found.path}@${found.commit.slice(0, 12)}`;
+            }
+          }
+          out = await this.getStudioAdapter().sendPushFile({
+            peer: String(args.peer ?? ''),
+            ...(bytes ? { bytes } : { blockBase64url: String(args.blockBase64url ?? '') }),
+            label,
+            path: sourcePath,
+            ...(args.urgency !== undefined ? { urgency: args.urgency } : {}),
+            ...(args.ttl !== undefined ? { ttl: args.ttl } : {}),
+          });
+          break;
+        }
         case 'verdant_push_profile':
         case 'verdant_push_register':
-        case 'verdant_push_send':
         case 'verdant_push_inbox':
           out = await this.getStudioAdapter().handlePushTool(name, args);
           break;
@@ -3012,7 +3046,10 @@ export class VerdantMcpRuntime {
           break;
         }
         case 'verdant_forge_inspect': {
-          const framePin = await fetch('https://afflom.github.io/verdant-engine/frame/frame-pin.json')
+          // A bounded probe: an unreachable mirror must never hold the MCP session.
+          const framePin = await fetch('https://afflom.github.io/verdant-engine/frame/frame-pin.json', {
+            signal: AbortSignal.timeout(8_000),
+          })
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null);
           out = {
@@ -3163,7 +3200,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.4' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.5' },
         },
       };
     }

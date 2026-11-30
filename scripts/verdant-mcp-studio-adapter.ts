@@ -76,7 +76,42 @@ export { pushEngine, studioHistoryKappa, studioCompactReceipt };
 
 const pushToolsJson = pushToolsManifest as { readonly tools: ReadonlyArray<{ readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown> }> };
 
-export const STUDIO_PUSH_TOOLS = pushToolsJson.tools;
+/**
+ * The generated push tools, with verdant_push_send extended by this host: a `source` read from the
+ * host's own custody (a forge path, or its forge service), and delivery of any size as
+ * CID-addressed chunks plus a verdant/file-manifest/1 block. Registered as a requirement on
+ * Studio's push generator, which takes it over once Studio is writable from every host.
+ */
+export const STUDIO_PUSH_TOOLS = pushToolsJson.tools.map((t) =>
+  t.name !== 'verdant_push_send'
+    ? t
+    : {
+        ...t,
+        description: `${t.description} This host sends any size: bytes over one record go as CID-addressed chunks and a verdant/file-manifest/1 block, and the answer names the manifest CID and sha256. Give the bytes as blockBase64url, or name a source in this host's custody (capsuleKappa + path, or hostAsset "forge-service").`,
+        inputSchema: {
+          type: 'object',
+          required: ['peer'],
+          properties: {
+            ...((t.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}),
+            source: {
+              type: 'object',
+              properties: {
+                capsuleKappa: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+                branch: { type: 'string' },
+                path: { type: 'string' },
+                hostAsset: { enum: ['forge-service'] },
+              },
+              additionalProperties: false,
+            },
+            label: { type: 'string' },
+          },
+          additionalProperties: false,
+        },
+      },
+);
+
+/** Raw block size for chunks: under the 3993 B plaintext limit of one push record. */
+export const PUSH_CHUNK_BYTES = 3900;
 export const STUDIO_FORGE_HAS_COMMITS_TOOL = forgeHasCommitsTool;
 export const STUDIO_CUTOVER_TOOLS = studioCutoverTools.filter(
   (t) => t.name !== 'verdant_thread_poll',
@@ -368,6 +403,99 @@ export class VerdantMcpStudioAdapter {
   agentLabel(): string {
     const env = (process.env.VERDANT_AGENT_LABEL ?? '').trim().slice(0, 64);
     return env || 'Verdant Agent';
+  }
+
+  /**
+   * Sends a file of any size to `peer` through the generated single-block send. Each chunk is a raw
+   * block named by its CIDv1; the manifest lists them in order with the file's sha256 and CID, and
+   * nests itself the same way when it is too large for one block.
+   */
+  async sendPushFile(params: {
+    readonly peer: string;
+    readonly bytes?: Uint8Array;
+    readonly blockBase64url?: string;
+    readonly label?: string;
+    readonly path?: string;
+    readonly urgency?: unknown;
+    readonly ttl?: unknown;
+  }): Promise<unknown> {
+    const E = (await import('../src/generated/studio/push-engine.mjs')) as {
+      b64u: (b: Uint8Array) => string;
+      unb64u: (s: string) => Uint8Array;
+      cidOf: (b: Uint8Array) => Promise<string>;
+      MAX_PLAINTEXT: number;
+    };
+    const bytes = params.bytes ?? (params.blockBase64url ? E.unb64u(params.blockBase64url) : null);
+    if (!bytes || bytes.length === 0) throw new Error('refused ERR_NO_BYTES: give blockBase64url or a source');
+    const extra = {
+      ...(params.urgency !== undefined ? { urgency: params.urgency } : {}),
+      ...(params.ttl !== undefined ? { ttl: params.ttl } : {}),
+    };
+    const sendBlock = (block: Uint8Array) =>
+      this.handlePushTool('verdant_push_send', { peer: params.peer, blockBase64url: E.b64u(block), ...extra }) as Promise<{
+        cid: string;
+        transport?: string;
+        status?: number;
+      }>;
+    if (bytes.length <= E.MAX_PLAINTEXT && !params.label) return sendBlock(bytes);
+
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const blocks: Uint8Array[] = [];
+    const chunkCids: string[] = [];
+    for (let o = 0; o < bytes.length; o += PUSH_CHUNK_BYTES) {
+      const chunk = bytes.subarray(o, o + PUSH_CHUNK_BYTES);
+      blocks.push(chunk);
+      chunkCids.push(await E.cidOf(chunk));
+    }
+    const fileCid = await E.cidOf(bytes);
+    const label = params.label || `file-${sha256.slice(0, 12)}`;
+    const path = (params.path || label).split('/').pop() || label;
+    let manifest = new TextEncoder().encode(
+      JSON.stringify({ schema: 'verdant/file-manifest/1', label, path, size: bytes.length, sha256, cid: fileCid, fileCid, chunks: chunkCids }),
+    );
+    for (let depth = 0; manifest.length > PUSH_CHUNK_BYTES; depth++) {
+      if (depth > 2) throw new Error('refused ERR_MANIFEST_DEPTH: file too large for three manifest levels');
+      const inner: string[] = [];
+      for (let o = 0; o < manifest.length; o += PUSH_CHUNK_BYTES) {
+        const chunk = manifest.subarray(o, o + PUSH_CHUNK_BYTES);
+        blocks.push(chunk);
+        inner.push(await E.cidOf(chunk));
+      }
+      const mSha = createHash('sha256').update(manifest).digest('hex');
+      const mCid = await E.cidOf(manifest);
+      manifest = new TextEncoder().encode(
+        JSON.stringify({
+          schema: 'verdant/file-manifest/1',
+          wrapsManifest: true,
+          label: `${label} (manifest)`,
+          path: `${path}.manifest.json`,
+          size: manifest.length,
+          sha256: mSha,
+          cid: mCid,
+          fileCid: mCid,
+          chunks: inner,
+        }),
+      );
+    }
+    blocks.push(manifest);
+    let accepted = 0;
+    const failed: { cid: string; status?: number }[] = [];
+    for (const block of blocks) {
+      const r = await sendBlock(block);
+      if (r.transport === 'accepted') accepted += 1;
+      else failed.push({ cid: r.cid, ...(r.status !== undefined ? { status: r.status } : {}) });
+    }
+    return {
+      manifestCid: await E.cidOf(manifest),
+      label,
+      sha256,
+      fileCid,
+      size: bytes.length,
+      blocks: blocks.length,
+      accepted,
+      failed,
+      custody: 'none',
+    };
   }
 
   async handlePushTool(name: string, args: Record<string, unknown>): Promise<unknown> {
