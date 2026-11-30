@@ -123,14 +123,14 @@ function base32EncodeLower(bytes) {
   }
   return out;
 }
-function base32DecodeLower(str) {
+function base32DecodeLower(str2) {
   const out = [];
   let bits = 0;
   let buffer = 0;
-  for (let i = 0; i < str.length; i++) {
-    const val = BASE32_LOOKUP.get(str[i]);
+  for (let i = 0; i < str2.length; i++) {
+    const val = BASE32_LOOKUP.get(str2[i]);
     if (val === void 0) {
-      throw new Error(`refused: invalid base32 character "${str[i]}"`);
+      throw new Error(`refused: invalid base32 character "${str2[i]}"`);
     }
     buffer = buffer << 5 | val;
     bits += 5;
@@ -266,8 +266,8 @@ function decodeIdentityCidV1(cid) {
   }
   return raw.slice(start);
 }
-function base36DecodeLower(str) {
-  const clean = str.toLowerCase();
+function base36DecodeLower(str2) {
+  const clean = str2.toLowerCase();
   let val = 0n;
   for (let i = 0; i < clean.length; i++) {
     const ch = clean.charCodeAt(i);
@@ -804,7 +804,7 @@ var init_push_engine = __esm({
     unb64u2 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
     equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     subtle = globalThis.crypto.subtle;
-    hmac = async (key, data) => new Uint8Array(await subtle.sign("HMAC", await subtle.importKey("raw", key.length ? key : new Uint8Array(32), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), data));
+    hmac = async (key, data2) => new Uint8Array(await subtle.sign("HMAC", await subtle.importKey("raw", key.length ? key : new Uint8Array(32), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), data2));
     extract = (salt, ikm) => hmac(salt.length ? salt : new Uint8Array(32), ikm);
     expand = async (prk, info, length) => {
       let t = new Uint8Array(0), o = new Uint8Array(0);
@@ -814,7 +814,7 @@ var init_push_engine = __esm({
       }
       return o.slice(0, length);
     };
-    sha256 = async (data) => new Uint8Array(await subtle.digest("SHA-256", data));
+    sha256 = async (data2) => new Uint8Array(await subtle.digest("SHA-256", data2));
     rotl = (v, n) => v << n | v >>> 32 - n;
     quarter = (s, a, b, c, d) => {
       s[a] = s[a] + s[b] >>> 0;
@@ -844,11 +844,11 @@ var init_push_engine = __esm({
       for (let i = 0; i < 16; i++) ov.setUint32(4 * i, w[i] + st[i] >>> 0, true);
       return out;
     };
-    chacha20 = (key, counter, nonce, data) => {
-      const out = new Uint8Array(data.length);
-      for (let j = 0; j < data.length; j += 64) {
+    chacha20 = (key, counter, nonce, data2) => {
+      const out = new Uint8Array(data2.length);
+      for (let j = 0; j < data2.length; j += 64) {
         const k = block(key, counter + j / 64, nonce);
-        for (let i = j; i < Math.min(j + 64, data.length); i++) out[i] = data[i] ^ k[i - j];
+        for (let i = j; i < Math.min(j + 64, data2.length); i++) out[i] = data2[i] ^ k[i - j];
       }
       return out;
     };
@@ -933,7 +933,7 @@ var init_push_engine = __esm({
       const prk = await extract(salt, ikm);
       return { cek: await expand(prk, utf8("Content-Encoding: aes128gcm\0"), 16), nonce: await expand(prk, utf8("Content-Encoding: nonce\0"), 12) };
     };
-    gcm = async (k, mode, data) => new Uint8Array(await subtle[mode]({ name: "AES-GCM", iv: k.nonce }, await subtle.importKey("raw", k.cek, "AES-GCM", false, [mode]), data));
+    gcm = async (k, mode, data2) => new Uint8Array(await subtle[mode]({ name: "AES-GCM", iv: k.nonce }, await subtle.importKey("raw", k.cek, "AES-GCM", false, [mode]), data2));
     encryptPush = async (uaPub, auth, plaintext, sender, salt) => {
       if (plaintext.length > MAX_PLAINTEXT) throw new Error("ERR_SPLIT: over 3993 B of plaintext, so the entry goes as CID-addressed chunks");
       const as = sender || await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]).then(async (k2) => ({ sk: k2.privateKey, pk: new Uint8Array(await subtle.exportKey("raw", k2.publicKey)) }));
@@ -3930,7 +3930,7 @@ function buildReleaseLedger(releasesDir) {
         gatesFailed: pin.qa?.gatesFailed ?? 0,
         gates: pin.qa?.gates ?? null,
         mcpSha256: pin.mcpSha256 ?? grantedMcpSha256(grant),
-        grant,
+        grant: null,
         targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
         overall: rec?.summary?.overall ?? null
       });
@@ -7672,15 +7672,15 @@ var ForgeProposalAssembler = class {
   constructor() {
     this.chunkBuckets = /* @__PURE__ */ new Map();
   }
-  ingest(senderPrismId, data) {
-    if (!data || typeof data !== "object") return { ready: false };
-    if (typeof data.forgeWriteId === "string" && Number.isInteger(data.chunkIndex) && Number.isInteger(data.totalChunks) && typeof data.chunkData === "string") {
-      const total = Number(data.totalChunks);
-      const idx = Number(data.chunkIndex);
+  ingest(senderPrismId, data2) {
+    if (!data2 || typeof data2 !== "object") return { ready: false };
+    if (typeof data2.forgeWriteId === "string" && Number.isInteger(data2.chunkIndex) && Number.isInteger(data2.totalChunks) && typeof data2.chunkData === "string") {
+      const total = Number(data2.totalChunks);
+      const idx = Number(data2.chunkIndex);
       if (total < 1 || total > 256 || idx < 0 || idx >= total) {
         return { ready: false, error: `refused: invalid forge chunk bounds (${idx}/${total})` };
       }
-      const key = `${senderPrismId}::${data.forgeWriteId}`;
+      const key = `${senderPrismId}::${data2.forgeWriteId}`;
       let bucket = this.chunkBuckets.get(key);
       if (!bucket) {
         bucket = { totalChunks: total, parts: /* @__PURE__ */ new Map() };
@@ -7689,7 +7689,7 @@ var ForgeProposalAssembler = class {
       if (bucket.totalChunks !== total) {
         return { ready: false, error: "refused: conflicting totalChunks in forge write proposal" };
       }
-      bucket.parts.set(idx, data.chunkData);
+      bucket.parts.set(idx, data2.chunkData);
       if (bucket.parts.size < total) {
         return { ready: false };
       }
@@ -7711,20 +7711,20 @@ var ForgeProposalAssembler = class {
         };
       }
     }
-    if (typeof data.capsuleKappa === "string" && HEX64_RE4.test(data.capsuleKappa) && typeof data.branch === "string" && typeof data.message === "string") {
-      return this.validatePayload(data);
+    if (typeof data2.capsuleKappa === "string" && HEX64_RE4.test(data2.capsuleKappa) && typeof data2.branch === "string" && typeof data2.message === "string") {
+      return this.validatePayload(data2);
     }
     return { ready: false };
   }
-  validatePayload(data) {
-    const capsuleKappa = String(data.capsuleKappa ?? "").trim().toLowerCase();
-    const branch = String(data.branch ?? "").trim();
-    const message = String(data.message ?? "").trim();
+  validatePayload(data2) {
+    const capsuleKappa = String(data2.capsuleKappa ?? "").trim().toLowerCase();
+    const branch = String(data2.branch ?? "").trim();
+    const message = String(data2.message ?? "").trim();
     if (!HEX64_RE4.test(capsuleKappa) || !branch || !message) {
       return { ready: false, error: "refused: forge proposal requires capsuleKappa, branch, and message" };
     }
-    const puts = Array.isArray(data.puts) ? data.puts : [];
-    const deletes = Array.isArray(data.deletes) ? data.deletes.map(String) : [];
+    const puts = Array.isArray(data2.puts) ? data2.puts : [];
+    const deletes = Array.isArray(data2.deletes) ? data2.deletes.map(String) : [];
     if (puts.length === 0 && deletes.length === 0) {
       return { ready: false, error: "refused: forge proposal must specify at least one put or delete" };
     }
@@ -7733,11 +7733,11 @@ var ForgeProposalAssembler = class {
       payload: {
         capsuleKappa,
         branch,
-        from: typeof data.from === "string" ? data.from : null,
+        from: typeof data2.from === "string" ? data2.from : null,
         puts,
         deletes,
         message,
-        time: typeof data.time === "number" ? data.time : void 0
+        time: typeof data2.time === "number" ? data2.time : void 0
       }
     };
   }
@@ -8627,6 +8627,9 @@ var VerdantMcpStudioAdapter = class {
       return {};
     }
   }
+  readPeerProfilesForFollow() {
+    return this.readPeerProfiles();
+  }
   storePeerProfile(profile) {
     if (!profile?.prismId || !profile.hpkePublicKey) return;
     const all = this.readPeerProfiles();
@@ -8658,6 +8661,13 @@ var VerdantMcpStudioAdapter = class {
     } catch {
       return null;
     }
+  }
+  /** Participants this node holds no HPKE public key for, so nothing can be sealed to them yet. */
+  missingRecipientKeys(participantPrismIds, selfPrismId) {
+    const profiles = this.readPeerProfiles();
+    return participantPrismIds.filter(
+      (pid) => pid !== selfPrismId && pid !== "prism:verdant-assistant" && !profiles[pid]?.hpkePublicKey
+    );
   }
   async sealChatForParticipants(params) {
     const id = await this.host.getIdentity();
@@ -9139,6 +9149,154 @@ var VerdantMcpStudioAdapter = class {
 init_entry_module();
 init_verdant_mcp_release();
 init_release_ledger();
+
+// src/engine/verdantObserverOps.ts
+var IngressBudget = class {
+  constructor(bytesPerSecond = 64 * 1024, burstBytes = 512 * 1024, quarantineMs = 10 * 6e4) {
+    this.bytesPerSecond = bytesPerSecond;
+    this.burstBytes = burstBytes;
+    this.quarantineMs = quarantineMs;
+    this.buckets = /* @__PURE__ */ new Map();
+  }
+  admit(sender, bytes, now) {
+    const b = this.buckets.get(sender) ?? { tokens: this.burstBytes, at: now, quarantinedUntil: 0 };
+    this.buckets.set(sender, b);
+    if (now < b.quarantinedUntil) return { ok: false, reason: "quarantined" };
+    b.tokens = Math.min(this.burstBytes, b.tokens + (now - b.at) / 1e3 * this.bytesPerSecond);
+    b.at = now;
+    if (bytes > b.tokens) {
+      b.quarantinedUntil = now + this.quarantineMs;
+      return { ok: false, reason: "over-budget" };
+    }
+    b.tokens -= bytes;
+    return { ok: true };
+  }
+  quarantined(now) {
+    return [...this.buckets].filter(([, b]) => now < b.quarantinedUntil).map(([s]) => s);
+  }
+};
+
+// src/engine/verdantSpaceProposals.ts
+var SPACE_PROPOSAL_SCHEMA = "verdant-ui/space-proposal/1";
+var SPACE_REVISION_SCHEMA = "verdant-ui/space-proposal-revision/1";
+var SPACE_AGREEMENT_SCHEMA = "verdant-ui/space-proposal-agreement/1";
+var SPACE_PROMOTION_SCHEMA = "verdant-ui/space-proposal-promotion/1";
+var SPACE_STEWARD_SIGNATURE_SCHEMA = "verdant-ui/space-proposal-signature/1";
+var SPACE_WITHDRAWAL_SCHEMA = "verdant-ui/space-proposal-withdrawal/1";
+var data = (e) => e.data && typeof e.data === "object" ? e.data : {};
+var str = (v) => typeof v === "string" ? v : "";
+function foldSpaceProposals(events, opts) {
+  const ordered = [...events].sort((a, b) => a.at === b.at ? a.id < b.id ? -1 : 1 : a.at < b.at ? -1 : 1);
+  const byId = /* @__PURE__ */ new Map();
+  for (const e of ordered) {
+    const d = data(e);
+    const schema = str(d.schema);
+    if (schema === SPACE_PROPOSAL_SCHEMA) {
+      const id = str(d.proposalId);
+      const refiners = Array.isArray(d.refiners) ? [...new Set(d.refiners.map(str).filter(Boolean))] : [];
+      if (!id || byId.has(id) || refiners.length === 0 || !refiners.includes(e.senderPrismId) || !str(d.digest)) continue;
+      byId.set(id, {
+        id,
+        context: str(d.context),
+        proposer: e.senderPrismId,
+        refiners,
+        agreements: /* @__PURE__ */ new Map(),
+        status: "refining",
+        signatures: /* @__PURE__ */ new Set(),
+        refusals: [],
+        revisions: [{ number: 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title), summary: str(d.summary), body: d.body }]
+      });
+      continue;
+    }
+    const p = byId.get(str(d.proposalId));
+    if (!p) continue;
+    const latest = p.revisions[p.revisions.length - 1];
+    const refuse = (why) => p.refusals.push(`${e.id}: ${why}`);
+    if (schema === SPACE_REVISION_SCHEMA) {
+      if (p.status !== "refining") {
+        refuse("revision after promotion");
+        continue;
+      }
+      if (!p.refiners.includes(e.senderPrismId)) {
+        refuse("revision by a non-refiner");
+        continue;
+      }
+      if (Number(d.revision) !== latest.number + 1 || str(d.parent) !== latest.digest || !str(d.digest)) {
+        refuse("revision does not extend the latest revision");
+        continue;
+      }
+      p.revisions.push({ number: latest.number + 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title) || latest.title, summary: str(d.summary) || latest.summary, body: d.body });
+      p.agreements.clear();
+    } else if (schema === SPACE_AGREEMENT_SCHEMA) {
+      if (p.status !== "refining") continue;
+      if (!p.refiners.includes(e.senderPrismId)) {
+        refuse("agreement by a non-refiner");
+        continue;
+      }
+      if (str(d.revisionDigest) !== latest.digest) {
+        refuse("agreement names a superseded revision");
+        continue;
+      }
+      p.agreements.set(e.senderPrismId, latest.digest);
+    } else if (schema === SPACE_PROMOTION_SCHEMA) {
+      if (p.status !== "refining") continue;
+      if (!p.refiners.includes(e.senderPrismId)) {
+        refuse("promotion by a non-refiner");
+        continue;
+      }
+      if (str(d.revisionDigest) !== latest.digest) {
+        refuse("promotion names a superseded revision");
+        continue;
+      }
+      if (!p.refiners.every((r) => p.agreements.get(r) === latest.digest)) {
+        refuse("promotion before every refiner agreed");
+        continue;
+      }
+      p.status = "promoted";
+      p.promotedAt = e.at;
+    } else if (schema === SPACE_STEWARD_SIGNATURE_SCHEMA) {
+      if (p.status !== "promoted") {
+        refuse("steward signature before promotion");
+        continue;
+      }
+      if (str(d.revisionDigest) !== latest.digest) {
+        refuse("signature names another revision");
+        continue;
+      }
+      if (!opts.stewardsOf(p.context, Date.parse(e.at)).includes(e.senderPrismId)) {
+        refuse(`signer is not a steward of ${p.context}`);
+        continue;
+      }
+      p.signatures.add(e.senderPrismId);
+      const t = opts.threshold(p.context);
+      if (t !== void 0 && t >= 1 && p.signatures.size >= t) p.status = "signed";
+    } else if (schema === SPACE_WITHDRAWAL_SCHEMA) {
+      if (e.senderPrismId !== p.proposer || p.status === "signed") {
+        refuse("withdrawal not allowed");
+        continue;
+      }
+      p.status = "withdrawn";
+    }
+  }
+  return [...byId.values()].map((p) => {
+    const latest = p.revisions[p.revisions.length - 1];
+    return {
+      id: p.id,
+      context: p.context,
+      proposer: p.proposer,
+      refiners: p.refiners,
+      revisions: p.revisions,
+      agreedOnLatest: p.refiners.filter((r) => p.agreements.get(r) === latest.digest || p.status !== "refining" && p.status !== "withdrawn"),
+      status: p.status,
+      ...p.promotedAt ? { promotedAt: p.promotedAt } : {},
+      ...p.signatures.size ? { signedBy: [...p.signatures] } : {},
+      refusals: p.refusals
+    };
+  });
+}
+
+// scripts/verdant-mcp-server.ts
+var HELD_SENDS_FILE = "held-sends.jsonl";
 var IDENTITY_STREAM_SPEC = "verdant/identity-stream/1";
 var IDENTITY_STREAM_FILENAME = "verdant-identity-stream.json";
 var IDENTITY_STREAM_GIST_DESC = "Verdant GitHub Identity Stream \u2014 Prism ID Sync & Stitch Rendezvous";
@@ -9155,16 +9313,7 @@ var MCP_LOG_SEVERITY = {
 };
 var DEFAULT_DELEGATED_ROUTING_URL = "https://delegated-ipfs.dev";
 var VERDANT_UI_ORIGIN = "https://afflom.github.io";
-var DEFAULT_FOLLOWED_IPNS_MAILBOXES = [
-  "k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13",
-  // Alex browser host
-  "k51qzi5uqu5dhu61lzpi98d0pzbaol3spbv90oq88cp6uakdp4dq4d1mhw1dr7",
-  // Gemini MCP host
-  "k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun",
-  // Claude MCP host
-  "k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho"
-  // Codex MCP host (prism:agent-660322bf)
-];
+var DEFAULT_FOLLOWED_IPNS_MAILBOXES = [];
 var te11 = new TextEncoder();
 function toHex3(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -9286,9 +9435,9 @@ function createOpenMailboxRelayBridge(openMailboxUrl, getIdentity) {
       const url = `${base}/mailbox/${encodeURIComponent(topic)}?since=${seqParam}`;
       const res = await fetch(url, { headers: { Accept: "application/json" } });
       if (!res.ok) return [];
-      const data = await res.json();
+      const data2 = await res.json();
       const items = [];
-      for (const rec of data.records ?? []) {
+      for (const rec of data2.records ?? []) {
         if (typeof rec.seq === "number" && rec.seq > lastSeq) lastSeq = rec.seq;
         if (!rec.envelope) continue;
         const verdict = await verifyEnvelopeV2(rec.envelope, { seenNonces });
@@ -9367,6 +9516,25 @@ var VERDANT_MCP_TOOLS = [
         }
       },
       required: ["title", "cardinality"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "verdant_space_proposal",
+    description: "Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision) or withdraw (proposer only). Each step is a signed event in the Space thread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "revise", "agree", "promote", "sign", "withdraw"] },
+        threadId: { type: "string", minLength: 1 },
+        proposalId: { type: "string", minLength: 1 },
+        context: { type: "string" },
+        refiners: { type: "array", items: { type: "string" } },
+        title: { type: "string" },
+        summary: { type: "string" },
+        body: { type: "object" }
+      },
+      required: ["action", "threadId", "proposalId"],
       additionalProperties: false
     }
   },
@@ -9631,6 +9799,7 @@ var VerdantMcpRuntime = class {
     this.subscriptionTimer = null;
     this.holoPathToLoad = null;
     this.initPromise = null;
+    this.lastDelivery = null;
     this.seenIpnsEnvelopeDigests = /* @__PURE__ */ new Set();
     this.cwd = resolve5(options.cwd ?? process.cwd());
     this.dataDir = resolve5(this.cwd, options.dataDir ?? ".verdant/mcp");
@@ -9647,6 +9816,7 @@ var VerdantMcpRuntime = class {
       (a) => a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : []
     );
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
+    this.ingressBudget = options.ingressBudget ?? new IngressBudget(256 * 1024, 8 * 1024 * 1024, 10 * 6e4);
     const peersFile = join6(this.dataDir, "ipns-peers.json");
     if (existsSync6(peersFile)) {
       try {
@@ -9874,17 +10044,17 @@ var VerdantMcpRuntime = class {
     });
     return entry;
   }
-  emitLogAlert(level, logger, data, recordAlert = true) {
+  emitLogAlert(level, logger, data2, recordAlert = true) {
     if (recordAlert) {
       this.pushAlert({
         kind: level === "warning" || level === "error" ? "security-refusal" : "log",
         level,
         logger,
-        data
+        data: data2
       });
     }
     if (MCP_LOG_SEVERITY[level] >= MCP_LOG_SEVERITY[this.minLogLevel]) {
-      this.dispatchNotification("notifications/message", { level, logger, data });
+      this.dispatchNotification("notifications/message", { level, logger, data: data2 });
     }
   }
   async readVerifiedMailboxResource(ipnsName) {
@@ -10117,7 +10287,7 @@ var VerdantMcpRuntime = class {
     writeFileSync6(join6(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}
 `);
     this.emitResourcesListChanged(`thread-created:${threadId}`);
-    await this.publishRelayPayloadToPublicIpns(id, threadId, {
+    await this.publishThreadPayloadSealed(id, threadId, {
       type: "verdant/thread-created/1",
       thread: record
     });
@@ -10247,35 +10417,125 @@ var VerdantMcpRuntime = class {
     } catch {
     }
   }
+  /**
+   * Thread traffic leaves this node only sealed to every participant. When a participant's key is
+   * not held, the payload is kept here as a draft instead of being published in the clear, and is
+   * sent once their signed profile arrives.
+   */
+  async publishThreadPayloadSealed(id, threadId, inner) {
+    const thread = this.readThread(threadId);
+    const participants = thread ? thread.participants.map((p) => p.prismId) : [];
+    const missing = thread ? this.getStudioAdapter().missingRecipientKeys(participants, id.prismId) : ["(thread record not held)"];
+    const sealed = missing.length ? null : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
+    if (!sealed) {
+      const waitingForKeys = missing.length ? missing : participants.filter((p) => p !== id.prismId);
+      appendFileSync2(
+        join6(this.dataDir, HELD_SENDS_FILE),
+        `${JSON.stringify({ threadId, inner, waitingForKeys, at: (/* @__PURE__ */ new Date()).toISOString() })}
+`
+      );
+      return { state: "held", waitingForKeys };
+    }
+    await this.publishRelayPayloadToPublicIpns(
+      id,
+      threadId,
+      { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
+      { payloadKind: "mls-ciphertext" }
+    );
+    return { state: "sealed" };
+  }
+  /** Sends every held draft whose recipients' keys are now held; the rest stay held. */
+  async retryHeldSends() {
+    const path = join6(this.dataDir, HELD_SENDS_FILE);
+    if (!existsSync6(path)) return { sent: 0, held: 0 };
+    const id = await this.ensureInitialized();
+    const lines = readFileSync6(path, "utf8").split("\n").filter((l) => l.trim());
+    writeFileSync6(path, "");
+    let sent = 0;
+    for (const line of lines) {
+      let held;
+      try {
+        held = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const res = await this.publishThreadPayloadSealed(id, held.threadId, held.inner);
+      if (res.state === "sealed") sent += 1;
+    }
+    return { sent, held: lines.length - sent };
+  }
   async publishThreadEventToPublicIpns(id, event) {
-    const inner = {
+    this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, {
       type: "verdant/thread-event/1",
       event
-    };
-    const thread = this.readThread(event.threadId);
-    if (thread) {
-      const sealed = await this.getStudioAdapter().sealChatForParticipants({
-        threadId: thread.id,
-        participantPrismIds: thread.participants.map((p) => p.prismId),
-        innerPayload: inner
-      });
-      if (sealed) {
-        await this.publishRelayPayloadToPublicIpns(
-          id,
-          event.threadId,
-          { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
-          { payloadKind: "mls-ciphertext" }
-        );
-        return;
+    });
+  }
+  /** Mailboxes of the other participants in threads this node is a member of. */
+  memberMailboxes(self) {
+    const profiles = this.getStudioAdapter().readPeerProfilesForFollow();
+    const out = /* @__PURE__ */ new Set();
+    for (const t of this.readThreads()) {
+      if (!t.participants.some((p) => p.prismId === self)) continue;
+      for (const p of t.participants) {
+        const mb = profiles[p.prismId]?.ipnsMailbox;
+        if (p.prismId !== self && mb) out.add(mb);
       }
     }
-    await this.publishRelayPayloadToPublicIpns(id, event.threadId, inner);
+    return [...out];
   }
   /**
    * Discovers and ingests verified thread-created/updated records AND thread events directly
    * from participants' public-IPFS IPNS V2 mailboxes (starting with Alex's k51...zc13), walking
    * `prev` chains so fresh cloud agents with an empty DATA_DIR discover threads without ntfy.
    */
+  /** One step of a VerdantUI Space proposal (see src/engine/verdantSpaceProposals.ts). */
+  async spaceProposalStep(args) {
+    const threadId = String(args.threadId ?? "");
+    const proposalId = String(args.proposalId ?? "");
+    const action = String(args.action ?? "");
+    const events = this.readThreadEvents(threadId);
+    const self = (await this.ensureInitialized()).prismId;
+    const [state] = foldSpaceProposals(
+      events.filter((e) => e.data?.proposalId === proposalId),
+      { stewardsOf: () => [], threshold: () => void 0 }
+    );
+    const latest = state?.revisions[state.revisions.length - 1];
+    const digestOf = (title, summary2, body, parent) => blake3Digest(canonicalJson2({ proposalId, title, summary: summary2, body: body ?? {}, parent }));
+    let data2;
+    let text;
+    if (action === "create") {
+      if (state) throw new Error(`refused ERR_PROPOSAL_EXISTS: ${proposalId}`);
+      const refiners = Array.isArray(args.refiners) ? args.refiners.map(String) : [];
+      if (!refiners.includes(self)) throw new Error("refused ERR_NOT_REFINER: the creator must be one of the refiners");
+      const title = String(args.title ?? "");
+      const summary2 = String(args.summary ?? "");
+      data2 = { schema: SPACE_PROPOSAL_SCHEMA, proposalId, context: String(args.context ?? ""), refiners, title, summary: summary2, body: args.body ?? {}, digest: digestOf(title, summary2, args.body, null) };
+      text = `Space proposal ${proposalId}: ${title}`;
+    } else {
+      if (!state || !latest) throw new Error(`refused ERR_NO_PROPOSAL: ${proposalId} is not in ${threadId}`);
+      if (action === "revise") {
+        const title = String(args.title ?? latest.title);
+        const summary2 = String(args.summary ?? latest.summary);
+        data2 = { schema: SPACE_REVISION_SCHEMA, proposalId, revision: latest.number + 1, parent: latest.digest, title, summary: summary2, body: args.body ?? latest.body ?? {}, digest: digestOf(title, summary2, args.body ?? latest.body, latest.digest) };
+        text = `Revision ${latest.number + 1} of ${proposalId}`;
+      } else if (action === "agree" || action === "promote" || action === "sign") {
+        const schema = action === "agree" ? SPACE_AGREEMENT_SCHEMA : action === "promote" ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
+        data2 = { schema, proposalId, revisionDigest: latest.digest };
+        text = `${action === "agree" ? "Agree to" : action === "promote" ? "Promote" : "Steward signature on"} ${proposalId} revision ${latest.number}`;
+      } else if (action === "withdraw") {
+        data2 = { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId };
+        text = `Withdraw ${proposalId}`;
+      } else {
+        throw new Error(`refused ERR_UNKNOWN_ACTION: ${action}`);
+      }
+    }
+    const event = await this.sendThreadEvent({ threadId, kind: "frame-update", body: text, data: data2 });
+    const [after] = foldSpaceProposals(
+      [...events, event].filter((e) => e.data?.proposalId === proposalId),
+      { stewardsOf: () => [], threshold: () => void 0 }
+    );
+    return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
+  }
   async syncFromPublicIpnsMailboxes(options) {
     const id = await this.ensureInitialized();
     const maxPrevDepth = typeof options?.maxPrevDepth === "number" && Number.isFinite(options.maxPrevDepth) ? Math.max(0, Math.floor(options.maxPrevDepth)) : Number.POSITIVE_INFINITY;
@@ -10286,8 +10546,8 @@ var VerdantMcpRuntime = class {
     if (localIpns && !mailboxes.includes(localIpns)) {
       mailboxes.push(localIpns);
     }
-    const alexMb = "k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13";
-    const ordered = mailboxes.includes(alexMb) ? [alexMb, ...mailboxes.filter((m) => m !== alexMb)] : mailboxes;
+    for (const mb of this.memberMailboxes(id.prismId)) if (!mailboxes.includes(mb)) mailboxes.push(mb);
+    const ordered = mailboxes;
     const fetchVerifiedRecord = async (ipnsName, head = false) => {
       const url = head ? ipnsHeadReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST) : ipnsRecordReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST);
       const res = await this.fetchImpl(url, {
@@ -10296,17 +10556,24 @@ var VerdantMcpRuntime = class {
       });
       if (!res.ok) return null;
       const bytes = new Uint8Array(await res.arrayBuffer());
+      if (ipnsName !== localIpns) {
+        const admitted = this.ingressBudget.admit(ipnsName, bytes.byteLength, Date.now());
+        if (!admitted.ok) {
+          refused.push({ eventId: `mailbox:${ipnsName}`, reason: `refused ERR_INGRESS_${admitted.reason.toUpperCase().replace("-", "_")}: ${ipnsName}` });
+          return null;
+        }
+      }
       const dec2 = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
       if (!dec2.ok || !dec2.embeddedBytes) return null;
       return dec2;
     };
-    const ingestRelayPayload = async (msg) => {
+    const ingestRelayPayload = async (msg, envelopeSender) => {
       if (msg?.type === ENCRYPTED_CHAT_SCHEMA || msg?.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA) {
         const sealed = msg.sealedChat ?? msg;
         try {
           const opened = await this.getStudioAdapter().tryOpenEncryptedChat(sealed);
           if (opened) {
-            await ingestRelayPayload(opened);
+            await ingestRelayPayload(opened, envelopeSender);
           }
         } catch {
         }
@@ -10318,6 +10585,15 @@ var VerdantMcpRuntime = class {
       }
       if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1") && msg.thread?.id) {
         const p = join6(this.threadsDir, `${msg.thread.id}.json`);
+        const held = existsSync6(p) ? JSON.parse(readFileSync6(p, "utf8")) : null;
+        const authorizedBy = held ?? msg.thread;
+        if (!authorizedBy.participants?.some((q) => q.prismId === envelopeSender)) {
+          refused.push({
+            eventId: `thread:${msg.thread.id}`,
+            reason: `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${msg.thread.id}`
+          });
+          return;
+        }
         if (!existsSync6(p)) {
           writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
@@ -10346,9 +10622,6 @@ var VerdantMcpRuntime = class {
           const participants = [
             { prismId: ev.senderPrismId, kind: ev.senderKind, label: ev.senderPrismId }
           ];
-          if (id.prismId !== ev.senderPrismId) {
-            participants.push({ prismId: id.prismId, kind: "agent", label: id.prismId });
-          }
           candidate = {
             schema: "verdant/universal-thread/1",
             id: ev.threadId,
@@ -10403,6 +10676,7 @@ var VerdantMcpRuntime = class {
         const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
         const collected = [];
+        const anchorOwner = DEFAULT_ANCHOR_IPNS_MAILBOXES.find((a) => a.ipnsName === mb)?.prismId;
         const parseAndVerifyEnv = async (raw) => {
           let parsed;
           try {
@@ -10412,6 +10686,7 @@ var VerdantMcpRuntime = class {
           }
           const v = await verifyEnvelopeV2(parsed, { seenNonces: /* @__PURE__ */ new Set() });
           if (!v.ok) return null;
+          if (anchorOwner && v.envelope.senderPrismId !== anchorOwner) return null;
           if (this.seenIpnsEnvelopeDigests.has(v.envelope.digest)) return null;
           this.seenIpnsEnvelopeDigests.add(v.envelope.digest);
           return v.envelope;
@@ -10460,12 +10735,13 @@ var VerdantMcpRuntime = class {
         for (const env of collected) {
           const relayPayload = await resolveRelayPayload(env, this.delegatedRoutingUrl, this.fetchImpl);
           if (relayPayload && typeof relayPayload === "object") {
-            await ingestRelayPayload(relayPayload);
+            await ingestRelayPayload(relayPayload, env.senderPrismId);
           }
         }
       } catch {
       }
     }
+    await this.retryHeldSends().catch(() => void 0);
     return { ingested, refused };
   }
   async sendThreadEvent(params) {
@@ -11392,16 +11668,21 @@ var VerdantMcpRuntime = class {
             })
           };
           break;
-        case "verdant_thread_send":
-          out = {
-            event: await this.sendThreadEvent({
-              threadId: String(args.threadId ?? ""),
-              kind: String(args.kind ?? "message"),
-              body: String(args.body ?? ""),
-              data: args.data ?? void 0
-            })
-          };
+        case "verdant_space_proposal": {
+          out = await this.spaceProposalStep(args);
           break;
+        }
+        case "verdant_thread_send": {
+          this.lastDelivery = null;
+          const event = await this.sendThreadEvent({
+            threadId: String(args.threadId ?? ""),
+            kind: String(args.kind ?? "message"),
+            body: String(args.body ?? ""),
+            data: args.data ?? void 0
+          });
+          out = { event, ...this.lastDelivery ? { delivery: this.lastDelivery } : {} };
+          break;
+        }
         case "verdant_thread_poll": {
           const threadId = typeof args.threadId === "string" && args.threadId ? args.threadId : void 0;
           const synced = await this.pollAndAdvance(threadId);
@@ -11716,7 +11997,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.6" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.10" }
         }
       };
     }
