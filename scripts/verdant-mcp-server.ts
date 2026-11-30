@@ -3514,7 +3514,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.22' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.23' },
         },
       };
     }
