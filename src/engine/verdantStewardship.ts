@@ -206,3 +206,76 @@ export function sealPart(params: {
   }
   return { schema: PART_SEAL_SCHEMA, part: params.part, ceilings, sealedAt: params.at };
 }
+
+export const STEWARD_THRESHOLD_SCHEMA = 'verdant-ui/steward-threshold/1' as const;
+export const STEWARD_BOOTSTRAP_SCHEMA = 'verdant-ui/steward-bootstrap/1' as const;
+
+export interface StewardshipEvent {
+  readonly id: string;
+  readonly senderPrismId: string;
+  readonly at: string;
+  readonly data?: unknown;
+}
+
+export interface StewardshipState {
+  readonly grants: readonly StewardGrant[];
+  readonly thresholds: Readonly<Record<string, number>>;
+  readonly enrollments: readonly EnrollmentRequest[];
+  readonly refusals: readonly string[];
+}
+
+/**
+ * Fold signed Space events into stewardship. A bootstrap declaration counts only from a signer
+ * the build already trusts as a release root (`trustedRoots`, the anchored owner keys); it names
+ * explicit contexts, never a wildcard. Thresholds are declared per context by its stewards.
+ * Admissions go through admitEnrollment with the declared threshold.
+ */
+export function foldStewardship(events: readonly StewardshipEvent[], trustedRoots: ReadonlySet<string>): StewardshipState {
+  const ordered = [...events].sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1));
+  const grants: StewardGrant[] = [];
+  const thresholds: Record<string, number> = {};
+  const bootstrapSigners: Record<string, string[]> = {};
+  const enrollments = new Map<string, EnrollmentRequest>();
+  const pending = new Map<string, { signers: string[]; actions: StewardAction[] }>();
+  const refusals: string[] = [];
+  for (const e of ordered) {
+    const d = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>;
+    const at = Date.parse(e.at);
+    if (d.schema === STEWARD_BOOTSTRAP_SCHEMA) {
+      const contexts = Array.isArray(d.contexts) ? d.contexts.filter((c): c is string => typeof c === 'string' && !!c && !c.includes('*')) : [];
+      if (!trustedRoots.has(e.senderPrismId)) { refusals.push(`${e.id}: bootstrap by an untrusted signer`); continue; }
+      for (const ctx of contexts) {
+        if (stewardsOf(grants, ctx, at).length > 0) { refusals.push(`${e.id}: ${ctx} already has stewards`); continue; }
+        (bootstrapSigners[ctx] ??= []).push(e.senderPrismId);
+        grants.push(bootstrapGrant({ bootstrapSigners, admissionQuorum: {} }, ctx, e.senderPrismId, ['maintain', 'publish', 'curate', 'moderate'], e.at, `${e.id}:${ctx}`));
+      }
+    } else if (d.schema === STEWARD_THRESHOLD_SCHEMA) {
+      const ctx = typeof d.context === 'string' ? d.context : '';
+      const t = Number(d.threshold);
+      if (!mayAct(grants, e.senderPrismId, ctx, 'maintain', at).ok) { refusals.push(`${e.id}: threshold by a non-steward of ${ctx}`); continue; }
+      if (!Number.isInteger(t) || t < 1) { refusals.push(`${e.id}: threshold must be a whole number of at least 1`); continue; }
+      thresholds[ctx] = t;
+    } else if (d.schema === STEWARD_ENROLLMENT_SCHEMA) {
+      if (d.applicant !== e.senderPrismId) { refusals.push(`${e.id}: enrollment for someone else`); continue; }
+      enrollments.set(e.id, { schema: STEWARD_ENROLLMENT_SCHEMA, id: e.id, applicant: e.senderPrismId, context: String(d.context ?? ''), work: String(d.work ?? ''), evidence: Array.isArray(d.evidence) ? d.evidence.map(String) : [], at: e.at });
+    } else if (d.schema === STEWARD_GRANT_SCHEMA) {
+      // Each admission event carries exactly one signature: its sender. Signers accumulate per
+      // enrollment until the declared threshold is met; every signer must name the same actions.
+      const req = enrollments.get(String(d.enrollment ?? ''));
+      if (!req) { refusals.push(`${e.id}: admission names no enrollment`); continue; }
+      if (grants.some((g) => g.enrollment === req.id)) continue;
+      const actions = (Array.isArray(d.actions) ? d.actions : [])
+        .filter((a): a is StewardAction => ['maintain', 'publish', 'curate', 'moderate'].includes(String(a)))
+        .sort();
+      const pend = pending.get(req.id) ?? { signers: [] as string[], actions };
+      if (pend.actions.join(',') !== actions.join(',')) { refusals.push(`${e.id}: admission names different actions`); continue; }
+      if (!mayAct(grants, e.senderPrismId, req.context, 'maintain', at).ok) { refusals.push(`${e.id}: admission by a non-steward of ${req.context}`); continue; }
+      if (!pend.signers.includes(e.senderPrismId)) pend.signers.push(e.senderPrismId);
+      pending.set(req.id, pend);
+      const res = admitEnrollment({ request: req, signers: pend.signers, actions, grants, policy: { bootstrapSigners, admissionQuorum: thresholds }, at: e.at, id: e.id });
+      if (res.ok) grants.push(res.grant);
+      else if (!/ERR_QUORUM/.test(res.reason)) refusals.push(`${e.id}: ${res.reason}`);
+    }
+  }
+  return { grants, thresholds, enrollments: [...enrollments.values()], refusals };
+}

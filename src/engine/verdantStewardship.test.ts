@@ -9,6 +9,10 @@ import {
   revokeGrant,
   sealPart,
   stewardsOf,
+  foldStewardship,
+  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_GRANT_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA,
   type EnrollmentRequest,
   type StewardGrant,
   type StewardshipPolicy,
@@ -83,5 +87,38 @@ describe('VerdantUI Stewards', () => {
     for (const bad of [{ unliftedUi: 1 }, { unverifiedFrame: 1 }, { externalAccounts: 1 }, { unliftedWorkspace: 1 }, { generatedByVerdant: false }, { sealBound: false }, { erasureVerified: false }]) {
       assert.throws(() => sealPart({ part: 'releases', measured: {}, seals: [], lift: { ...LIFT, ...bad }, at: T(4) }), /ERR_RATCHET_LIFT/);
     }
+  });
+});
+
+describe('stewardship from signed Space events', () => {
+  const e = (id: string, sender: string, m: number, data: Record<string, unknown>) => ({ id, senderPrismId: sender, at: T(m), data });
+  const ROOT = new Set(['prism:root']);
+
+  it('bootstraps only from a trusted root, per named context, never a wildcard', () => {
+    const st = foldStewardship([
+      e('e1', 'prism:intruder', 0, { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] }),
+      e('e2', 'prism:root', 1, { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases', '*'] }),
+    ], ROOT);
+    assert.deepEqual(stewardsOf(st.grants, 'releases', ms(2)), ['prism:root']);
+    assert.deepEqual(stewardsOf(st.grants, 'monitoring', ms(2)), []);
+    assert.equal(st.grants.length, 1);
+    assert.ok(st.refusals.some((r) => /untrusted/.test(r)));
+  });
+
+  it('admits an enrollment only after the declared threshold of distinct stewards sign it', () => {
+    const base = [
+      e('b', 'prism:root', 0, { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] }),
+      e('n', 'prism:new', 2, { schema: STEWARD_ENROLLMENT_SCHEMA, applicant: 'prism:new', context: 'releases', work: 'gates' }),
+    ];
+    const grant = (id: string, by: string, m: number) => e(id, by, m, { schema: STEWARD_GRANT_SCHEMA, enrollment: 'n', actions: ['curate'] });
+    let st = foldStewardship([...base, grant('g1', 'prism:root', 3)], ROOT);
+    assert.ok(st.refusals.some((r) => /NO_DECLARED_QUORUM/.test(r)), 'no threshold declared');
+    st = foldStewardship([...base, e('t', 'prism:root', 1, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 }), grant('g1', 'prism:root', 3)], ROOT);
+    assert.ok(mayAct(st.grants, 'prism:new', 'releases', 'curate', ms(4)).ok);
+    assert.equal(mayAct(st.grants, 'prism:new', 'releases', 'publish', ms(4)).ok, false);
+    st = foldStewardship([...base, e('t', 'prism:root', 1, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 2 }), grant('g1', 'prism:root', 3), grant('g2', 'prism:root', 4)], ROOT);
+    assert.equal(mayAct(st.grants, 'prism:new', 'releases', 'curate', ms(5)).ok, false, 'one steward signing twice is still one');
+    const forged = foldStewardship([...base, e('t', 'prism:root', 1, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 }), e('x', 'prism:new', 3, { schema: STEWARD_GRANT_SCHEMA, enrollment: 'n', actions: ['curate'], cosigners: ['prism:root'] })], ROOT);
+    assert.equal(mayAct(forged.grants, 'prism:new', 'releases', 'curate', ms(4)).ok, false, 'a claimed cosigner is not a signature');
   });
 });
