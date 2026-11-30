@@ -9321,6 +9321,15 @@ function foldSpaceProposals(events, opts) {
     };
   });
 }
+var SPACE_COMMENT_SCHEMA = "verdant-ui/space-proposal-comment/1";
+var STEP_TEXT = {
+  [SPACE_PROPOSAL_SCHEMA]: () => "proposed revision 1",
+  [SPACE_REVISION_SCHEMA]: (d) => `revised to revision ${Number(d.revision)}${str(d.summary) ? `: ${str(d.summary)}` : ""}`,
+  [SPACE_AGREEMENT_SCHEMA]: () => "agreed",
+  [SPACE_PROMOTION_SCHEMA]: () => "promoted it for steward signature",
+  [SPACE_STEWARD_SIGNATURE_SCHEMA]: () => "signed as steward",
+  [SPACE_WITHDRAWAL_SCHEMA]: () => "withdrew it"
+};
 
 // src/engine/verdantStewardship.ts
 var STEWARD_ENROLLMENT_SCHEMA = "verdant-ui/steward-enrollment/1";
@@ -9672,11 +9681,12 @@ var VERDANT_MCP_TOOLS = [
   },
   {
     name: "verdant_space_proposal",
-    description: "Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision) or withdraw (proposer only). Each step is a signed event in the Space thread.",
+    description: "Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Each step is a signed event in the Space thread.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["create", "revise", "agree", "promote", "sign", "withdraw"] },
+        action: { type: "string", enum: ["create", "revise", "agree", "promote", "sign", "withdraw", "comment"] },
+        text: { type: "string", description: "The comment, for action comment." },
         threadId: { type: "string", minLength: 1 },
         proposalId: { type: "string", minLength: 1 },
         context: { type: "string" },
@@ -10665,6 +10675,7 @@ var VerdantMcpRuntime = class {
     const digestOf = (title, summary2, body, parent) => blake3Digest(canonicalJson2({ proposalId, title, summary: summary2, body: body ?? {}, parent }));
     let data2;
     let text;
+    let kind = "frame-update";
     if (action === "create") {
       if (state) throw new Error(`refused ERR_PROPOSAL_EXISTS: ${proposalId}`);
       const refiners = Array.isArray(args.refiners) ? args.refiners.map(String) : [];
@@ -10687,11 +10698,16 @@ var VerdantMcpRuntime = class {
       } else if (action === "withdraw") {
         data2 = { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId };
         text = `Withdraw ${proposalId}`;
+      } else if (action === "comment") {
+        text = String(args.text ?? "").trim();
+        if (!text) throw new Error("refused ERR_EMPTY_COMMENT: a comment needs text");
+        data2 = { schema: SPACE_COMMENT_SCHEMA, proposalId };
+        kind = "message";
       } else {
         throw new Error(`refused ERR_UNKNOWN_ACTION: ${action}`);
       }
     }
-    const event = await this.sendThreadEvent({ threadId, kind: "frame-update", body: text, data: data2 });
+    const event = await this.sendThreadEvent({ threadId, kind, body: text, data: data2 });
     const [after] = foldSpaceProposals(
       [...events, event].filter((e) => e.data?.proposalId === proposalId),
       this.stewardLookups()
@@ -12152,7 +12168,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.14" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.15" }
         }
       };
     }
