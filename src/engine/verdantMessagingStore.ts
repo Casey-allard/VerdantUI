@@ -265,6 +265,23 @@ export function deriveTopology(participantCount: number): MessagingTopology {
   return 'n-way';
 }
 
+/**
+ * A join notice is sent only after the roster update is committed: the update succeeded and the
+ * committed thread lists the contact. Its epoch is the committed epoch, never the proposed one, so a
+ * held update (for example a recipient key that is missing) never claims a join that did not happen.
+ */
+export function joinNoticeAfterUpdate(
+  res: { readonly ok: boolean },
+  committedThreads: readonly { readonly id: string; readonly mlsEpoch: number; readonly participants: readonly { readonly prismId: string }[] }[],
+  threadId: string,
+  prismId: string,
+): { readonly epoch: number; readonly participantCount: number } | null {
+  if (!res.ok) return null;
+  const t = committedThreads.find((x) => x.id === threadId);
+  if (!t || !t.participants.some((p) => p.prismId === prismId)) return null;
+  return { epoch: t.mlsEpoch, participantCount: t.participants.length };
+}
+
 export function deriveActorMatrix(participants: readonly MessagingParticipant[]): ActorMatrix {
   if (participants.length <= 1) return 'Self';
   const hasHuman = participants.some((p) => p.kind === 'human');
@@ -1082,13 +1099,15 @@ export class VerdantMessagingStore {
         updatedAt: now,
       };
       const client = getVerdantStitchSyncClient();
-      void client.updateThread(nextThread).then(() =>
-        client.sendEvent({
+      void client.updateThread(nextThread).then((res) => {
+        const notice = joinNoticeAfterUpdate(res, client.getSnapshot().threads, threadId, contact.prismId);
+        if (!notice) return;
+        void client.sendEvent({
           threadId,
           kind: 'frame-update',
-          body: `${contact.name} joined the thread (${deriveTopology(nextParticipants.length)} · epoch ${nextThread.mlsEpoch}).`,
-        }),
-      );
+          body: `${contact.name} joined the thread (${deriveTopology(notice.participantCount)} · epoch ${notice.epoch}).`,
+        });
+      });
       return;
     }
 

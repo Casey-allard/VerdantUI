@@ -34,6 +34,7 @@ import {
   type CatalogPin,
 } from './stitchKernelCustody';
 import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
+import { KERNEL_PIN_SPEC, shardStch2KofN } from './stitchKernelCustody';
 
 function createMockBridges() {
   let gistId: string | null = null;
@@ -347,6 +348,27 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       } finally {
         globalThis.fetch = realFetch;
       }
+
+      // An indexed pin with too few shards is not custody; k shards must rebuild the pinned kappa.
+      const capsule = new Uint8Array(70_000).map((_, i) => (i * 31 + 7) & 0xff);
+      const shards = await shardStch2KofN(capsule, 4, 8);
+      const kappa = shards[0].manifestRootHex;
+      const pkgDir = join(tmp, 'custody', kappa);
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(join(pkgDir, 'pin.json'), JSON.stringify({
+        spec: KERNEL_PIN_SPEC, name: 'stitch://verdant/engine', capsuleKappa: kappa,
+        capsuleByteLen: capsule.byteLength, dataShardsK: 4, totalShardsN: 8,
+      }));
+      const inspect = async () =>
+        JSON.parse((await runtime.callTool('verdant_forge_inspect', {})).content[0].text) as {
+          framePin: { reconstructed?: boolean; shardsHeld?: number } | null; code?: string;
+        };
+      assert.equal((await inspect()).code, 'ERR_ENGINE_SHARDS_INSUFFICIENT');
+      for (const sh of shards.slice(4, 8)) writeFileSync(join(pkgDir, `shard-${sh.index}.stch`), sh.rawBytes);
+      const ok = await inspect();
+      assert.equal(ok.code, undefined);
+      assert.equal(ok.framePin?.reconstructed, true);
+      assert.equal(ok.framePin?.shardsHeld, 4);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -177,11 +177,10 @@ async function tryMountEngineFromCustody(custodyDir: string): Promise<EngineCaps
       if (pin.name !== 'stitch://verdant/engine') continue;
       const shardFiles = readdirSync(dir)
         .filter((f) => /^shard-\d+\.stch$/.test(f))
-        .sort()
-        .slice(0, pin.dataShardsK);
+        .sort();
       if (shardFiles.length < pin.dataShardsK) continue;
       const rawShards = shardFiles.map((f) => new Uint8Array(readFileSync(join(dir, f))));
-      const recovered = await recoverStch2KofN(rawShards);
+      const recovered = await recoverStch2KofN(rawShards, pin.capsuleKappa);
       if (recovered.manifestRootHex !== pin.capsuleKappa) continue;
       const buf = Buffer.from(recovered.capsuleBytes);
       const magic = buf.subarray(0, 16).toString('utf8');

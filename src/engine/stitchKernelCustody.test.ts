@@ -111,6 +111,23 @@ describe('STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
     tampered[tampered.length - 1] ^= 1;
     await assert.rejects(() => verifyStch2Shard(tampered, expectedKappa), /SHA-256 mismatch/);
     await assert.rejects(() => recoverStch2KofN(shards.slice(0, 3).map((s) => s.rawBytes)), /insufficient/);
+
+    // Verified-shard selection: every 4-of-8 combination opens, and a corrupt shard offered first
+    // (data shard 0 tampered) is skipped while the remaining verified shards still rebuild.
+    for (let mask = 0; mask < 256; mask++) {
+      const pick = shards.filter((_, i) => (mask >> i) & 1);
+      if (pick.length !== 4) continue;
+      const r = await recoverStch2KofN(pick.map((s) => s.rawBytes), expectedKappa);
+      assert.equal(r.manifestRootHex, expectedKappa);
+    }
+    const bad0 = new Uint8Array(shards[0].rawBytes);
+    bad0[bad0.length - 1] ^= 1;
+    const healed = await recoverStch2KofN([bad0, ...shards.slice(1).map((s) => s.rawBytes)], expectedKappa);
+    assert.deepEqual(healed.capsuleBytes, capsule);
+    await assert.rejects(
+      () => recoverStch2KofN([bad0, ...shards.slice(1, 4).map((s) => s.rawBytes)], expectedKappa),
+      /insufficient.*skipped 1/,
+    );
   });
 
   it('enforces verdant/git-history-pin/2 stitch://verdant/ URIs and refuses GitHub names', async () => {

@@ -30,6 +30,7 @@ import { dirname, join, resolve } from 'node:path';
 import {
   STCH2_HEADER_BYTES,
   recoverStch2KofN,
+  verifyStch2Shard,
   parseKernelPin,
   type VerdantHistoryPinV2,
 } from '../src/engine/stitchKernelCustody';
@@ -488,17 +489,38 @@ export class VerdantDiskForge {
     const shardPath = (i: number) => join(this.custodyDir, clean, `shard-${i}.stch`);
     const shards: Buffer[] = [];
     let recovered: Uint8Array | null = null;
-    if (Array.from({ length: pin.dataShardsK }, (_, i) => existsSync(shardPath(i))).every(Boolean)) {
-      for (let i = 0; i < pin.dataShardsK; i++) shards.push(readFileSync(shardPath(i)));
-    } else {
-      // A data shard is missing: rebuild from any k verified shards (parity included), then accept
-      // the capsule only if its digest is the pinned kappa (Codex evt-b4833cf86fd5).
+    // Fast path: all k data shards held, each verified against the pinned kappa, and the whole
+    // capsule they form hashed to that kappa. Any failure falls back to recovery from every held
+    // shard, which skips bad shards (Codex evt-6ab2d6cb78f4: one check for browser, desktop, seeder).
+    let fastOk = Array.from({ length: pin.dataShardsK }, (_, i) => existsSync(shardPath(i))).every(Boolean);
+    if (fastOk) {
+      try {
+        const whole = createHash('sha256');
+        let remaining = pin.capsuleByteLen;
+        for (let i = 0; i < pin.dataShardsK; i++) {
+          const raw = readFileSync(shardPath(i));
+          const v = await verifyStch2Shard(new Uint8Array(raw), clean);
+          if (v.index !== i || v.k !== pin.dataShardsK || v.originalByteLen !== pin.capsuleByteLen) {
+            throw new Error(`refused: shard file ${i} does not hold data shard ${i}`);
+          }
+          const take = Math.min(remaining, raw.byteLength - STCH2_HEADER_BYTES);
+          whole.update(raw.subarray(STCH2_HEADER_BYTES, STCH2_HEADER_BYTES + take));
+          remaining -= take;
+          shards.push(raw);
+        }
+        if (whole.digest('hex') !== clean) throw new Error('refused: data shards do not form the pinned capsule');
+      } catch {
+        fastOk = false;
+        shards.length = 0;
+      }
+    }
+    if (!fastOk) {
       const held: Uint8Array[] = [];
       for (let i = 0; i < pin.totalShardsN; i++) if (existsSync(shardPath(i))) held.push(new Uint8Array(readFileSync(shardPath(i))));
       if (held.length < pin.dataShardsK) {
         throw new Error(`refused: ${pin.name} (${clean}) has ${held.length} of the ${pin.dataShardsK} shards needed in custody`);
       }
-      const r = await recoverStch2KofN(held);
+      const r = await recoverStch2KofN(held, clean);
       if (r.manifestRootHex !== pin.capsuleKappa || r.capsuleBytes.byteLength !== pin.capsuleByteLen) {
         throw new Error(`refused: shards rebuilt ${r.manifestRootHex}, not pinned ${pin.capsuleKappa}`);
       }

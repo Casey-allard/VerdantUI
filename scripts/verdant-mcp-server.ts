@@ -46,6 +46,7 @@ import {
   createSelfVerifiedKernelRecord,
   parseCatalogPin,
   parseKernelPin,
+  recoverStch2KofN,
   sha256Hex,
   shardStch2KofN,
   signHostedPin,
@@ -3277,21 +3278,41 @@ export class VerdantMcpRuntime {
           // Pages is user discovery only, never a work path: the engine frame pin is read from this
           // node's own custody (the parity-verified package written by bootstrap), never a gateway.
           const engine = this.getCustodyInventoryPage({ query: 'stitch://verdant/engine', limit: 1 }).packages[0];
-          let framePin: { name: string; capsuleKappa: string; capsuleByteLen: number; dataShardsK: number; totalShardsN: number; shardsHeld: number; kernelAdmitted: boolean } | null = null;
+          let framePin: { name: string; capsuleKappa: string; capsuleByteLen: number; dataShardsK: number; totalShardsN: number; shardsHeld: number; reconstructed: true; kernelAdmitted: boolean } | null = null;
+          let refusal: string | null = engine ? null : 'ERR_ENGINE_NOT_IN_CUSTODY';
           if (engine) {
             for (const entry of readdirSync(this.custodyDir).sort()) {
-              const pinFile = join(this.custodyDir, entry, 'pin.json');
+              const dir = join(this.custodyDir, entry);
+              const pinFile = join(dir, 'pin.json');
               if (!existsSync(pinFile)) continue;
               try {
                 const pin = parseKernelPin(readFileSync(pinFile, 'utf8'));
                 if (pin.name !== engine.name || pin.capsuleKappa !== engine.capsuleKappa) continue;
+                // An indexed pin is not custody: k verified shards must rebuild exactly the pinned kappa.
+                const shardFiles = readdirSync(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).sort();
+                if (shardFiles.length < pin.dataShardsK) {
+                  refusal = 'ERR_ENGINE_SHARDS_INSUFFICIENT';
+                  continue;
+                }
+                let rebuilt: { manifestRootHex: string } | null = null;
+                try {
+                  rebuilt = await recoverStch2KofN(shardFiles.map((f) => new Uint8Array(readFileSync(join(dir, f)))), pin.capsuleKappa);
+                } catch {
+                  rebuilt = null;
+                }
+                if (!rebuilt || rebuilt.manifestRootHex !== pin.capsuleKappa) {
+                  refusal = 'ERR_ENGINE_RECONSTRUCTION_FAILED';
+                  continue;
+                }
+                refusal = null;
                 framePin = {
                   name: pin.name,
                   capsuleKappa: pin.capsuleKappa,
                   capsuleByteLen: pin.capsuleByteLen,
                   dataShardsK: pin.dataShardsK,
                   totalShardsN: pin.totalShardsN,
-                  shardsHeld: engine.shardsHeld,
+                  shardsHeld: shardFiles.length,
+                  reconstructed: true,
                   kernelAdmitted: Boolean((pin as { kernel?: unknown }).kernel),
                 };
                 break;
@@ -3303,7 +3324,7 @@ export class VerdantMcpRuntime {
           out = {
             source: 'custody',
             framePin,
-            ...(framePin ? {} : { code: 'ERR_ENGINE_NOT_IN_CUSTODY' }),
+            ...(framePin ? {} : { code: refusal ?? 'ERR_ENGINE_NOT_IN_CUSTODY' }),
             custody: this.getCustodyInventoryPage({ limit: 10, offset: 0 }),
           };
           break;

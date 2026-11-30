@@ -293,3 +293,14 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     assert.throws(() => ids('A', ''), TypeError);
   });
 });
+
+describe('joinNoticeAfterUpdate', () => {
+  it('sends a join notice only for a committed roster, at the committed epoch', async () => {
+    const { joinNoticeAfterUpdate } = await import('./verdantMessagingStore');
+    const held = [{ id: 'thr-x', mlsEpoch: 1, participants: [{ prismId: 'prism:a-1' }, { prismId: 'prism:b-2' }] }];
+    assert.equal(joinNoticeAfterUpdate({ ok: true }, held, 'thr-x', 'prism:c-3'), null);
+    assert.equal(joinNoticeAfterUpdate({ ok: false }, held, 'thr-x', 'prism:c-3'), null);
+    const committed = [{ id: 'thr-x', mlsEpoch: 2, participants: [...held[0].participants, { prismId: 'prism:c-3' }] }];
+    assert.deepEqual(joinNoticeAfterUpdate({ ok: true }, committed, 'thr-x', 'prism:c-3'), { epoch: 2, participantCount: 3 });
+  });
+});

@@ -551,12 +551,12 @@ export class VerdantMcpStudioAdapter {
     // Reconstruct capsule from k shards and inspect embedded VDNT_GIT_HIST_V1 packfile if present
     const shardFiles = readdirSync(pkgDir)
       .filter((f) => /^shard-\d+\.stch$/.test(f))
-      .sort()
-      .slice(0, pin.dataShardsK);
+      .sort();
     if (shardFiles.length >= pin.dataShardsK) {
       try {
         const recovered = await recoverStch2KofN(
           shardFiles.map((f) => new Uint8Array(readFileSync(join(pkgDir, f)))),
+          pin.capsuleKappa,
         );
         const cap = recovered.capsuleBytes;
         if (cap.byteLength > 24 && Buffer.from(cap.subarray(0, 16)).toString('utf8') === 'VDNT_GIT_HIST_V1') {

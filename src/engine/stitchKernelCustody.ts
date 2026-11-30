@@ -299,7 +299,10 @@ export async function verifyStch2Shard(
   };
 }
 
-export async function recoverStch2KofN(rawShards: readonly Uint8Array[]): Promise<{
+export async function recoverStch2KofN(
+  rawShards: readonly Uint8Array[],
+  expectedManifestRootHex: string | null = null,
+): Promise<{
   readonly capsuleBytes: Uint8Array;
   readonly manifestRootHex: string;
   readonly k: number;
@@ -308,12 +311,23 @@ export async function recoverStch2KofN(rawShards: readonly Uint8Array[]): Promis
   if (rawShards.length === 0) {
     throw new Error('refused: no STCH2 shards supplied for recovery');
   }
+  // Verified-shard selection: each shard is checked on its own, and a shard that fails its integrity
+  // check or disagrees with the expected capsule is skipped, never fatal, so any k verified shards
+  // (data or parity, in any combination) rebuild the capsule.
+  const expected = expectedManifestRootHex ? expectedManifestRootHex.toLowerCase() : null;
   const verified: Stch2Shard[] = [];
   const seenIndices = new Set<number>();
+  const skipped: string[] = [];
   let first: Stch2Shard | null = null;
 
   for (const raw of rawShards) {
-    const s = await verifyStch2Shard(raw, first?.manifestRootHex ?? null);
+    let s: Stch2Shard;
+    try {
+      s = await verifyStch2Shard(raw, expected ?? first?.manifestRootHex ?? null);
+    } catch (err) {
+      skipped.push(err instanceof Error ? err.message : String(err));
+      continue;
+    }
     if (!first) {
       first = s;
     } else if (
@@ -321,7 +335,8 @@ export async function recoverStch2KofN(rawShards: readonly Uint8Array[]): Promis
       s.n !== first.n ||
       s.originalByteLen !== first.originalByteLen
     ) {
-      throw new Error(`refused: incompatible STCH2 shard ${s.index}`);
+      skipped.push(`refused: incompatible STCH2 shard ${s.index}`);
+      continue;
     }
     if (!seenIndices.has(s.index)) {
       seenIndices.add(s.index);
@@ -331,7 +346,8 @@ export async function recoverStch2KofN(rawShards: readonly Uint8Array[]): Promis
 
   if (!first || verified.length < first.k) {
     throw new Error(
-      `refused: insufficient STCH2 shards (${verified.length}/${first?.k ?? 1} required)`,
+      `refused: insufficient STCH2 shards (${verified.length}/${first?.k ?? 1} required)` +
+        (skipped.length ? `; skipped ${skipped.length}: ${skipped[0]}` : ''),
     );
   }
 
@@ -1081,14 +1097,14 @@ export function createKernelCustody(options?: {
     if (!heldSet || heldSet.size < pin.dataShardsK) {
       throw new Error(`refused: insufficient shards (${heldSet?.size ?? 0}/${pin.dataShardsK})`);
     }
-    const sortedIndices = Array.from(heldSet).sort((a, b) => a - b).slice(0, pin.dataShardsK);
+    // Offer every held shard: recovery verifies each against the pinned kappa and skips bad ones.
+    const sortedIndices = Array.from(heldSet).sort((a, b) => a - b);
     const loaded: Uint8Array[] = [];
     for (const idx of sortedIndices) {
       const bytes = await store.read(kappa, `shard-${idx}.stch`);
-      if (!bytes) throw new Error(`refused: missing stored shard ${idx} for capsule ${kappa}`);
-      loaded.push(bytes);
+      if (bytes) loaded.push(bytes);
     }
-    const recovered = await recoverStch2KofN(loaded);
+    const recovered = await recoverStch2KofN(loaded, pin.capsuleKappa);
     if (recovered.manifestRootHex !== pin.capsuleKappa) {
       throw new Error('refused: rebuilt capsule kappa mismatch');
     }

@@ -291,13 +291,21 @@ function bindKernelChannel(channel, remotePrismId) {
       }
       const heldSet = new Set(mine.held || []);
       const needK = Number(mine.dataShardsK || entry.dataShardsK || 0);
-      for (let i = 0; i < needK; i++) {
-        if (!heldSet.has(i) && entry.held.includes(i)) {
+      // Any k verified shards open a capsule: pull whatever the remote holds (data shards first,
+      // then parity) until k are held. A shard the store refuses is skipped, not fatal.
+      const offered = entry.held
+        .filter((i) => Number.isInteger(i) && i >= 0 && !heldSet.has(i))
+        .sort((a, b) => a - b);
+      for (const i of offered) {
+        if (heldSet.size >= needK) break;
+        try {
           const buf = await requestShard(kappa, i);
           await storeShardOnDisk(kappa, i, buf);
           heldSet.add(i);
           pulledShards++;
           await report('shard-pulled', { remotePrismId, capsuleKappa: kappa, index: i, bytes: buf.byteLength });
+        } catch (err) {
+          await report('shard-refused', { remotePrismId, capsuleKappa: kappa, index: i, reason: String(err && err.message || err) });
         }
       }
     }
