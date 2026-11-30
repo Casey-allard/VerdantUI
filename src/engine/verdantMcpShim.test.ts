@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { blake3 as studioBlake3, jcs as studioJcs } from '../generated/studio/history-envelope.mjs';
 import { McpSessionProxy, resolveRelease } from '../../scripts/verdant-mcp-shim';
+import { buildMcpBundle } from '../../scripts/build-mcp-bundle';
 import {
   MCP_BUNDLE_PATH,
   MCP_GRANT_PATH,
@@ -173,6 +175,52 @@ describe('verdant-mcp shim', () => {
       child?.removeAllListeners('exit');
       child?.kill();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the built runtime answers initialize when run from the cache name the shim gives it', async () => {
+    const dist = mkdtempSync(join(tmpdir(), 'shim-dist-'));
+    const data = mkdtempSync(join(tmpdir(), 'shim-data-'));
+    try {
+      writeFileSync(join(dist, 'live-bundle.json'), '{}');
+      const { runtime } = await buildMcpBundle(process.cwd(), dist);
+      const cached = join(dist, `runtime-${runtime.sha256}.mjs`);
+      renameSync(join(dist, MCP_BUNDLE_PATH), cached);
+      assert.equal(await sha256Hex(readFileSync(cached)), runtime.sha256);
+      const { NODE_TEST_CONTEXT: _ctx, ...env } = process.env;
+      const child = spawn(process.execPath, [cached], {
+        cwd: dist,
+        env: { ...env, VERDANT_DATA_DIR: data, VERDANT_MCP_POLL_MS: '3600000' },
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+      const reply = await new Promise<Record<string, unknown> | null>((resolve) => {
+        let buf = '';
+        const timer = setTimeout(() => resolve(null), 20_000);
+        child.stdout.on('data', (d: Buffer) => {
+          buf += d.toString();
+          for (const line of buf.split('\n').slice(0, -1)) {
+            const m = JSON.parse(line) as Record<string, unknown>;
+            if (m.id === 1) {
+              clearTimeout(timer);
+              resolve(m);
+            }
+          }
+          buf = buf.slice(buf.lastIndexOf('\n') + 1);
+        });
+        child.on('exit', () => {
+          clearTimeout(timer);
+          resolve(null);
+        });
+        child.stdin.write(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } })}\n`,
+        );
+      });
+      child.kill();
+      assert.ok(reply, 'runtime exited or stayed silent instead of answering initialize');
+      assert.equal((reply!.result as { serverInfo: { name: string } }).serverInfo.name, 'verdant-mcp');
+    } finally {
+      rmSync(dist, { recursive: true, force: true });
+      rmSync(data, { recursive: true, force: true });
     }
   });
 });

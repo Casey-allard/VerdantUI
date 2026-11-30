@@ -3163,7 +3163,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.1' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.2' },
         },
       };
     }
@@ -3609,7 +3609,8 @@ function runStdioServer(runtime: VerdantMcpRuntime): void {
   });
 }
 
-const isMain = isEntryModule(import.meta.url, 'verdant-mcp-server', 'verdant-mcp');
+// The shim caches each granted runtime by its sha256 as runtime-<sha256>.mjs and runs it from there.
+const isMain = isEntryModule(import.meta.url, 'verdant-mcp-server', 'verdant-mcp', /^runtime-[0-9a-f]{64}$/);
 
 if (isMain) {
   const runtime = new VerdantMcpRuntime({
