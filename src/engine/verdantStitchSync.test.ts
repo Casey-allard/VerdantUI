@@ -284,11 +284,6 @@ describe('VerdantStitchSyncClient live updates', () => {
     assert.equal(client.cancelHeldDraft(held.heldId), true);
     assert.equal(client.getSnapshot().heldDrafts.length, 0);
 
-    // Without this device's own message key, nothing leaves in the clear: it is held.
-    c.bootedRoot = { keys: {} };
-    const r3 = await c.publishToTransports(null, { prismId: 'prism:me' }, { type: 'verdant/thread-event/1', event: { threadId: 'thr-held', body: 'third' } });
-    assert.equal(r3.ok, false);
-    assert.equal(published.length, 3);
   });
 
   it('accepts a thread record only from a member, and an update only from a member of the held record', () => {

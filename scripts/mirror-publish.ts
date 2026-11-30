@@ -46,6 +46,8 @@ export const MIRROR_LOCAL_GATES: readonly MirrorGateStep[] = [
   { name: 'studio:check', command: 'npm run studio:check' },
   { name: 'lint', command: 'npm run lint' },
   { name: 'test', command: 'npm test' },
+  // A release that could hold anyone's messages or grants cannot ship (Alex 2026-11-30 22:39Z).
+  { name: 'send-liveness', command: 'npm run test:send-liveness' },
   { name: 'test:bench', command: 'npm run test:bench' },
   { name: 'build:pages', command: 'npm run build:pages' },
 ];

@@ -1238,13 +1238,17 @@ export class VerdantStitchSyncClient {
         this.heldThreadPayloads.push(retry);
         return { ok: true };
       }
-      if (targetThread && myHpkePub) {
-        const recipientKeys: Record<string, string> = { [id.prismId]: myHpkePub };
+      const recipientKeys: Record<string, string> = myHpkePub ? { [id.prismId]: myHpkePub } : {};
+      if (targetThread) {
         for (const p of targetThread.participants) {
           if (p.prismId === id.prismId || p.prismId === 'prism:verdant-assistant') continue;
           const pk = this.peerProfilesMap.get(p.prismId)?.hpkePublicKey;
           if (pk) recipientKeys[p.prismId] = pk;
         }
+      }
+      // Sealed to every key held, this device's own included when it has one. Only a device that
+      // holds no key at all for this thread (no identity loaded, nobody's profile) has to wait.
+      if (targetThread && Object.keys(recipientKeys).length > 0) {
         const sealed = await sealChatPayload({
           threadId: targetThread.id,
           senderPrismId: id.prismId,
@@ -1304,7 +1308,7 @@ export class VerdantStitchSyncClient {
         return {
           ok: false,
           error: targetThread
-            ? 'Held as a draft: this device has no message key yet'
+            ? 'Held as a draft: this device holds no message key for anyone in this conversation yet'
             : 'Held as a draft: this thread is not open on this device yet',
         };
       }
