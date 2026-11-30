@@ -29,7 +29,7 @@ const QUEUE_DIR = resolve(ROOT, argVal('--queue-dir', '.verdant/forge/queue-seq3
 const CUSTODY_DIR = join(ROOT, '.verdant/custody');
 const AUTH_CUSTODY_DIR = join(ROOT, '.verdant/forge/authorities-custody');
 const PROVER_DIR = join(ROOT, '.verdant/forge/prover');
-const WASM_PATH = join(ROOT, '.verdant/forge/verdant-vcs.wasm');
+const WASM_PATH = process.env.VERDANT_VCS_WASM ?? join(ROOT, '.verdant/forge/verdant-vcs.wasm');
 const START_KAPPA = argVal('--start-kappa', '9d8df990ea2dbc4b7347f0d449c60b7017cdc081716f2fa31349383b79622ba2');
 const JOB_LABELS = argVal('--jobs', 'main-2,main-3,main-4')
   .split(',')

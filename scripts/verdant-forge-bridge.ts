@@ -387,8 +387,9 @@ export class VerdantDiskForge {
       bytes = readFileSync(this.wasmPath);
     } else {
       // No installed copy: accept the module from authority custody only by its pinned digest, so a
-      // peer can supply it (pushed as a file manifest, stored by verdant_custody_put_authority).
-      const held = join(dirname(this.wasmPath), 'authorities-custody', VERDANT_VCS_WASM_SHA256);
+      // peer can supply it (pushed as a file manifest, stored by verdant_custody_put_authority at
+      // <custodyDir>/authorities/<sha256>.bin).
+      const held = join(this.custodyDir, 'authorities', `${VERDANT_VCS_WASM_SHA256}.bin`);
       if (!existsSync(held)) {
         throw new Error(
           `refused: verdant-vcs.wasm not found at ${this.wasmPath} nor in authority custody as sha256 ${VERDANT_VCS_WASM_SHA256}`,

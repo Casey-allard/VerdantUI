@@ -599,7 +599,7 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_forge_inspect',
     description:
-      'Inspect the live Verdant Engine frame pin (VE-85 keyless kernel kappa) and local peer-held custody without opening a browser.',
+      'Inspect the Verdant Engine frame pin held in local parity-verified custody (VE-85 keyless kernel kappa) and the local custody inventory. Reads no gateway.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -3274,22 +3274,36 @@ export class VerdantMcpRuntime {
           break;
         }
         case 'verdant_forge_inspect': {
-          // A bounded probe: an unreachable mirror must never hold the MCP session.
-          const framePin = await fetch('https://afflom.github.io/verdant-engine/frame/frame-pin.json', {
-            signal: AbortSignal.timeout(8_000),
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
+          // Pages is user discovery only, never a work path: the engine frame pin is read from this
+          // node's own custody (the parity-verified package written by bootstrap), never a gateway.
+          const engine = this.getCustodyInventoryPage({ query: 'stitch://verdant/engine', limit: 1 }).packages[0];
+          let framePin: { name: string; capsuleKappa: string; capsuleByteLen: number; dataShardsK: number; totalShardsN: number; shardsHeld: number; kernelAdmitted: boolean } | null = null;
+          if (engine) {
+            for (const entry of readdirSync(this.custodyDir).sort()) {
+              const pinFile = join(this.custodyDir, entry, 'pin.json');
+              if (!existsSync(pinFile)) continue;
+              try {
+                const pin = parseKernelPin(readFileSync(pinFile, 'utf8'));
+                if (pin.name !== engine.name || pin.capsuleKappa !== engine.capsuleKappa) continue;
+                framePin = {
+                  name: pin.name,
+                  capsuleKappa: pin.capsuleKappa,
+                  capsuleByteLen: pin.capsuleByteLen,
+                  dataShardsK: pin.dataShardsK,
+                  totalShardsN: pin.totalShardsN,
+                  shardsHeld: engine.shardsHeld,
+                  kernelAdmitted: Boolean((pin as { kernel?: unknown }).kernel),
+                };
+                break;
+              } catch {
+                // malformed entry: skipped, as in the inventory
+              }
+            }
+          }
           out = {
-            forgeUrl: 'https://afflom.github.io/verdant-engine/forge/',
-            kernelUrl: 'https://afflom.github.io/verdant-engine/kernel/',
-            framePin: framePin
-              ? {
-                  releaseVersion: (framePin as { releaseVersion?: string }).releaseVersion,
-                  releaseKappaHex: (framePin as { releaseKappaHex?: string }).releaseKappaHex,
-                  capsuleByteLen: (framePin as { capsuleByteLen?: number }).capsuleByteLen,
-                }
-              : null,
+            source: 'custody',
+            framePin,
+            ...(framePin ? {} : { code: 'ERR_ENGINE_NOT_IN_CUSTODY' }),
             custody: this.getCustodyInventoryPage({ limit: 10, offset: 0 }),
           };
           break;

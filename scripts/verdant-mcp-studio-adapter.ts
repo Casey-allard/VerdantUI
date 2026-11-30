@@ -38,6 +38,7 @@ interface PeerPushChannel {
   authB64u: string;
 }
 import { join } from 'node:path';
+import { VERDANT_VCS_WASM_SHA256 } from './verdant-forge-bridge';
 import * as pushEngine from '../src/generated/studio/push-engine.mjs';
 import { handlers as createPushHandlers } from '../src/generated/studio/push-mcp-handlers.mjs';
 import {
@@ -1326,15 +1327,38 @@ export class VerdantMcpStudioAdapter {
 
   launchBackgroundQueueExecutor(job: EnqueuedForgeJob): void {
     const runnerScript = join(this.host.cwd, 'scripts', 'run-studio-queue-ipns.ts');
-    const wasmPath = join(this.host.cwd, '.verdant', 'forge', 'verdant-vcs.wasm');
-    if (
-      process.env.VERDANT_FORGE_AUTO_EXECUTE === '0' ||
-      !existsSync(runnerScript) ||
-      !existsSync(wasmPath)
-    ) {
+    if (process.env.VERDANT_FORGE_AUTO_EXECUTE === '0') return;
+    const jobJsonPathEarly = join(this.forgeJobsDir, `${job.jobId}.json`);
+    // A job that cannot run is refused with a typed error the self-healing loop can see, never dropped.
+    const refuse = (code: string, detail: string) => {
+      try {
+        const cur = existsSync(jobJsonPathEarly) ? JSON.parse(readFileSync(jobJsonPathEarly, 'utf8')) : job;
+        writeJsonAtomic(jobJsonPathEarly, { ...cur, status: 'refused', stage: 'preflight', error: code, diagnostics: [`${code}: ${detail}`], updatedAt: new Date().toISOString() });
+      } catch {
+        // status write is best effort; the refusal is also logged
+      }
+      console.error(`forge job ${job.jobId} refused ${code}: ${detail}`);
+    };
+    if (!existsSync(runnerScript)) {
+      refuse('ERR_FORGE_RUNNER_MISSING', `${runnerScript} not found`);
       return;
     }
+    const installedWasm = join(this.host.cwd, '.verdant', 'forge', 'verdant-vcs.wasm');
+    const custodyWasm = join(this.authoritiesDir, `${VERDANT_VCS_WASM_SHA256}.bin`);
+    let wasmPath: string | null = null;
+    if (existsSync(installedWasm)) wasmPath = installedWasm;
+    else if (existsSync(custodyWasm) && sha256HexNode(readFileSync(custodyWasm)) === VERDANT_VCS_WASM_SHA256) wasmPath = custodyWasm;
+    if (!wasmPath) {
+      refuse('ERR_VCS_WASM_MISSING', `no verdant-vcs.wasm installed and none in authority custody at sha256 ${VERDANT_VCS_WASM_SHA256}`);
+      return;
+    }
+    void this.host.getIdentity().then(
+      (id) => this.runQueueJob(job, runnerScript, wasmPath!, `Verdant helper <${id.prismId}>`),
+      (err) => refuse('ERR_IDENTITY_UNAVAILABLE', err instanceof Error ? err.message : String(err)),
+    );
+  }
 
+  private runQueueJob(job: EnqueuedForgeJob, runnerScript: string, wasmPath: string, author: string): void {
     const workDir = join(this.forgeJobsDir, `${job.jobId}-work`);
     mkdirSync(workDir, { recursive: true });
     copyFileSync(job.stepsPath, join(workDir, `${job.jobLabel}.json`));
@@ -1363,6 +1387,7 @@ export class VerdantMcpStudioAdapter {
       {
         cwd: this.host.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, VERDANT_ROOT: this.host.cwd, VERDANT_AUTHOR: author, VERDANT_VCS_WASM: wasmPath },
       },
     );
 

@@ -329,6 +329,24 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.ok(names.includes('verdant_forge_tree'));
       assert.ok(names.includes('verdant_forge_read'));
       assert.ok(names.includes('verdant_forge_write'));
+
+      // verdant_forge_inspect reads the engine pin from custody only: Pages is never a work path.
+      const realFetch = globalThis.fetch;
+      const fetched: string[] = [];
+      globalThis.fetch = (async (u: unknown) => {
+        fetched.push(String(u));
+        throw new Error('no network in forge_inspect');
+      }) as typeof fetch;
+      try {
+        const insp = await runtime.callTool('verdant_forge_inspect', {});
+        const data = JSON.parse(insp.content[0].text) as { source: string; framePin: unknown; code?: string };
+        assert.equal(data.source, 'custody');
+        assert.equal(data.framePin, null);
+        assert.equal(data.code, 'ERR_ENGINE_NOT_IN_CUSTODY');
+        assert.deepEqual(fetched.filter((u) => u.includes('github.io')), []);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
