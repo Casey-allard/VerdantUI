@@ -85,3 +85,14 @@ describe('VerdantUI Space proposals', () => {
     assert.equal(fold([create(), ev(C, { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId: 'p1' })]).status, 'withdrawn');
   });
 });
+
+describe('Space thread placement', () => {
+  it('a member-sent Space event places a thread in the VerdantUI Space; outsiders and plain chat do not', async () => {
+    const { spaceOfThreadEvents, VERDANT_UI_SPACE } = await import('./verdantSpaceProposals');
+    const e = (sender: string, schema?: string) => ({ id: 'e', senderPrismId: sender, at: '2026-11-30T20:00:00Z', ...(schema ? { data: { schema } } : {}) });
+    assert.equal(spaceOfThreadEvents([e(C, SPACE_PROPOSAL_SCHEMA)], [C, G]), VERDANT_UI_SPACE);
+    assert.equal(spaceOfThreadEvents([e(C, 'verdant-ui/steward-bootstrap/1')], [C]), VERDANT_UI_SPACE);
+    assert.equal(spaceOfThreadEvents([e(M, SPACE_PROPOSAL_SCHEMA)], [C, G]), undefined);
+    assert.equal(spaceOfThreadEvents([e(C)], [C]), undefined);
+  });
+});

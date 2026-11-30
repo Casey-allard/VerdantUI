@@ -107,6 +107,8 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
 
   const normalizedQuery = threadQuery.trim().toLowerCase();
   const visibleThreads = messagingSnap.threads.filter((t) => {
+    // VerdantUI Space threads live in the Space, not in the thread list.
+    if (t.spaceId === VERDANT_UI_SPACE_ID) return false;
     if (topologyFilter !== 'all' && t.topology !== topologyFilter) return false;
     if (!normalizedQuery) return true;
     return (

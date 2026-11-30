@@ -141,3 +141,16 @@ export function actionableFor(proposals: readonly SpaceProposal[], viewer: strin
     (p.status === 'promoted' && stewardsOf(p.context).includes(viewer) && !(p.signedBy ?? []).includes(viewer)),
   );
 }
+
+/** The Space a thread belongs to, from its own signed events: any Space proposal or stewardship
+ * event sent by a member places the thread in the VerdantUI Space. */
+export const VERDANT_UI_SPACE = 'verdant-space:verdantui' as const;
+const SPACE_SCHEMA_PREFIXES = ['verdant-ui/space-proposal', 'verdant-ui/steward-'];
+export function spaceOfThreadEvents(events: readonly SpaceEvent[], members: readonly string[]): string | undefined {
+  return events.some((e) => {
+    const schema = (e.data as { schema?: unknown } | undefined)?.schema;
+    return typeof schema === 'string' && SPACE_SCHEMA_PREFIXES.some((p) => schema.startsWith(p)) && members.includes(e.senderPrismId);
+  })
+    ? VERDANT_UI_SPACE
+    : undefined;
+}

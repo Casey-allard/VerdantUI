@@ -15,6 +15,7 @@
  */
 
 import { archivedEventIds, isThreadArchiveEvent } from './verdantThreadArchive';
+import { spaceOfThreadEvents } from './verdantSpaceProposals';
 import {
   createContactInviteCard,
   createSignedPermissionGrant,
@@ -631,7 +632,9 @@ export class VerdantMessagingStore {
       visibleEventsLookup.set(st.id, visibleEvs);
       const last = visibleEvs[visibleEvs.length - 1];
       const mappedSpaceId =
-        this.stitchSnap?.threadSpaceMap[st.id] ?? this.state.threadSpaceMap?.[st.id];
+        this.stitchSnap?.threadSpaceMap[st.id] ??
+        this.state.threadSpaceMap?.[st.id] ??
+        spaceOfThreadEvents(rawEvs, participants.map((p) => p.prismId));
       threads.push({
         id: st.id,
         title: st.title,
