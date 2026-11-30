@@ -794,6 +794,13 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
         });
         assert.equal(stalePub.isError, true);
         assert.match(stalePub.content[0].text, /ERR_GRANT_MISMATCH/);
+
+        // Release steward keys carry a role, never a Prism ID: the key alone finds the grant.
+        (runtime as unknown as { owners: unknown }).owners = [
+          { role: 'verdantui-release-steward', publicKeyXY: [rtId.publicKeyJwk.x, rtId.publicKeyJwk.y] },
+        ];
+        const byRoleKey = await runtime.callTool('verdant_ui_publish', { approvalEventId: stale.id, dryRun: true });
+        assert.match(byRoleKey.content[0].text, /ERR_GRANT_MISMATCH/);
       } finally {
         runtime.dispose();
       }

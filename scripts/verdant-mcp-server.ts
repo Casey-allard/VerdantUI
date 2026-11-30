@@ -89,7 +89,7 @@ import {
   VerdantMcpStudioAdapter,
 } from './verdant-mcp-studio-adapter';
 import { isEntryModule } from './entry-module';
-import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
+import { parseReleaseDigest, uiReleaseDigestOf, verifyOwnerGrant } from './verdant-mcp-release';
 import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
 import { IngressBudget } from '../src/engine/verdantObserverOps';
 import {
@@ -2809,11 +2809,10 @@ export class VerdantMcpRuntime {
         match &&
         (match.kind === 'approval' || match.kind === 'decision') &&
         match.senderKind === 'human' &&
-        // senderKind is self-declared: only the owner's Prism ID, signed with the owner's pinned
-        // key, grants.
+        // senderKind and senderPrismId are self-declared: only a release steward key grants
+        // (the key is the authority, never a person's Prism ID).
         this.owners.some(
           (o) =>
-            o.prismId === match.senderPrismId &&
             o.publicKeyXY[0] === match.publicKeyJwk?.x &&
             o.publicKeyXY[1] === match.publicKeyJwk?.y,
         ) &&
@@ -2908,6 +2907,10 @@ export class VerdantMcpRuntime {
       throw new Error(
         `refused ERR_GRANT_MISMATCH: ${params.approvalEventId} approves ${String(grant.data?.proposalDigest ?? 'nothing')}, but this node would publish ${expectedDigest}`,
       );
+    }
+    const verified = await verifyOwnerGrant(grant as never, this.owners, expectedDigest);
+    if (!verified.ok) {
+      throw new Error(`refused ERR_MISSING_GRANT: ${params.approvalEventId}: ${verified.reason}`);
     }
     // The owner's signed grant ships with the release so MCP hosts can verify the runtime.
     const grantFile = join(this.dataDir, 'release-grant.json');
