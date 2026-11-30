@@ -38,6 +38,9 @@ const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: s
   const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot());
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
+  // The revision the author is reading, fixed when the draft starts so a newer revision never
+  // captures a comment written about text the author has not read.
+  const [seenDigest, setSeenDigest] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const thread = snap.threads.find((t) => t.id === threadId);
@@ -59,7 +62,11 @@ const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: s
               <li key={e.id} className={e.kind === 'step' ? 'text-[11px] text-slate-500' : 'text-xs text-slate-800 dark:text-slate-100'}>
                 <span className="font-semibold">{name(e.author)}</span> {e.kind === 'step' ? e.text : null}
                 <span className="ml-1 text-slate-400">{new Date(e.at).toLocaleString()}</span>
-                {e.kind === 'comment' && revNumber(e.revisionDigest) !== undefined && <span className="ml-1 text-slate-400">on revision {revNumber(e.revisionDigest)}</span>}
+                {e.kind === 'comment' && (
+                  <span className="ml-1 text-slate-400">
+                    {revNumber(e.revisionDigest) !== undefined ? `on revision ${revNumber(e.revisionDigest)}` : 'revision unspecified'}
+                  </span>
+                )}
                 {e.kind === 'comment' && <p className="mt-0.5 whitespace-pre-wrap">{e.text}</p>}
               </li>
             ))}
@@ -72,19 +79,33 @@ const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: s
                 if (!text.trim() || !threadId) return;
                 setBusy(true);
                 void client
-                  .sendEvent({ threadId, kind: 'message', body: text, data: { schema: SPACE_COMMENT_SCHEMA, proposalId, ...(latestRev ? { revisionDigest: latestRev.digest } : {}) } })
+                  .sendEvent({ threadId, kind: 'message', body: text, data: { schema: SPACE_COMMENT_SCHEMA, proposalId, ...((seenDigest ?? latestRev?.digest) ? { revisionDigest: seenDigest ?? latestRev!.digest } : {}) } })
                   .then((res) => {
                     setBusy(false);
-                    if (res.ok) setText('');
+                    if (res.ok) {
+                      setText('');
+                      setSeenDigest(null);
+                    }
                     setNote(res.ok ? null : `Not sent: ${res.error ?? 'unknown error'}`);
                   });
               }}
             >
-              <input aria-label={`Comment on ${proposalId}`} value={text} onChange={(ev) => setText(ev.target.value)} placeholder="Comment on this proposal" className="h-8 flex-1 rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-[#141B26]" />
+              <input aria-label={`Comment on ${proposalId}`} value={text} onChange={(ev) => {
+                  if (seenDigest === null && latestRev) setSeenDigest(latestRev.digest);
+                  setText(ev.target.value);
+                }} placeholder="Comment on this proposal" className="h-8 flex-1 rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-[#141B26]" />
               <button type="submit" disabled={busy || !text.trim()} className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0F5132] px-3 text-xs font-semibold text-white disabled:opacity-50">
                 <Send className="h-3.5 w-3.5" /> Send
               </button>
             </form>
+          )}
+          {seenDigest && latestRev && seenDigest !== latestRev.digest && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              Revision {latestRev.number} was published while you wrote. Your comment stays on revision {revNumber(seenDigest)}, the one you read.{' '}
+              <button type="button" className="underline" onClick={() => setSeenDigest(latestRev.digest)}>
+                I've reviewed revision {latestRev.number}
+              </button>
+            </p>
           )}
           {note && <p className="text-[11px] text-rose-700">{note}</p>}
         </div>

@@ -33,15 +33,18 @@ describe('MCP verdant_space_proposal', () => {
       assert.equal((await call({ action: 'create', context: 'releases', refiners: [me.prismId] })).isError, true);
       // Comments stay with their proposal and leave its state unchanged.
       assert.equal((await call({ action: 'comment', text: '  ' })).isError, true);
-      r = await call({ action: 'comment', text: 'Why this threshold?' });
+      assert.equal((await call({ action: 'comment', text: 'no revision named' })).isError, true);
+      const heldBefore = (rt as unknown as { readThreadEvents(t: string): { data?: { digest?: string } }[] }).readThreadEvents(thr.id);
+      const rev1 = heldBefore.map((e) => e.data?.digest).filter(Boolean)[0];
+      r = await call({ action: 'comment', text: 'Why this threshold?', revisionDigest: rev1 });
       assert.equal(r.out.status, 'promoted');
       const { discussionOf } = await import('./verdantSpaceProposals');
       const held = (rt as unknown as { readThreadEvents(t: string): never[] }).readThreadEvents(thr.id);
       const d = discussionOf(held, 'observer-1', [me.prismId]);
       assert.deepEqual(d.filter((x) => x.kind === 'comment').map((x) => x.text), ['Why this threshold?']);
-      // A comment names the revision it was written about.
-      const latestDigest = d.filter((x) => x.kind === 'step').length ? held.map((e: { data?: { digest?: string } }) => e.data?.digest).filter(Boolean).pop() : undefined;
-      assert.equal(d.find((x) => x.kind === 'comment')?.revisionDigest, latestDigest);
+      // A comment names the revision its author read.
+      // The comment keeps revision 1, the one its author read, though revision 2 is latest.
+      assert.equal(d.find((x) => x.kind === 'comment')?.revisionDigest, rev1);
     } finally {
       rt.dispose();
       rmSync(tmp, { recursive: true, force: true });
