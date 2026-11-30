@@ -38,6 +38,9 @@ import {
 } from './verdantStitchSync';
 import { isThreadVisibleForLinkedIds } from './verdantRootIdentity';
 
+import { DEFAULT_ANCHOR_IPNS_MAILBOXES } from './verdantIpnsMailbox';
+const GENERIC_AGENT_LABEL = 'Verdant Agent';
+
 export type MessagingTopology = '1-way' | '2-way' | 'n-way';
 export type ActorMatrix = 'Self' | 'H2H' | 'H2M' | 'M2M';
 export type ContactKind = 'human' | 'agent';
@@ -474,7 +477,7 @@ export class VerdantMessagingStore {
       byPrismId.set(peer.prismId, {
         id: `peer-${peer.prismId}`,
         prismId: peer.prismId,
-        name: peer.label || (peer.role === 'agent' ? 'Verdant Agent' : peer.prismId),
+        name: this.displayName(peer.prismId, peer.label, peer.role === 'agent' ? 'agent' : 'human'),
         kind: peer.role === 'agent' ? 'agent' : 'human',
         tagline: hasEncryptedKey
           ? 'Encrypted messaging ready.'
@@ -490,7 +493,7 @@ export class VerdantMessagingStore {
         byPrismId.set(p.prismId, {
           id: `thread-peer-${p.prismId}`,
           prismId: p.prismId,
-          name: p.label || (p.kind === 'agent' ? 'Verdant Agent' : p.prismId),
+          name: this.displayName(p.prismId, p.label, p.kind),
           kind: p.kind,
           ...(p.githubHandle ? { handle: p.githubHandle } : {}),
           tagline:
@@ -508,6 +511,27 @@ export class VerdantMessagingStore {
     return Array.from(byPrismId.values());
   }
 
+  /**
+   * One display name per Prism ID. A specific label (from the event's participant record or
+   * the peer's signed substrate profile) wins; the generic agent label never replaces a
+   * specific one; anchor mailboxes give the fallback name.
+   */
+  private displayName(prismId: string, label: string | undefined, kind: string): string {
+    const specific = (l: unknown): string | null =>
+      typeof l === 'string' && l.trim() && l.trim() !== GENERIC_AGENT_LABEL ? l.trim() : null;
+    const profileLabel = (this.stitchSnap?.peerProfiles?.[prismId] as { label?: unknown } | undefined)?.label;
+    const anchor = DEFAULT_ANCHOR_IPNS_MAILBOXES.find((a) => a.prismId === prismId)?.label.replace(
+      / (MCP|Browser)$/,
+      '',
+    );
+    return (
+      specific(label) ??
+      specific(profileLabel) ??
+      anchor ??
+      (kind === 'agent' ? GENERIC_AGENT_LABEL : prismId)
+    );
+  }
+
   private mapStitchEvents(
     thread: StitchThread,
     rawEvents: readonly StitchThreadEvent[],
@@ -517,7 +541,7 @@ export class VerdantMessagingStore {
     nameMap.set(localUser.prismId, localUser.name);
     nameMap.set(VERDANT_LOCAL_ASSISTANT_PRISM_ID, 'VerdantUI Assistant');
     for (const p of thread.participants) {
-      nameMap.set(p.prismId, p.label || (p.kind === 'agent' ? 'Verdant Agent' : p.prismId));
+      nameMap.set(p.prismId, this.displayName(p.prismId, p.label, p.kind));
     }
     const localIds = new Set([localUser.prismId, ...(this.stitchSnap?.linkedPrismIds ?? [])]);
     const mapped: MessagingEvent[] = rawEvents.map((ev) => ({
@@ -529,7 +553,7 @@ export class VerdantMessagingStore {
       senderName:
         localIds.has(ev.senderPrismId)
           ? 'You'
-          : nameMap.get(ev.senderPrismId) ?? (ev.senderKind === 'human' ? 'You' : 'Verdant Agent'),
+          : nameMap.get(ev.senderPrismId) ?? this.displayName(ev.senderPrismId, undefined, ev.senderKind),
       senderKind: ev.senderKind,
       body: ev.body,
       data: ev.data,
@@ -594,7 +618,7 @@ export class VerdantMessagingStore {
       if (!isLocalUserCurrentMember(st.id, st.participants, localUser, linkedPrismIds)) continue;
       const participants: MessagingParticipant[] = st.participants.map((p) => ({
         prismId: p.prismId,
-        name: p.label || (p.kind === 'agent' ? 'Verdant Agent' : p.prismId),
+        name: this.displayName(p.prismId, p.label, p.kind),
         kind: p.kind,
         ...(p.githubHandle ? { handle: p.githubHandle } : {}),
       }));

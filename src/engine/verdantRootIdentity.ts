@@ -14,7 +14,7 @@
  *     a replacement `prism:device-*` identity.
  */
 
-import { ipnsRecordReadUrl } from './verdantGatewayRegistry';
+import { ipnsHeadReadUrl } from './verdantGatewayRegistry';
 import {
   bootIdentity,
   deriveKeys,
@@ -306,7 +306,7 @@ async function discoverLegacyChainSigner(
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => controller.abort(), 3_500) : null;
         try {
-          const res = await fetchFn(ipnsRecordReadUrl(base, ipnsName), {
+          const res = await fetchFn(ipnsHeadReadUrl(base, ipnsName), {
             headers: { Accept: 'application/vnd.ipfs.ipns-record' },
             cache: 'no-store',
             ...(controller ? { signal: controller.signal } : {}),

@@ -34,7 +34,7 @@ import {
   type Ed25519IpnsKeypair,
   type VerifiedIpnsV2Record,
 } from './verdantOpenTransport';
-import { ipnsRecordReadUrl, raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
+import { ipnsHeadReadUrl, ipnsRecordReadUrl, raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
 import {
   bootBrowserRootIdentity,
   updateRootMailboxProgress,
@@ -47,10 +47,19 @@ export const DEFAULT_ANCHOR_IPNS_MAILBOXES: ReadonlyArray<{
   readonly label: string;
   readonly prismId: string;
   readonly ipnsName: string;
+  /** The human owner: the only identity whose grants authorize releases. */
+  readonly owner?: boolean;
+  /**
+   * Owner's pinned P-256 signing key (JWK x, y), as published in the owner's IPNS-signed
+   * substrate profile. A Prism ID's 8-hex suffix alone is too short to bind a key.
+   */
+  readonly publicKeyXY?: readonly [string, string];
 }> = Object.freeze([
   {
     label: 'Alex Browser',
     prismId: 'prism:afflom-27bcb0c3',
+    owner: true,
+    publicKeyXY: ['uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I', 'yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4'],
     ipnsName: 'k51qzi5uqu5didr4y4aib9vlf0e8xfj2lb72i58ja2gy54s7iypqcq5z33zc13',
   },
   {
@@ -429,7 +438,7 @@ export class VerdantIpnsMailboxClient {
       headDec = race.winner.record;
       headEmbeddedBytes = race.winner.record.embeddedBytes;
     } else {
-      const headUrl = ipnsRecordReadUrl(this.routingUrl, peerIpnsName);
+      const headUrl = ipnsHeadReadUrl(this.routingUrl, peerIpnsName);
       // IMPORTANT: Do NOT send a `Cache-Control` request header! `delegated-ipfs.dev` rejects
       // `cache-control` in CORS preflight (204 without Access-Control-Allow-Origin), blocking
       // browser GETs. `Accept` alone is CORS-safelisted (zero preflight) and `cache: 'no-store'`

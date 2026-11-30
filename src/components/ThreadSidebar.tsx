@@ -30,6 +30,11 @@ import {
 } from '../engine/verdantMessagingStore';
 import type { EngineState, HeaderEngineSummary } from '../engine/workerClient';
 
+declare const __VERDANTUI_VERSION__: string | undefined;
+/** Release SemVer injected at build time from package.json (empty outside a Vite build). */
+const VERDANTUI_VERSION: string =
+  typeof __VERDANTUI_VERSION__ === 'string' ? __VERDANTUI_VERSION__ : '';
+
 interface ThreadSidebarProps {
   engineState?: EngineState;
   headerSummary?: HeaderEngineSummary;
@@ -526,8 +531,16 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
       </div>
 
       <div className="border-t border-slate-200 p-3.5 dark:border-slate-800">
-        <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-          VerdantUI
+        <div className="flex items-baseline gap-1.5 truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+          <span>VerdantUI</span>
+          {VERDANTUI_VERSION && (
+            <span
+              data-testid="verdantui-version"
+              className="font-mono text-[10px] font-normal text-slate-500 tabular-nums dark:text-slate-400"
+            >
+              v{VERDANTUI_VERSION}
+            </span>
+          )}
         </div>
         <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
           {isActivelyStreaming

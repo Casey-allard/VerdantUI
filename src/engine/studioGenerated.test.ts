@@ -740,8 +740,27 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
         assert.equal(refusedPub.isError, true);
         assert.match(refusedPub.content[0].text, /ERR_MISSING_GRANT/);
 
+        // A grant from any identity other than the pinned owner never authorizes a publish.
+        const notOwner = await runtime.sendThreadEvent({
+          threadId: thr.id,
+          kind: 'approval',
+          body: 'Approved',
+          data: { proposalDigest: 'verdantui-v9.9.9@0', decision: 'grant' },
+          senderOverride: { prismId: alexRoot.prismId, kind: 'human' },
+        });
+        const notOwnerPub = await runtime.callTool('verdant_ui_publish', {
+          approvalEventId: notOwner.id,
+          dryRun: true,
+        });
+        assert.equal(notOwnerPub.isError, true);
+        assert.match(notOwnerPub.content[0].text, /ERR_MISSING_GRANT/);
+
         // A human decline never authorizes a publish, and a grant binds one exact commit.
-        const human = { prismId: alexRoot.prismId, kind: 'human' as const };
+        const rtId = (await (runtime as unknown as { ensureInitialized(): Promise<{ prismId: string; publicKeyJwk: JsonWebKey }> }).ensureInitialized());
+        (runtime as unknown as { owners: unknown }).owners = [
+          { prismId: rtId.prismId, publicKeyXY: [rtId.publicKeyJwk.x, rtId.publicKeyJwk.y] },
+        ];
+        const human = { prismId: rtId.prismId, kind: 'human' as const };
         const declined = await runtime.sendThreadEvent({
           threadId: thr.id,
           kind: 'approval',

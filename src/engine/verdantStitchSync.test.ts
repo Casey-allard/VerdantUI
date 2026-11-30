@@ -180,3 +180,36 @@ describe('VerdantStitchSyncClient cryptographic & membership verification', () =
     assert.equal(client.getSnapshot().eventsByThread[thread.id]?.length, 2);
   });
 });
+
+describe('VerdantStitchSyncClient live updates', () => {
+  it('reopening the relay event stream never stops the IPNS mailbox poll', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, EventSource: g.EventSource, fetch: g.fetch };
+    g.window = { location: { hash: '' }, addEventListener: () => {} };
+    g.EventSource = class {
+      static CLOSED = 2;
+      readyState = 0;
+      addEventListener(): void {}
+      close(): void {}
+    };
+    g.fetch = async () => new Response('offline', { status: 503 });
+    const client = new VerdantStitchSyncClient();
+    try {
+      const c = client as unknown as {
+        startIpnsPolling(): void;
+        openEventStream(cfg: unknown, id: unknown, full: boolean): void;
+      };
+      c.startIpnsPolling();
+      assert.equal(client.isIpnsPolling(), true);
+      c.openEventStream({ relayUrl: 'https://relay.invalid', syncTopic: 't' }, {}, true);
+      assert.equal(client.isIpnsPolling(), true);
+      client.disconnect();
+      assert.equal(client.isIpnsPolling(), false);
+    } finally {
+      client.disconnect();
+      g.window = saved.window;
+      g.EventSource = saved.EventSource;
+      g.fetch = saved.fetch;
+    }
+  });
+});

@@ -17,8 +17,9 @@
  *   4. Full W3C OTLP/JSONL telemetry to `.verdant/mcp/telemetry.jsonl`.
  */
 
-import { IPNS_READ_VIA_HOST, ipnsRecordReadUrl } from '../src/engine/verdantGatewayRegistry';
+import { IPNS_READ_VIA_HOST, ipnsHeadReadUrl, ipnsRecordReadUrl } from '../src/engine/verdantGatewayRegistry';
 import {
+  DEFAULT_ANCHOR_IPNS_MAILBOXES,
   MAX_INLINE_ENVELOPE_BYTES,
   publishV2OnlyParts,
   resolveRelayPayload,
@@ -182,6 +183,8 @@ export interface VerdantMcpRuntimeOptions {
   readonly delegatedRoutingUrl?: string;
   readonly fetchImpl?: typeof fetch;
   readonly followedMailboxes?: readonly string[];
+  /** Identities whose signed grants authorize releases (default: the owner anchor). */
+  readonly owners?: ReadonlyArray<{ readonly prismId: string; readonly publicKeyXY: readonly [string, string] }>;
   readonly subscriptionPollIntervalMs?: number;
   readonly maxRetainedThreadEvents?: number;
 }
@@ -753,6 +756,7 @@ export class VerdantMcpRuntime {
   } | null = null;
   private readonly delegatedRoutingUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly owners: ReadonlyArray<{ readonly prismId: string; readonly publicKeyXY: readonly [string, string] }>;
   private readonly followedMailboxes: Set<string>;
   private readonly subscriptionPollIntervalMs: number;
   private readonly maxRetainedThreadEvents: number;
@@ -777,6 +781,11 @@ export class VerdantMcpRuntime {
     this.processedForgeProposalsPath = join(this.cwd, '.verdant', 'forge', 'processed-proposals.json');
     this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.owners =
+      options.owners ??
+      DEFAULT_ANCHOR_IPNS_MAILBOXES.flatMap((a) =>
+        a.owner && a.publicKeyXY ? [{ prismId: a.prismId, publicKeyXY: a.publicKeyXY }] : [],
+      );
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
     const peersFile = join(this.dataDir, 'ipns-peers.json');
     if (existsSync(peersFile)) {
@@ -1083,7 +1092,7 @@ export class VerdantMcpRuntime {
       this.emitLogAlert('warning', 'verdant.security', { uri: `verdant://mailbox/${clean}`, reason });
       throw new Error(reason);
     }
-    const url = ipnsRecordReadUrl(this.delegatedRoutingUrl, clean, IPNS_READ_VIA_HOST);
+    const url = ipnsHeadReadUrl(this.delegatedRoutingUrl, clean, IPNS_READ_VIA_HOST);
     let resp = await this.fetchImpl(url, {
       headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache', Origin: VERDANT_UI_ORIGIN },
     });
@@ -1556,8 +1565,10 @@ export class VerdantMcpRuntime {
       ? [alexMb, ...mailboxes.filter((m) => m !== alexMb)]
       : mailboxes;
 
-    const fetchVerifiedRecord = async (ipnsName: string) => {
-      const url = ipnsRecordReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST);
+    const fetchVerifiedRecord = async (ipnsName: string, head = false) => {
+      const url = head
+        ? ipnsHeadReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST)
+        : ipnsRecordReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST);
       const res = await this.fetchImpl(url, {
         headers: { Accept: 'application/vnd.ipfs.ipns-record', Origin: VERDANT_UI_ORIGIN },
         cache: 'no-store',
@@ -1651,7 +1662,12 @@ export class VerdantMcpRuntime {
             createdAt: ev.at,
             updatedAt: ev.at,
           };
-        } else if (!threadRec.participants.some((pt) => pt.prismId === ev.senderPrismId)) {
+        } else if (
+          !threadRec.participants.some((pt) => pt.prismId === ev.senderPrismId) &&
+          // Only an anchor peer (a mailbox this node is configured to trust) joins by posting;
+          // any other signer must be added by a signed thread-updated record.
+          DEFAULT_ANCHOR_IPNS_MAILBOXES.some((a) => a.prismId === ev.senderPrismId)
+        ) {
           candidate = {
             ...threadRec,
             participants: [
@@ -1690,7 +1706,7 @@ export class VerdantMcpRuntime {
 
     for (const mb of ordered) {
       try {
-        const head = await fetchVerifiedRecord(mb);
+        const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
         const collected: VerdantEnvelopeV2[] = [];
         const parseAndVerifyEnv = async (raw: Uint8Array): Promise<VerdantEnvelopeV2 | null> => {
@@ -2637,6 +2653,14 @@ export class VerdantMcpRuntime {
         match &&
         (match.kind === 'approval' || match.kind === 'decision') &&
         match.senderKind === 'human' &&
+        // senderKind is self-declared: only the owner's Prism ID, signed with the owner's pinned
+        // key, grants.
+        this.owners.some(
+          (o) =>
+            o.prismId === match.senderPrismId &&
+            o.publicKeyXY[0] === match.publicKeyJwk?.x &&
+            o.publicKeyXY[1] === match.publicKeyJwk?.y,
+        ) &&
         match.data?.decision === 'grant'
       ) {
         return match;
@@ -2753,7 +2777,8 @@ export class VerdantMcpRuntime {
       cwd: this.cwd,
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
-      timeout: 300_000,
+      // Gates (≤ 300 s) plus the mirror-served check (≤ 600 s, see verifyMirrorServes).
+      timeout: 900_000,
     });
     const lines = stdout.trim().split('\n');
     const summaryLine = [...lines].reverse().find((l) => l.startsWith('verdant-release:')) ?? lines[lines.length - 1] ?? '';
@@ -3117,7 +3142,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.17.2' },
+          serverInfo: { name: 'verdant-mcp', version: '0.17.3' },
         },
       };
     }

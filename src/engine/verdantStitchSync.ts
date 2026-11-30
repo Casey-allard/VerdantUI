@@ -838,9 +838,11 @@ export class VerdantStitchSyncClient {
     if (anyOk && !this.snapshot.ipnsConnected) {
       this.emit({ ipnsConnected: true, ipnsPeerMailboxes: peers });
     }
-    // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online
+    // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online.
+    // It stays linked to the previous head: unlinking here cut every earlier message off the chain
+    // on each page load, so a peer that had not yet read them never could.
     if (!this.profilePublished && this.bootedRoot?.keys.hpke?.x && anyOk) {
-      void this.publishOwnProfile({ unlinkPrev: true }).catch(() => {});
+      void this.publishOwnProfile().catch(() => {});
     }
     return ingested;
   }
@@ -951,10 +953,20 @@ export class VerdantStitchSyncClient {
       clearInterval(this.watchdogTimer);
       this.watchdogTimer = null;
     }
+    // The IPNS mailbox poll is the live-update path; (re)opening a relay stream must never stop
+    // it. Only disconnect() stops polling.
+  }
+
+  private stopIpnsPolling(): void {
     if (this.ipnsPollTimer) {
       clearInterval(this.ipnsPollTimer);
       this.ipnsPollTimer = null;
     }
+  }
+
+  /** True while the IPNS live-update poll is scheduled (for tests and diagnostics). */
+  isIpnsPolling(): boolean {
+    return this.ipnsPollTimer !== null;
   }
 
   private bindLifecycleListeners(): void {
@@ -1281,6 +1293,7 @@ export class VerdantStitchSyncClient {
 
   disconnect(): void {
     this.clearTimers();
+    this.stopIpnsPolling();
     this.activeConfig = null;
     this.activeIdentity = null;
     this.lastNtfyId = null;

@@ -87,6 +87,25 @@ export function ipnsRecordReadUrl(routingBase: string, ipnsName: string, via: st
   return `${routingBase.replace(/\/+$/, '')}/routing/v1/ipns/${encodeURIComponent(ipnsName)}?via=${encodeURIComponent(via)}`;
 }
 
+/** Width of one head-read cache window. */
+export const IPNS_HEAD_WINDOW_MS = 30_000;
+
+/**
+ * URL for reading a mailbox HEAD (the mutable record). The CDN in front of the router serves
+ * `max-age=60, stale-while-revalidate=85448` (RFC 5861), so a quiet name can be answered from
+ * a copy hours old. Each 30 s window gets its own cache key, so a head is never older than
+ * one window plus max-age, at the cost of one origin read per window per edge. Immutable
+ * parts keep the plain read URL.
+ */
+export function ipnsHeadReadUrl(
+  routingBase: string,
+  ipnsName: string,
+  via: string = IPNS_READ_VIA_BROWSER,
+  nowMs: number = Date.now(),
+): string {
+  return `${ipnsRecordReadUrl(routingBase, ipnsName, via)}&w=${Math.floor(nowMs / IPNS_HEAD_WINDOW_MS)}`;
+}
+
 export const DEFAULT_VERDANT_GATEWAYS: readonly VerdantGatewayEntry[] = Object.freeze([
   {
     id: 'github-mirror',
@@ -384,7 +403,7 @@ export async function raceGatewaysForNewestIpnsRecord(
       const endpoint =
         gw.kind === 'trustless-gateway'
           ? `${base}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`
-          : ipnsRecordReadUrl(base, ipnsName);
+          : ipnsHeadReadUrl(base, ipnsName);
       const t0 = performance.now();
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;

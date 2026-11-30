@@ -95,8 +95,15 @@ function prismToolchainPlugin(rootDir: string): Plugin {
 
 export default defineConfig(() => {
   const prismSrc = path.resolve(import.meta.dirname, 'node_modules/prism-code/src');
+  const pkgVersion = (
+    JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8')) as {version: string}
+  ).version;
   return {
     base: process.env.VITE_BASE_PATH || './',
+    // The loaded release's SemVer (SemVer 2.0.0), shown beside the product name.
+    define: {
+      __VERDANTUI_VERSION__: JSON.stringify(pkgVersion),
+    },
     worker: {
       format: 'es' as const,
     },
