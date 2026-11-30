@@ -7,10 +7,11 @@
  * Usage: tsx scripts/build-mcp-bundle.ts dist
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { isEntryModule } from './entry-module';
+import { reemitFrameCar } from './assemble-pages';
 import { MCP_BUNDLE_PATH } from './verdant-mcp-release';
 
 export const MCP_SHIM_PATH = 'mcp/verdant-mcp-shim.mjs';
@@ -47,6 +48,9 @@ export async function buildMcpBundle(cwd: string, distDir: string) {
     shimSha256: shim.sha256,
   };
   writeFileSync(lbPath, `${JSON.stringify(lb, null, 2)}\n`);
+  // The frame CAR carries live-bundle.json: rebuild it from the finalized manifest so the archived
+  // and served manifests are the same bytes (Codex evt-31e0360d0707).
+  if (existsSync(join(distDir, 'verdant-frame-cid.json'))) await reemitFrameCar(distDir);
   return { runtime, shim };
 }
 

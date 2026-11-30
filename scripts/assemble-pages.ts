@@ -562,6 +562,27 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
   // Emit gateway-agnostic Blank Frame CARv1 (`verdant-frame.car`) + CIDv1 index (`verdant-frame-cid.json`)
   // so ANY IPFS peer, Trustless Gateway, or anchor MCP/browser host can serve VerdantUI by CIDv1
   // with zero GitHub Pages reliance.
+  const rootCid = await emitFrameCar(distDir, {
+    rev: uiRev,
+    version: pkg.version ?? '0.15.2',
+    kernelKappa: kernelPin.capsuleKappa,
+  });
+
+  const relOut = relative(cwd, distDir) || 'dist';
+  console.log(
+    `assemble-pages: ${relOut} -> app.json, manifest.webmanifest, verdant-pin.json, verdant-frame.car (${rootCid.slice(0, 16)}…), precache-manifest.json (${precacheEntries.length} offline assets), shards=[kernel,${Object.keys(servicePins).join(',')}] (live=${liveUrl})`,
+  );
+}
+
+/**
+ * Emit the Blank Frame CARv1 (`verdant-frame.car`) and its CIDv1 index (`verdant-frame-cid.json`)
+ * from the files now in `distDir`. Call it again whenever a framed file changes (build-mcp-bundle
+ * finalizes live-bundle.json after assembly), so the CAR always carries the served manifest.
+ */
+export async function emitFrameCar(
+  distDir: string,
+  meta: { readonly rev: string; readonly version: string; readonly kernelKappa: string },
+): Promise<string> {
   const frameFiles = [
     'index.html',
     'catalog-pin.json',
@@ -579,26 +600,32 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
   const frameIndexDoc = {
     schema: 'verdant/blank-frame-car/1',
     name: 'stitch://verdant/verdant-ui',
-    rev: uiRev,
-    version: pkg.version ?? '0.15.2',
-    kernelKappa: kernelPin.capsuleKappa,
+    rev: meta.rev,
+    version: meta.version,
+    kernelKappa: meta.kernelKappa,
     catalogPin: './catalog-pin.json',
     carFile: './verdant-frame.car',
     files: fileEntries,
   };
   const frameIndexBytes = new TextEncoder().encode(`${JSON.stringify(frameIndexDoc, null, 2)}\n`);
   const { rootCids, carBytes } = await packCarV1([frameIndexBytes, ...rawBlocks]);
-  const rootCid = rootCids[0];
+  const rootCid = rootCids[0]!;
   writeFileSync(join(distDir, 'verdant-frame.car'), carBytes);
   writeFileSync(
     join(distDir, 'verdant-frame-cid.json'),
     `${JSON.stringify({ ...frameIndexDoc, rootCid, carBytes: carBytes.byteLength }, null, 2)}\n`,
   );
+  return rootCid;
+}
 
-  const relOut = relative(cwd, distDir) || 'dist';
-  console.log(
-    `assemble-pages: ${relOut} -> app.json, manifest.webmanifest, verdant-pin.json, verdant-frame.car (${rootCid.slice(0, 16)}…), precache-manifest.json (${precacheEntries.length} offline assets), shards=[kernel,${Object.keys(servicePins).join(',')}] (live=${liveUrl})`,
-  );
+/** Re-emit the frame CAR with the metadata of the one already in `distDir`. */
+export async function reemitFrameCar(distDir: string): Promise<string> {
+  const prior = JSON.parse(readFileSync(join(distDir, 'verdant-frame-cid.json'), 'utf8')) as {
+    rev: string;
+    version: string;
+    kernelKappa: string;
+  };
+  return emitFrameCar(distDir, { rev: prior.rev, version: prior.version, kernelKappa: prior.kernelKappa });
 }
 
 const isMain =

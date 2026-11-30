@@ -32,6 +32,26 @@ import {
   type ServicePrismPin,
 } from '../src/engine/stitchKernelCustody';
 
+/** CIDv1, raw codec, sha2-256, base32 lower (multibase "b"), computed with node:crypto only. */
+function cidV1RawOf(bytes: Uint8Array): string {
+  const digest = createHash('sha256').update(bytes).digest();
+  const raw = Buffer.concat([Buffer.from([0x01, 0x55, 0x12, 0x20]), digest]);
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  let out = '';
+  let bits = 0;
+  let value = 0;
+  for (const byte of raw) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += alphabet[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];
+  return `b${out}`;
+}
+
 function fail(message: string): never {
   console.error(`verify-pages: REFUSED — ${message}`);
   process.exit(1);
@@ -168,6 +188,23 @@ export async function verifyPagesBundle(distArg = 'dist', cwd = process.cwd()): 
     const actualCssSha = createHash('sha256').update(readFileSync(cssFull)).digest('hex');
     if (actualCssSha !== liveBundle.cssSha256?.[cssUrl]) {
       fail(`live-bundle.json CSS SHA-256 mismatch for ${cssUrl}`);
+    }
+  }
+
+  // The frame CAR must carry the served bytes of every framed file, including the finalized
+  // live-bundle.json (Codex evt-31e0360d0707): an archived manifest that differs from the served
+  // one would recover a different release.
+  const frameIndexPath = join(distDir, 'verdant-frame-cid.json');
+  if (existsSync(frameIndexPath)) {
+    const frameIndex = JSON.parse(readFileSync(frameIndexPath, 'utf8')) as {
+      files?: { path: string; cid: string }[];
+    };
+    for (const f of frameIndex.files ?? []) {
+      const full = join(distDir, f.path);
+      if (!existsSync(full)) fail(`Frame CAR names ${f.path}, which is missing from dist/`);
+      if (cidV1RawOf(readFileSync(full)) !== f.cid) {
+        fail(`Frame CAR carries different bytes for ${f.path} than dist/ serves`);
+      }
     }
   }
 
