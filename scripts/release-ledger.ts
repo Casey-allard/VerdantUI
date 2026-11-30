@@ -40,7 +40,10 @@ export interface LedgerEntry {
   /** Per-gate results; absent for releases published before gates were recorded one by one. */
   readonly gates: readonly LedgerGate[] | null;
   readonly mcpSha256: string | null;
-  /** The signed grant event exactly as it shipped, so a reader can verify it. */
+  /**
+   * Always null in the public ledger: a personal approval is not published to everyone. Members
+   * of the thread it was given in verify it from their own copy.
+   */
   readonly grant: Readonly<Record<string, unknown>> | null;
   /** Final target states; null while this release is still being published. */
   readonly targets: readonly LedgerTarget[] | null;
@@ -123,7 +126,7 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
         gatesFailed: pin.qa?.gatesFailed ?? 0,
         gates: pin.qa?.gates ?? null,
         mcpSha256: pin.mcpSha256 ?? grantedMcpSha256(grant),
-        grant,
+        grant: null,
         targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
         overall: rec?.summary?.overall ?? null,
       });

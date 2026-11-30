@@ -48,7 +48,7 @@ async function signedGrant(keys: CryptoKeyPair, prismId: string, proposalDigest:
 }
 
 describe('VerdantUI Space release ledger', () => {
-  it('publishes each release with its gates, its signed grant and its final target states', async () => {
+  it('publishes each release with its gates and final target states, never the personal grant', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ledger-'));
     const dist = mkdtempSync(join(tmpdir(), 'ledger-dist-'));
     try {
@@ -92,15 +92,19 @@ describe('VerdantUI Space release ledger', () => {
       assert.equal(done.gates?.length, 2);
       assert.equal(done.mcpSha256, 'f'.repeat(64));
 
+      // The approval stays out of the public file; a member checks their own copy of it.
+      assert.equal(done.grant, null);
+      assert.doesNotMatch(readFileSync(join(dist, RELEASE_LEDGER_PATH), 'utf8'), /prism:human-test/);
       const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
       const human: OwnerKey = { prismId: 'prism:human-test', publicKeyXY: [jwk.x!, jwk.y!] };
-      assert.equal((await checkReleaseGrant(done, [human])).state, 'verified');
+      const asMember = { ...done, grant };
+      assert.equal((await checkReleaseGrant(asMember, [human])).state, 'verified');
       // The same grant does not verify under a key that did not sign it.
       const other = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
       const ojwk = await crypto.subtle.exportKey('jwk', other.publicKey);
-      assert.equal((await checkReleaseGrant(done, [{ prismId: 'prism:human-test', publicKeyXY: [ojwk.x!, ojwk.y!] }])).state, 'refused');
+      assert.equal((await checkReleaseGrant(asMember, [{ prismId: 'prism:human-test', publicKeyXY: [ojwk.x!, ojwk.y!] }])).state, 'refused');
       // A grant for another version never authorizes this one.
-      assert.equal((await checkReleaseGrant({ ...done, version: '9.9.9' }, [human])).state, 'refused');
+      assert.equal((await checkReleaseGrant({ ...asMember, version: '9.9.9' }, [human])).state, 'refused');
       assert.equal((await checkReleaseGrant(pending, [human])).state, 'absent');
     } finally {
       rmSync(dir, { recursive: true, force: true });

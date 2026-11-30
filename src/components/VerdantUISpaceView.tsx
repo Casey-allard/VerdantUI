@@ -105,7 +105,7 @@ const GrantBadge: FC<{ readonly check: GrantCheck | undefined }> = ({ check }) =
   if (check.state === 'absent') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-        <CircleDashed className="h-3 w-3" /> No grant recorded
+        <CircleDashed className="h-3 w-3" /> Approval shown to its thread's members
       </span>
     );
   }
@@ -423,13 +423,7 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
     let cancelled = false;
     fetchReleaseLedger()
       .then((l) => {
-        if (cancelled) return;
-        setLedger(l);
-        for (const entry of l.releases) {
-          void checkReleaseGrant(entry).then((c) => {
-            if (!cancelled) setChecks((prev) => ({ ...prev, [entry.pin]: c }));
-          });
-        }
+        if (!cancelled) setLedger(l);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -438,6 +432,28 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
       cancelled = true;
     };
   }, []);
+
+  // A personal approval is never in the public ledger. A viewer who is a member of the thread it
+  // was given in verifies it from their own copy; anyone else sees no approver.
+  useEffect(() => {
+    if (!ledger) return;
+    let cancelled = false;
+    const approvals = Object.values(snap.eventsByThread)
+      .flat()
+      .filter((e) => e.kind === 'approval');
+    for (const entry of ledger.releases) {
+      const prefix = `verdantui-v${entry.version}@${entry.commit}`;
+      const held = approvals.find((e) =>
+        String((e.data as { proposalDigest?: unknown } | undefined)?.proposalDigest ?? '').startsWith(prefix),
+      );
+      void checkReleaseGrant({ ...entry, grant: entry.grant ?? ((held as unknown as LedgerEntry['grant']) ?? null) }).then((c) => {
+        if (!cancelled) setChecks((prev) => (prev[entry.pin]?.state === c.state ? prev : { ...prev, [entry.pin]: c }));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [ledger, snap]);
 
   const tabs: readonly { readonly id: SpaceTab; readonly label: string }[] = [
     { id: 'releases', label: 'Releases' },
