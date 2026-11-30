@@ -1383,6 +1383,23 @@ export class VerdantMcpRuntime {
           prevState = null;
         }
       }
+      // Another writer holding this mailbox key may have advanced the head: adopt the live
+      // head so the next record's sequence is higher and its prev link names the real head.
+      try {
+        const wasFollowed = this.followedMailboxes.has(mbKey.ipnsName);
+        const live = await this.readVerifiedMailboxResource(mbKey.ipnsName);
+        if (!wasFollowed) this.followedMailboxes.delete(mbKey.ipnsName);
+        if (live.sequence > (prevState?.sequence ?? 0)) {
+          prevState = {
+            sequence: live.sequence,
+            envelopeId: live.envelope.id,
+            digest: live.envelope.digest,
+            envelopeJson: JSON.stringify(live.envelope),
+          };
+        }
+      } catch {
+        // No readable live head (new mailbox or offline): keep the local head.
+      }
       let prevField: Record<string, unknown> | undefined;
       if (!opts?.unlinkPrev && prevState?.envelopeJson && prevState.sequence > 0) {
         const prevRaw = te.encode(prevState.envelopeJson);
