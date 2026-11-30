@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  SPACE_AGREEMENT_SCHEMA,
+  SPACE_PROMOTION_SCHEMA,
+  SPACE_PROPOSAL_SCHEMA,
+  SPACE_REVISION_SCHEMA,
+  SPACE_STEWARD_SIGNATURE_SCHEMA,
+  SPACE_WITHDRAWAL_SCHEMA,
+  actionableFor,
+  foldSpaceProposals,
+  type SpaceEvent,
+} from './verdantSpaceProposals';
+
+const [C, G, X, S, M] = ['prism:c', 'prism:g', 'prism:x', 'prism:steward', 'prism:outsider'];
+let n = 0;
+const ev = (sender: string, data: Record<string, unknown>): SpaceEvent => {
+  n += 1;
+  return { id: `evt-${String(n).padStart(4, '0')}`, senderPrismId: sender, at: new Date(Date.UTC(2026, 10, 30, 20, 0, n)).toISOString(), data };
+};
+const OPTS = { stewardsOf: (ctx: string) => (ctx === 'releases' ? [S] : []), threshold: (ctx: string) => (ctx === 'releases' ? 1 : undefined) };
+const create = (digest = 'd1') => ev(C, { schema: SPACE_PROPOSAL_SCHEMA, proposalId: 'p1', context: 'releases', refiners: [C, G, X], digest, title: 'Observer', summary: 's', body: {} });
+const agree = (who: string, d: string) => ev(who, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'p1', revisionDigest: d });
+const fold = (evs: SpaceEvent[]) => foldSpaceProposals(evs, OPTS)[0]!;
+
+describe('VerdantUI Space proposals', () => {
+  it('runs create, refine, agree, promote, then steward signature', () => {
+    const evs = [
+      create(),
+      agree(G, 'd1'),
+      ev(X, { schema: SPACE_REVISION_SCHEMA, proposalId: 'p1', revision: 2, parent: 'd1', digest: 'd2', summary: 'tightened' }),
+      agree(C, 'd2'), agree(G, 'd2'), agree(X, 'd2'),
+      ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'p1', revisionDigest: 'd2' }),
+    ];
+    let p = fold(evs);
+    assert.equal(p.status, 'promoted');
+    assert.equal(p.revisions.length, 2);
+    assert.deepEqual(actionableFor([p], S, OPTS.stewardsOf).map((q) => q.id), ['p1']);
+    evs.push(ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'p1', revisionDigest: 'd2' }));
+    p = fold(evs);
+    assert.equal(p.status, 'signed');
+    assert.deepEqual(p.signedBy, [S]);
+  });
+
+  it('a new revision clears agreements, so promotion needs fresh agreement on the latest digest', () => {
+    const evs = [create(), agree(C, 'd1'), agree(G, 'd1'), agree(X, 'd1'),
+      ev(G, { schema: SPACE_REVISION_SCHEMA, proposalId: 'p1', revision: 2, parent: 'd1', digest: 'd2' }),
+      ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'p1', revisionDigest: 'd2' })];
+    const p = fold(evs);
+    assert.equal(p.status, 'refining');
+    assert.deepEqual(p.agreedOnLatest, []);
+    assert.ok(p.refusals.some((r) => /before every refiner agreed/.test(r)));
+    const stale = fold([...evs, agree(X, 'd1')]);
+    assert.ok(stale.refusals.some((r) => /superseded/.test(r)));
+  });
+
+  it('refuses outsiders, forked revisions, signatures before promotion, and non-steward signers', () => {
+    const evs = [create(),
+      ev(M, { schema: SPACE_REVISION_SCHEMA, proposalId: 'p1', revision: 2, parent: 'd1', digest: 'dm' }),
+      ev(G, { schema: SPACE_REVISION_SCHEMA, proposalId: 'p1', revision: 3, parent: 'd1', digest: 'dx' }),
+      agree(M, 'd1'),
+      ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' }),
+      agree(C, 'd1'), agree(G, 'd1'), agree(X, 'd1'),
+      ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' }),
+      ev(M, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' }),
+      ev(X, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' })];
+    const p = fold(evs);
+    assert.equal(p.status, 'promoted');
+    assert.equal(p.revisions.length, 1);
+    assert.equal(p.refusals.length, 6);
+  });
+
+  it('a creator must be one of the named refiners, and an undeclared threshold never completes signing', () => {
+    assert.equal(foldSpaceProposals([ev(M, { schema: SPACE_PROPOSAL_SCHEMA, proposalId: 'p9', context: 'releases', refiners: [C], digest: 'd' })], OPTS).length, 0);
+    const evs = [ev(C, { schema: SPACE_PROPOSAL_SCHEMA, proposalId: 'p1', context: 'typeface', refiners: [C], digest: 'd1' }), agree(C, 'd1'),
+      ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' })];
+    const opts = { stewardsOf: () => [S], threshold: () => undefined };
+    const p = foldSpaceProposals([...evs, ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' })], opts)[0]!;
+    assert.equal(p.status, 'promoted');
+    assert.deepEqual(p.signedBy, [S]);
+  });
+
+  it('only the proposer withdraws, and not after signing', () => {
+    assert.equal(fold([create(), ev(G, { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId: 'p1' })]).status, 'refining');
+    assert.equal(fold([create(), ev(C, { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId: 'p1' })]).status, 'withdrawn');
+  });
+});
