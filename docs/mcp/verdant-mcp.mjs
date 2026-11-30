@@ -11445,7 +11445,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.2" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.3" }
         }
       };
     }

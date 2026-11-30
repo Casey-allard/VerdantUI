@@ -3,7 +3,7 @@
   "name": "stitch://verdant/verdant-ui/catalog",
   "kernel": {
     "name": "stitch://verdant/verdant-ui",
-    "capsuleKappa": "7e7fde107dbb1e52f01d718b73322a9f788d4a694991386489c1edc6d1c3fffd",
+    "capsuleKappa": "ea85e1c04b0422872492dfdc58d1f8356925a2ad5f9a2e580730b3a8a89936ab",
     "visibility": "shared"
   },
   "entries": [
