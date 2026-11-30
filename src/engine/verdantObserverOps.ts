@@ -174,7 +174,7 @@ export type DeploymentAction =
 
 /**
  * The Observer changes the running deployment only on corroborated, fresh, authorized failures:
- * at least `quorum` distinct authorized sensors whose latest fresh observation of the same target
+ * at least `quorum` (supplied by the caller from Studio's declaration) distinct authorized sensors whose latest fresh observation of the same target
  * fails. Anything less (unverified ingress, one stale failure) preserves the running digest.
  */
 export function decideDeployment(params: {
@@ -183,10 +183,11 @@ export function decideDeployment(params: {
   readonly runningDigest: string;
   readonly lastGrantedDigest: string | null;
   readonly now: number;
-  readonly quorum?: number;
+  /** Distinct authorized sensors required. No default: it must come from a cited Studio declaration. */
+  readonly quorum: number;
 }): DeploymentAction {
   const { state, policies, runningDigest, lastGrantedDigest, now } = params;
-  const quorum = Math.max(2, params.quorum ?? 2);
+  const quorum = Math.max(1, Math.floor(params.quorum));
   for (const inc of state.incidents.values()) {
     if (inc.state !== 'open' || inc.releaseDigest !== runningDigest) continue;
     const maxAge = Math.max(0, ...policies.filter((p) => p.target === inc.target).map((p) => p.maxAgeMs));

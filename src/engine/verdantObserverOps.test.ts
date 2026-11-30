@@ -90,13 +90,13 @@ describe('Observer operations: network monitoring acceptance cases', () => {
     const st = createObserverOpsState();
     ingestDetection(st, receipt({ sensorKey: 'intruder' }), POLICIES);
     ingestDetection(st, receipt({ sensorKey: 'intruder-2' }), POLICIES);
-    let d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, now: T0 });
+    let d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, quorum: 2, now: T0 });
     assert.deepEqual(d.action, 'preserve');
     ingestDetection(st, receipt({ sensorKey: 's1' }), POLICIES);
-    d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, now: T0 + 120_000 });
+    d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, quorum: 2, now: T0 + 120_000 });
     assert.equal(d.action, 'preserve', 'one stale failure');
     ingestDetection(st, receipt({ sensorKey: 's2', observedAt: at(119_000) }), POLICIES);
-    d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, now: T0 + 120_000 });
+    d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, quorum: 2, now: T0 + 120_000 });
     assert.equal(d.action, 'preserve', 'one fresh plus one stale failure is not corroborated');
   });
 
@@ -104,7 +104,7 @@ describe('Observer operations: network monitoring acceptance cases', () => {
     const st = createObserverOpsState();
     ingestDetection(st, receipt({ sensorKey: 's1', observedAt: at(0) }), POLICIES);
     ingestDetection(st, receipt({ sensorKey: 's2', observedAt: at(1000) }), POLICIES);
-    const d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, now: T0 + 2000 });
+    const d = decideDeployment({ state: st, policies: POLICIES, runningDigest: REL, lastGrantedDigest: PREV, quorum: 2, now: T0 + 2000 });
     assert.equal(d.action, 'rollback');
     if (d.action !== 'rollback') return;
     assert.equal(d.to, PREV);
