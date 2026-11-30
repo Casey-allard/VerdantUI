@@ -161,4 +161,43 @@ describeCdn('lastSeqByPeer guard: an unfinished prev walk is resumed, never skip
     const third = await reader.pollPeerMailbox(mailboxName);
     assertCdn.equal(third.envelopes.length, 0);
   });
+
+  it('addresses a payload too large for a head record by sha256 in parts, and refuses tampered parts', async () => {
+    const store = new Map<string, Uint8Array>();
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const name = decodeURIComponent(url.pathname.slice('/routing/v1/ipns/'.length));
+      if (init?.method === 'PUT') {
+        const bytes = new Uint8Array(init.body as ArrayBuffer);
+        if (bytes.byteLength > 10 * 1024) return new Response('record too large', { status: 400 });
+        store.set(name, bytes);
+        return new Response(null, { status: 200 });
+      }
+      const rec = store.get(name);
+      return rec ? new Response(rec.slice(), { status: 200 }) : new Response('not found', { status: 404 });
+    };
+    const id = await createPrismIdentity({ slug: 'claude', carrier: 'browser' });
+    const writer = new VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', fetchImpl: mockFetch });
+    const sealedChat = 'x'.repeat(12_000);
+    const pub = await writer.publishEnvelope(id, {
+      destinationKeyId: 'thr-1',
+      payload: { relayPayload: { type: 'verdant/encrypted-chat/1', sealedChat } },
+    });
+    const payload = pub.envelope.payload as { relayPayload?: unknown; relayPayloadRef?: { parts: unknown[] } };
+    assert.equal(payload.relayPayload, undefined);
+    assert.ok((payload.relayPayloadRef?.parts.length ?? 0) >= 3);
+
+    const reader = new VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', fetchImpl: mockFetch });
+    const poll = await reader.pollPeerMailbox(pub.ipnsName);
+    const head = poll.envelopes.find((e) => e.id === pub.envelope.id);
+    assert.ok(head);
+    const resolved = await reader.resolveRelayPayload<{ sealedChat: string }>(head);
+    assert.equal(resolved?.sealedChat, sealedChat);
+
+    // A part whose bytes differ from the signed reference is refused.
+    const firstPart = (payload.relayPayloadRef as { parts: Array<{ ipns: string }> }).parts[0];
+    const other = (payload.relayPayloadRef as { parts: Array<{ ipns: string }> }).parts[1];
+    store.set(firstPart.ipns, store.get(other.ipns)!);
+    assert.equal(await reader.resolveRelayPayload(head), undefined);
+  });
 });

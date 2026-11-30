@@ -18,6 +18,11 @@
  */
 
 import { IPNS_READ_VIA_HOST, ipnsRecordReadUrl } from '../src/engine/verdantGatewayRegistry';
+import {
+  MAX_INLINE_ENVELOPE_BYTES,
+  publishV2OnlyParts,
+  resolveRelayPayload,
+} from '../src/engine/verdantIpnsMailbox';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -1427,17 +1432,28 @@ export class VerdantMcpRuntime {
       }
       const nextSeq = (prevState?.sequence ?? 0) + 1;
       // SECURITY: Never write private syncTopic into a public IPNS record — always use threadId or mailbox key id!
-      const env = await createSignedEnvelopeV2(id, {
-        destinationKeyId,
-        deliveryClass: 'persistent',
-        payloadKind: opts?.payloadKind ?? 'thread-event',
-        payload: {
-          ipnsMailbox: mbKey.ipnsName,
-          ...(prevField ? { prev: prevField } : {}),
-          relayPayload,
-        },
-      });
-      const envJson = JSON.stringify(env);
+      const signEnv = (body: Record<string, unknown>) =>
+        createSignedEnvelopeV2(id, {
+          destinationKeyId,
+          deliveryClass: 'persistent',
+          payloadKind: opts?.payloadKind ?? 'thread-event',
+          payload: {
+            ipnsMailbox: mbKey.ipnsName,
+            ...(prevField ? { prev: prevField } : {}),
+            ...body,
+          },
+        });
+      let env = await signEnv({ relayPayload });
+      let envJson = JSON.stringify(env);
+      if (te.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES) {
+        // Too large for a head record: address the payload by sha256 in immutable parts.
+        const payloadBytes = te.encode(JSON.stringify(relayPayload));
+        const stored = await publishV2OnlyParts(this.delegatedRoutingUrl, payloadBytes, this.fetchImpl);
+        env = await signEnv({
+          relayPayloadRef: { sha256: stored.sha256, bytes: payloadBytes.byteLength, parts: stored.parts },
+        });
+        envJson = JSON.stringify(env);
+      }
       const rec = await createSignedIpnsV2Record({
         privateKeyJwk: mbKey.privateKeyJwk,
         value: `/ipfs/${encodeIdentityCidV1(te.encode(envJson))}`,
@@ -1453,6 +1469,12 @@ export class VerdantMcpRuntime {
           body: new Uint8Array(rec),
         },
       );
+      if (!putRes.ok) {
+        this.emitLogAlert('warning', 'verdant.mailbox', {
+          uri: `verdant://mailbox/${mbKey.ipnsName}`,
+          reason: `head publish refused (HTTP ${putRes.status}, ${te.encode(envJson).byteLength} B envelope)`,
+        });
+      }
       if (putRes.ok) {
         writeFileSync(
           headPath,
@@ -1737,9 +1759,11 @@ export class VerdantMcpRuntime {
         // Apply oldest -> newest so thread-created runs before thread-events
         collected.reverse();
         for (const env of collected) {
-          const relayPayload = (env.payload as {
-            relayPayload?: { type?: string; thread?: UniversalThreadRecord; event?: UniversalThreadEvent };
-          })?.relayPayload;
+          const relayPayload = await resolveRelayPayload<{
+            type?: string;
+            thread?: UniversalThreadRecord;
+            event?: UniversalThreadEvent;
+          }>(env, this.delegatedRoutingUrl, this.fetchImpl);
           if (relayPayload && typeof relayPayload === 'object') {
             await ingestRelayPayload(relayPayload);
           }

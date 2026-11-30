@@ -682,7 +682,9 @@ export class VerdantStitchSyncClient {
           };
           collected.push({
             envelope: env,
-            relayPayload: payloadObj?.relayPayload,
+            relayPayload:
+              payloadObj?.relayPayload ??
+              (await this.ipnsMailbox.resolveRelayPayload<StitchRelayPayload>(env)),
             releasePin: payloadObj?.releasePin,
           });
         }

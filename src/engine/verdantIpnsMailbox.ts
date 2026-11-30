@@ -113,7 +113,7 @@ async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function publishV2OnlyParts(
+export async function publishV2OnlyParts(
   routingUrl: string,
   bytes: Uint8Array,
   fetchImpl: typeof fetch,
@@ -139,6 +139,78 @@ async function publishV2OnlyParts(
     });
   }
   return { sha256: await sha256HexBytes(bytes), parts };
+}
+
+/**
+ * Largest envelope carried inline in a mailbox head. A larger payload (for example a chat
+ * event HPKE-sealed to every member) is addressed by its sha256 instead: its bytes go to
+ * immutable V2-only parts and the head carries only `relayPayloadRef`, so the head always
+ * fits the IPNS record limit (IPNS spec: records over 10 KiB are invalid; the delegated
+ * router refuses well below that once the value is embedded).
+ */
+export const MAX_INLINE_ENVELOPE_BYTES = 3000;
+
+export interface RelayPayloadRef {
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly parts: readonly IpnsPartRef[];
+}
+
+/** Reads and verifies kappa-addressed parts (each part's size and sha256, then the whole). */
+export async function readVerifiedParts(
+  routingUrl: string,
+  ref: { readonly sha256: string; readonly parts: readonly IpnsPartRef[] },
+  fetchImpl: typeof fetch,
+): Promise<Uint8Array | null> {
+  const base = routingUrl.replace(/\/+$/, '');
+  const chunks: Uint8Array[] = [];
+  for (const part of ref.parts) {
+    try {
+      const res = await fetchImpl(ipnsRecordReadUrl(base, part.ipns), {
+        headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const dec = await verifyAndDecodeIpnsV2Record(part.ipns, new Uint8Array(await res.arrayBuffer()));
+      if (!dec.ok || !dec.embeddedBytes) return null;
+      if (dec.embeddedBytes.byteLength !== part.bytes) return null;
+      if ((await sha256HexBytes(dec.embeddedBytes)) !== part.sha256) return null;
+      chunks.push(dec.embeddedBytes);
+    } catch {
+      return null;
+    }
+  }
+  const whole = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+  let off = 0;
+  for (const c of chunks) {
+    whole.set(c, off);
+    off += c.byteLength;
+  }
+  return (await sha256HexBytes(whole)) === ref.sha256 ? whole : null;
+}
+
+/**
+ * The relay payload of a verified envelope: inline `relayPayload`, or the bytes named by
+ * `relayPayloadRef` (signed inside the envelope, so the reference fixes the content).
+ */
+export async function resolveRelayPayload<T = unknown>(
+  envelope: VerdantEnvelopeV2,
+  routingUrl: string,
+  fetchImpl: typeof fetch,
+): Promise<T | undefined> {
+  const p = envelope.payload as { relayPayload?: T; relayPayloadRef?: RelayPayloadRef } | undefined;
+  if (p?.relayPayload !== undefined) return p.relayPayload;
+  const ref = p?.relayPayloadRef;
+  if (!ref || typeof ref.sha256 !== 'string' || !Array.isArray(ref.parts) || ref.parts.length === 0) {
+    return undefined;
+  }
+  const bytes = await readVerifiedParts(routingUrl, ref, fetchImpl);
+  if (!bytes) return undefined;
+  try {
+    return JSON.parse(td.decode(bytes)) as T;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface IpnsReadGateway {
@@ -173,6 +245,11 @@ export class VerdantIpnsMailboxClient {
     if (opts?.initialState) {
       this.state = opts.initialState;
     }
+  }
+
+  /** See `resolveRelayPayload`: inline payload, or the kappa-addressed parts it names. */
+  async resolveRelayPayload<T = unknown>(envelope: VerdantEnvelopeV2): Promise<T | undefined> {
+    return resolveRelayPayload<T>(envelope, this.routingUrl, this.fetchImpl);
   }
 
   setReadGateways(gateways: readonly IpnsReadGateway[]): void {
@@ -254,19 +331,31 @@ export class VerdantIpnsMailboxClient {
     }
 
     const nextSeq = st.sequence + 1;
-    const envelope = await createSignedEnvelopeV2(identity, {
-      deliveryClass: 'persistent',
-      payloadKind: params.payloadKind ?? 'thread-event',
-      destinationKeyId: params.destinationKeyId,
-      ...(params.inReplyTo ? { inReplyTo: params.inReplyTo } : {}),
-      payload: {
-        ...params.payload,
-        ipnsMailbox: st.keypair.ipnsName,
-        ...(prev ? { prev } : {}),
-      },
-    });
-
-    const envJson = JSON.stringify(envelope);
+    const sign = (payload: Readonly<Record<string, unknown>>) =>
+      createSignedEnvelopeV2(identity, {
+        deliveryClass: 'persistent',
+        payloadKind: params.payloadKind ?? 'thread-event',
+        destinationKeyId: params.destinationKeyId,
+        ...(params.inReplyTo ? { inReplyTo: params.inReplyTo } : {}),
+        payload: {
+          ...payload,
+          ipnsMailbox: st.keypair.ipnsName,
+          ...(prev ? { prev } : {}),
+        },
+      });
+    let envelope = await sign(params.payload);
+    let envJson = JSON.stringify(envelope);
+    const { relayPayload, ...rest } = params.payload as { relayPayload?: unknown } & Record<string, unknown>;
+    if (te.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES && relayPayload !== undefined) {
+      // Address the payload by sha256 in immutable parts; the head carries only the reference.
+      const payloadBytes = te.encode(JSON.stringify(relayPayload));
+      const stored = await publishV2OnlyParts(this.routingUrl, payloadBytes, this.fetchImpl);
+      envelope = await sign({
+        ...rest,
+        relayPayloadRef: { sha256: stored.sha256, bytes: payloadBytes.byteLength, parts: stored.parts },
+      });
+      envJson = JSON.stringify(envelope);
+    }
     const envBytes = te.encode(envJson);
     const valueCid = encodeIdentityCidV1(envBytes);
     const record = await createSignedIpnsV2Record({
