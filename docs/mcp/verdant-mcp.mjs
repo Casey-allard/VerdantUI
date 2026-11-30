@@ -4350,6 +4350,9 @@ var init_mirror_publish = __esm({
       { name: "studio:check", command: "npm run studio:check" },
       { name: "lint", command: "npm run lint" },
       { name: "test", command: "npm test" },
+      // A release that could stop anyone sending or receiving messages and grants cannot ship
+      // (Alex 2026-11-30 22:39Z and 22:52Z: "this cannot happen again").
+      { name: "send-receive-liveness", command: "npm run test:send-liveness" },
       { name: "test:bench", command: "npm run test:bench" },
       { name: "build:pages", command: "npm run build:pages" }
     ];
@@ -4362,6 +4365,281 @@ var init_mirror_publish = __esm({
         process.exit(1);
       });
     }
+  }
+});
+
+// src/engine/verdantAccessControl.ts
+var verdantAccessControl_exports = {};
+__export(verdantAccessControl_exports, {
+  CONTACT_INVITE_SCHEMA: () => CONTACT_INVITE_SCHEMA,
+  PERMISSION_GRANT_SCHEMA: () => PERMISSION_GRANT_SCHEMA,
+  buildActivityStreamsAudience: () => buildActivityStreamsAudience,
+  createContactInviteCard: () => createContactInviteCard,
+  createSignedPermissionGrant: () => createSignedPermissionGrant,
+  encodeContactInviteUrl: () => encodeContactInviteUrl,
+  evaluateHelperAccess: () => evaluateHelperAccess,
+  generateFreshDeviceSyncTopic: () => generateFreshDeviceSyncTopic,
+  isActorInAudience: () => isActorInAudience,
+  parseContactInviteFromHash: () => parseContactInviteFromHash,
+  verifyContactInviteCard: () => verifyContactInviteCard
+});
+function bytesToHex2(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+function hexToBytes2(hex3) {
+  const clean = hex3.trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
+    throw new Error("invalid hex encoding");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+function toBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+function fromBase64Url(b64u2) {
+  const padded = b64u2.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64u2.length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+async function signPayload(identity, payload) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    throw new Error("refused: SubtleCrypto unavailable for signing");
+  }
+  const canonical = canonicalJson2(payload);
+  const digest = blake3Digest(canonical);
+  const privateKey = await subtle2.importKey(
+    "jwk",
+    identity.privateKeyJwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const sig = new Uint8Array(
+    await subtle2.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      privateKey,
+      new TextEncoder().encode(digest)
+    )
+  );
+  return { digest, signatureHex: bytesToHex2(sig) };
+}
+async function verifySignature(publicKeyJwk, digest, signatureHex) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) return false;
+  try {
+    const verifyKey = await subtle2.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: publicKeyJwk.x, y: publicKeyJwk.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = hexToBytes2(signatureHex);
+    const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
+    return await subtle2.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      verifyKey,
+      sigBuf,
+      new TextEncoder().encode(digest)
+    );
+  } catch {
+    return false;
+  }
+}
+async function createContactInviteCard(identity, options) {
+  const now = Date.now();
+  const ttlMs = Math.max(1, options.ttlHours ?? 72) * 36e5;
+  const randBytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(randBytes);
+  const inviteId = `inv-${bytesToHex2(randBytes)}`;
+  const unsigned = {
+    schema: CONTACT_INVITE_SCHEMA,
+    "@type": "Card",
+    version: "1.0",
+    uid: identity.prismId,
+    inviteId,
+    kind: options.kind ?? "human",
+    name: { full: options.displayName.trim() || identity.prismId },
+    ...options.handle?.trim() ? { handle: options.handle.trim() } : {},
+    ...options.note?.trim() ? { note: options.note.trim().slice(0, 160) } : {},
+    ...options.ipnsMailbox && /^k51[0-9a-z]{50,70}$/.test(options.ipnsMailbox) ? { ipnsMailbox: options.ipnsMailbox } : {},
+    onlineServices: {
+      verdant: {
+        service: "verdant",
+        user: identity.prismId
+      }
+    },
+    cryptoKeys: {
+      p256: identity.publicKeyJwk
+    },
+    issuedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttlMs).toISOString()
+  };
+  const { digest, signatureHex } = await signPayload(identity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+function encodeContactInviteUrl(baseUrl, card) {
+  const cleanBase = baseUrl.split("#")[0];
+  const encoded = toBase64Url(JSON.stringify(card));
+  return `${cleanBase}#contact-invite=${encoded}`;
+}
+async function verifyContactInviteCard(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, reason: "refused: contact invite must be a JSON object" };
+  }
+  const obj = raw;
+  if ("syncTopic" in obj || "relayUrl" in obj || "threadId" in obj || "spaceId" in obj) {
+    return {
+      ok: false,
+      reason: "refused: contact invite must carry only an Address Book card (no sync channel or resource grants)"
+    };
+  }
+  if (obj.schema !== CONTACT_INVITE_SCHEMA || obj["@type"] !== "Card" || obj.version !== "1.0") {
+    return { ok: false, reason: "refused: unsupported contact invite card schema" };
+  }
+  const card = raw;
+  if (!card.uid?.startsWith("prism:") || !card.inviteId || !card.cryptoKeys?.p256) {
+    return { ok: false, reason: "refused: contact invite missing Prism ID or public key" };
+  }
+  if (card.ipnsMailbox !== void 0 && !(typeof card.ipnsMailbox === "string" && /^k51[0-9a-z]{50,70}$/.test(card.ipnsMailbox))) {
+    return { ok: false, reason: "refused: contact invite mailbox must be a k51 IPNS name" };
+  }
+  const expMs = Date.parse(card.expiresAt);
+  if (!Number.isFinite(expMs) || expMs < nowMs) {
+    return { ok: false, reason: "refused: contact invite has expired" };
+  }
+  const { digest, signatureHex, ...unsigned } = card;
+  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
+  if (digest !== expectedDigest) {
+    return { ok: false, reason: "refused: contact invite digest mismatch" };
+  }
+  const sigOk = await verifySignature(card.cryptoKeys.p256, digest, signatureHex);
+  if (!sigOk) {
+    return { ok: false, reason: "refused: contact invite signature failed verification" };
+  }
+  return { ok: true, card };
+}
+async function parseContactInviteFromHash(hash, nowMs = Date.now()) {
+  const clean = hash.replace(/^#/, "");
+  const params = new URLSearchParams(clean);
+  const encoded = params.get("contact-invite");
+  if (!encoded) return null;
+  try {
+    const parsed = JSON.parse(fromBase64Url(encoded));
+    return await verifyContactInviteCard(parsed, nowMs);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `refused: malformed contact invite link (${err instanceof Error ? err.message : String(err)})`
+    };
+  }
+}
+async function createSignedPermissionGrant(humanIdentity, params) {
+  const delegate = params.delegatePrismId.trim();
+  if (!delegate.startsWith("prism:") || delegate === humanIdentity.prismId) {
+    throw new Error("refused: delegatePrismId must be a distinct Prism ID");
+  }
+  const caps = Array.from(
+    new Set(params.capabilities.filter((c) => VALID_CAPABILITIES.has(c)))
+  ).sort();
+  const rand = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(rand);
+  const unsigned = {
+    schema: PERMISSION_GRANT_SCHEMA,
+    grantId: `grt-${bytesToHex2(rand)}`,
+    delegatorPrismId: humanIdentity.prismId,
+    delegatePrismId: delegate,
+    resourceKind: params.resourceKind,
+    resourceId: params.resourceId.trim(),
+    capabilities: caps,
+    grantedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    ...params.expiresAt ? { expiresAt: params.expiresAt } : {},
+    publicKeyJwk: humanIdentity.publicKeyJwk
+  };
+  const { digest, signatureHex } = await signPayload(humanIdentity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+function evaluateHelperAccess(grants, query) {
+  const now = query.nowMs ?? Date.now();
+  for (const g2 of grants) {
+    if (g2.revokedAt) continue;
+    if (g2.expiresAt && Date.parse(g2.expiresAt) < now) continue;
+    if (g2.delegatePrismId !== query.delegatePrismId) continue;
+    if (g2.resourceKind !== query.resourceKind) continue;
+    if (g2.resourceId !== query.resourceId) continue;
+    if (g2.capabilities.includes(query.capability)) {
+      return {
+        allowed: true,
+        grantId: g2.grantId,
+        reason: `granted by ${g2.grantId}`
+      };
+    }
+  }
+  return {
+    allowed: false,
+    reason: `refused: helper ${query.delegatePrismId} lacks "${query.capability}" grant on ${query.resourceKind}:${query.resourceId}`
+  };
+}
+function buildActivityStreamsAudience(params) {
+  const owner = params.ownerPrismId;
+  if (params.scope === "private") {
+    return { to: [owner], cc: [], bto: [], bcc: [] };
+  }
+  const direct = Array.from(/* @__PURE__ */ new Set([owner, ...params.firstDegreeMembers ?? []]));
+  if (params.scope === "first-degree") {
+    return { to: direct, cc: [], bto: [], bcc: [] };
+  }
+  const indirect = Array.from(
+    new Set((params.secondDegreeMembers ?? []).filter((id) => !direct.includes(id)))
+  );
+  return { to: direct, cc: indirect, bto: [], bcc: [] };
+}
+function isActorInAudience(actorPrismId, audience) {
+  return audience.to.includes(actorPrismId) || audience.cc.includes(actorPrismId) || audience.bto.includes(actorPrismId) || audience.bcc.includes(actorPrismId);
+}
+function generateFreshDeviceSyncTopic() {
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return `prism-sync-${bytesToHex2(bytes)}`;
+}
+var CONTACT_INVITE_SCHEMA, PERMISSION_GRANT_SCHEMA, VALID_CAPABILITIES;
+var init_verdantAccessControl = __esm({
+  "src/engine/verdantAccessControl.ts"() {
+    init_studioGeneratorCatalog();
+    CONTACT_INVITE_SCHEMA = "verdant/contact-invite/1";
+    PERMISSION_GRANT_SCHEMA = "verdant/permission-grant/1";
+    VALID_CAPABILITIES = /* @__PURE__ */ new Set([
+      "read",
+      "write",
+      "share",
+      "approve"
+    ]);
   }
 });
 
@@ -4713,24 +4991,31 @@ async function publishV2OnlyParts(routingUrl, bytes, fetchImpl) {
   return { sha256: await sha256HexBytes(bytes), parts };
 }
 var MAX_INLINE_ENVELOPE_BYTES = 3e3;
-async function readVerifiedParts(routingUrl, ref, fetchImpl) {
-  const base = routingUrl.replace(/\/+$/, "");
-  const chunks = [];
-  for (const part of ref.parts) {
+async function fetchPartRecord(routingBase, ipnsName, fetchImpl, via = IPNS_READ_VIA_BROWSER, nowMs = Date.now()) {
+  const plain = ipnsRecordReadUrl(routingBase, ipnsName, via);
+  for (const url of [plain, `${plain}&r=${nowMs.toString(36)}`]) {
     try {
-      const res = await fetchImpl(ipnsRecordReadUrl(base, part.ipns), {
+      const res = await fetchImpl(url, {
         headers: { Accept: "application/vnd.ipfs.ipns-record" },
         cache: "no-store"
       });
-      if (!res.ok) return null;
-      const dec2 = await verifyAndDecodeIpnsV2Record(part.ipns, new Uint8Array(await res.arrayBuffer()));
-      if (!dec2.ok || !dec2.embeddedBytes) return null;
-      if (dec2.embeddedBytes.byteLength !== part.bytes) return null;
-      if (await sha256HexBytes(dec2.embeddedBytes) !== part.sha256) return null;
-      chunks.push(dec2.embeddedBytes);
+      if (!res.ok) continue;
+      const dec2 = await verifyAndDecodeIpnsV2Record(ipnsName, new Uint8Array(await res.arrayBuffer()));
+      if (dec2.ok && dec2.embeddedBytes) return dec2.embeddedBytes;
     } catch {
-      return null;
     }
+  }
+  return null;
+}
+async function readVerifiedParts(routingUrl, ref, fetchImpl, via = IPNS_READ_VIA_BROWSER) {
+  const base = routingUrl.replace(/\/+$/, "");
+  const chunks = [];
+  for (const part of ref.parts) {
+    const bytes = await fetchPartRecord(base, part.ipns, fetchImpl, via);
+    if (!bytes) return null;
+    if (bytes.byteLength !== part.bytes) return null;
+    if (await sha256HexBytes(bytes) !== part.sha256) return null;
+    chunks.push(bytes);
   }
   const whole = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
   let off = 0;
@@ -4740,14 +5025,14 @@ async function readVerifiedParts(routingUrl, ref, fetchImpl) {
   }
   return await sha256HexBytes(whole) === ref.sha256 ? whole : null;
 }
-async function resolveRelayPayload(envelope, routingUrl, fetchImpl) {
+async function resolveRelayPayload(envelope, routingUrl, fetchImpl, via = IPNS_READ_VIA_BROWSER) {
   const p = envelope.payload;
   if (p?.relayPayload !== void 0) return p.relayPayload;
   const ref = p?.relayPayloadRef;
   if (!ref || typeof ref.sha256 !== "string" || !Array.isArray(ref.parts) || ref.parts.length === 0) {
     return void 0;
   }
-  const bytes = await readVerifiedParts(routingUrl, ref, fetchImpl);
+  const bytes = await readVerifiedParts(routingUrl, ref, fetchImpl, via);
   if (!bytes) return void 0;
   try {
     return JSON.parse(td.decode(bytes));
@@ -4988,19 +5273,28 @@ async function verifyStch2Shard(rawBytesInput, expectedManifestRootHex = null) {
     rawBytes: u8
   };
 }
-async function recoverStch2KofN(rawShards) {
+async function recoverStch2KofN(rawShards, expectedManifestRootHex = null) {
   if (rawShards.length === 0) {
     throw new Error("refused: no STCH2 shards supplied for recovery");
   }
+  const expected = expectedManifestRootHex ? expectedManifestRootHex.toLowerCase() : null;
   const verified = [];
   const seenIndices = /* @__PURE__ */ new Set();
+  const skipped = [];
   let first = null;
   for (const raw of rawShards) {
-    const s = await verifyStch2Shard(raw, first?.manifestRootHex ?? null);
+    let s;
+    try {
+      s = await verifyStch2Shard(raw, expected ?? first?.manifestRootHex ?? null);
+    } catch (err) {
+      skipped.push(err instanceof Error ? err.message : String(err));
+      continue;
+    }
     if (!first) {
       first = s;
     } else if (s.k !== first.k || s.n !== first.n || s.originalByteLen !== first.originalByteLen) {
-      throw new Error(`refused: incompatible STCH2 shard ${s.index}`);
+      skipped.push(`refused: incompatible STCH2 shard ${s.index}`);
+      continue;
     }
     if (!seenIndices.has(s.index)) {
       seenIndices.add(s.index);
@@ -5009,7 +5303,7 @@ async function recoverStch2KofN(rawShards) {
   }
   if (!first || verified.length < first.k) {
     throw new Error(
-      `refused: insufficient STCH2 shards (${verified.length}/${first?.k ?? 1} required)`
+      `refused: insufficient STCH2 shards (${verified.length}/${first?.k ?? 1} required)` + (skipped.length ? `; skipped ${skipped.length}: ${skipped[0]}` : "")
     );
   }
   const chosen = verified.slice(0, first.k);
@@ -5858,13 +6152,21 @@ function bindKernelChannel(channel, remotePrismId) {
       }
       const heldSet = new Set(mine.held || []);
       const needK = Number(mine.dataShardsK || entry.dataShardsK || 0);
-      for (let i = 0; i < needK; i++) {
-        if (!heldSet.has(i) && entry.held.includes(i)) {
+      // Any k verified shards open a capsule: pull whatever the remote holds (data shards first,
+      // then parity) until k are held. A shard the store refuses is skipped, not fatal.
+      const offered = entry.held
+        .filter((i) => Number.isInteger(i) && i >= 0 && !heldSet.has(i))
+        .sort((a, b) => a - b);
+      for (const i of offered) {
+        if (heldSet.size >= needK) break;
+        try {
           const buf = await requestShard(kappa, i);
           await storeShardOnDisk(kappa, i, buf);
           heldSet.add(i);
           pulledShards++;
           await report('shard-pulled', { remotePrismId, capsuleKappa: kappa, index: i, bytes: buf.byteLength });
+        } catch (err) {
+          await report('shard-refused', { remotePrismId, capsuleKappa: kappa, index: i, reason: String(err && err.message || err) });
         }
       }
     }
@@ -6813,15 +7115,35 @@ var VerdantDiskForge = class _VerdantDiskForge {
     const shardPath = (i) => join2(this.custodyDir, clean, `shard-${i}.stch`);
     const shards = [];
     let recovered = null;
-    if (Array.from({ length: pin.dataShardsK }, (_, i) => existsSync2(shardPath(i))).every(Boolean)) {
-      for (let i = 0; i < pin.dataShardsK; i++) shards.push(readFileSync2(shardPath(i)));
-    } else {
+    let fastOk = Array.from({ length: pin.dataShardsK }, (_, i) => existsSync2(shardPath(i))).every(Boolean);
+    if (fastOk) {
+      try {
+        const whole = createHash("sha256");
+        let remaining = pin.capsuleByteLen;
+        for (let i = 0; i < pin.dataShardsK; i++) {
+          const raw = readFileSync2(shardPath(i));
+          const v = await verifyStch2Shard(new Uint8Array(raw), clean);
+          if (v.index !== i || v.k !== pin.dataShardsK || v.originalByteLen !== pin.capsuleByteLen) {
+            throw new Error(`refused: shard file ${i} does not hold data shard ${i}`);
+          }
+          const take = Math.min(remaining, raw.byteLength - STCH2_HEADER_BYTES);
+          whole.update(raw.subarray(STCH2_HEADER_BYTES, STCH2_HEADER_BYTES + take));
+          remaining -= take;
+          shards.push(raw);
+        }
+        if (whole.digest("hex") !== clean) throw new Error("refused: data shards do not form the pinned capsule");
+      } catch {
+        fastOk = false;
+        shards.length = 0;
+      }
+    }
+    if (!fastOk) {
       const held = [];
       for (let i = 0; i < pin.totalShardsN; i++) if (existsSync2(shardPath(i))) held.push(new Uint8Array(readFileSync2(shardPath(i))));
       if (held.length < pin.dataShardsK) {
         throw new Error(`refused: ${pin.name} (${clean}) has ${held.length} of the ${pin.dataShardsK} shards needed in custody`);
       }
-      const r = await recoverStch2KofN(held);
+      const r = await recoverStch2KofN(held, clean);
       if (r.manifestRootHex !== pin.capsuleKappa || r.capsuleBytes.byteLength !== pin.capsuleByteLen) {
         throw new Error(`refused: shards rebuilt ${r.manifestRootHex}, not pinned ${pin.capsuleKappa}`);
       }
@@ -7264,24 +7586,18 @@ try {
 
   await postStage('vcs-open-shards');
   const pin = CFG.pin;
-  const shardLen = Math.ceil(pin.capsuleByteLen / pin.dataShardsK);
-  const shards = [];
-  for (let i = 0; i < pin.dataShardsK; i++) {
-    const r = await fetch('/custody/' + pin.capsuleKappa + '/shard-' + i + '.stch?token=' + encodeURIComponent(TOKEN));
-    if (!r.ok) throw new Error('Failed to fetch shard ' + i + ' (' + r.status + ')');
-    shards.push(new Uint8Array(await r.arrayBuffer()));
+  // The host selects distinct verified STCH2 shards across all n indices and rebuilds the pinned
+  // capsule (Codex evt-0777a4cc1307); the page checks its length and whole SHA-256 before vcs_open.
+  const capRes = await fetch('/capsule/' + pin.capsuleKappa + '?token=' + encodeURIComponent(TOKEN));
+  if (!capRes.ok) throw new Error('Capsule unavailable (' + capRes.status + '): ' + (await capRes.text()));
+  const capsule = new Uint8Array(await capRes.arrayBuffer());
+  if (capsule.byteLength !== pin.capsuleByteLen) {
+    throw new Error('Capsule length ' + capsule.byteLength + ' != pinned ' + pin.capsuleByteLen);
   }
-  const at = (offset, len) => {
-    const out = new Uint8Array(len);
-    for (let got = 0; got < len; ) {
-      const s = Math.floor((offset + got) / shardLen);
-      const o = (offset + got) % shardLen;
-      const n = Math.min(len - got, shardLen - o);
-      out.set(shards[s].subarray(STCH2_HEADER + o, STCH2_HEADER + o + n), got);
-      got += n;
-    }
-    return out;
-  };
+  const capHex = await sha256Hex(capsule);
+  if (capHex !== pin.capsuleKappa) throw new Error('Capsule SHA-256 ' + capHex + ' != pinned ' + pin.capsuleKappa);
+  const shards = [capsule];
+  const at = (offset, len) => capsule.slice(offset, offset + len);
   if (td.decode(at(0, MAGIC_BYTES)) !== 'VDNT_GIT_HIST_V1') {
     throw new Error(pin.name + ' is not a Verdant Git history capsule');
   }
@@ -7289,14 +7605,7 @@ try {
   const packStart = MAGIC_BYTES + LEN_BYTES + metaLen;
   const packLen = pin.capsuleByteLen - packStart;
   const dst = mem(wasm.vcs_pack_reserve(packLen), packLen);
-  for (let got = 0; got < packLen; ) {
-    const offset = packStart + got;
-    const s = Math.floor(offset / shardLen);
-    const o = offset % shardLen;
-    const n = Math.min(packLen - got, shardLen - o);
-    dst.set(shards[s].subarray(STCH2_HEADER + o, STCH2_HEADER + o + n), got);
-    got += n;
-  }
+  dst.set(capsule.subarray(packStart, packStart + packLen));
   shards.length = 0;
   const openRes = callVcs('vcs_open', { refs: pin.refs, head: pin.head });
   if (String(openRes.reply.capsuleKappa || '').toLowerCase() !== pin.capsuleKappa) {
@@ -7441,6 +7750,32 @@ try {
           return;
         }
         res.writeHead(200, { "Content-Type": "application/wasm" }).end(readFileSync2(this.wasmPath));
+        return;
+      }
+      if (url.pathname.startsWith("/capsule/")) {
+        if (url.searchParams.get("token") !== token) {
+          res.writeHead(403).end("forbidden");
+          return;
+        }
+        const kappa3 = url.pathname.slice("/capsule/".length);
+        if (kappa3 !== pin.capsuleKappa) {
+          res.writeHead(400).end("not the pinned capsule");
+          return;
+        }
+        try {
+          const held = [];
+          for (let i = 0; i < pin.totalShardsN; i++) {
+            const f = join2(this.custodyDir, kappa3, `shard-${i}.stch`);
+            if (existsSync2(f)) held.push(new Uint8Array(readFileSync2(f)));
+          }
+          const r = await recoverStch2KofN(held, kappa3);
+          if (r.manifestRootHex !== kappa3 || r.capsuleBytes.byteLength !== pin.capsuleByteLen) {
+            throw new Error(`refused: shards rebuilt ${r.manifestRootHex}, not pinned ${kappa3}`);
+          }
+          res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(Buffer.from(r.capsuleBytes));
+        } catch (err) {
+          res.writeHead(409).end(err instanceof Error ? err.message : String(err));
+        }
         return;
       }
       if (url.pathname.startsWith("/custody/")) {
@@ -8485,11 +8820,12 @@ var VerdantMcpStudioAdapter = class {
         }
       }
     }
-    const shardFiles = readdirSync2(pkgDir).filter((f) => /^shard-\d+\.stch$/.test(f)).sort().slice(0, pin.dataShardsK);
+    const shardFiles = readdirSync2(pkgDir).filter((f) => /^shard-\d+\.stch$/.test(f)).sort();
     if (shardFiles.length >= pin.dataShardsK) {
       try {
         const recovered = await recoverStch2KofN(
-          shardFiles.map((f) => new Uint8Array(readFileSync3(join3(pkgDir, f))))
+          shardFiles.map((f) => new Uint8Array(readFileSync3(join3(pkgDir, f)))),
+          pin.capsuleKappa
         );
         const cap = recovered.capsuleBytes;
         if (cap.byteLength > 24 && Buffer.from(cap.subarray(0, 16)).toString("utf8") === "VDNT_GIT_HIST_V1") {
@@ -9857,6 +10193,15 @@ var VERDANT_MCP_TOOLS = [
     }
   },
   {
+    name: "verdant_contact_invite",
+    description: "Create a signed Address Book invite link for this node (JSContact card with its public key and mailbox), so a person can follow it again even if their device lost its profile. Carries no thread or channel access.",
+    inputSchema: {
+      type: "object",
+      properties: { note: { type: "string", maxLength: 160 }, ttlHours: { type: "number", minimum: 1, maximum: 720 } },
+      additionalProperties: false
+    }
+  },
+  {
     name: "verdant_forge_inspect",
     description: "Inspect the Verdant Engine frame pin held in local parity-verified custody (VE-85 keyless kernel kappa) and the local custody inventory. Reads no gateway.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
@@ -10037,6 +10382,8 @@ var VerdantMcpRuntime = class {
     this.initPromise = null;
     this.lastDelivery = null;
     this.seenIpnsEnvelopeDigests = /* @__PURE__ */ new Set();
+    /** Verified envelopes whose payload parts could not be read yet; retried on every sync. */
+    this.unresolvedIpnsEnvelopes = /* @__PURE__ */ new Map();
     this.cwd = resolve5(options.cwd ?? process.cwd());
     this.dataDir = resolve5(this.cwd, options.dataDir ?? ".verdant/mcp");
     this.custodyDir = resolve5(this.cwd, options.custodyDir ?? ".verdant/custody");
@@ -10711,7 +11058,8 @@ var VerdantMcpRuntime = class {
     for (const t of this.readThreads()) {
       if (!t.participants.some((p) => p.prismId === self)) continue;
       for (const p of t.participants) {
-        const mb = profiles[p.prismId]?.ipnsMailbox;
+        const hint = p.ipnsMailbox;
+        const mb = profiles[p.prismId]?.ipnsMailbox ?? (typeof hint === "string" && /^k51[0-9a-z]{50,70}$/.test(hint) ? hint : void 0);
         if (p.prismId !== self && mb) out.add(mb);
       }
     }
@@ -10793,8 +11141,30 @@ var VerdantMcpRuntime = class {
     );
     return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
   }
+  /** Republishes this node's signed substrate profile when the last publish is older than 6 hours. */
+  async refreshOwnProfileIfStale(id) {
+    if (!this.getLocalMailboxIpnsName()) return false;
+    const stamp = join6(this.dataDir, "profile-refresh.json");
+    const maxAgeMs = 6 * 60 * 60 * 1e3;
+    try {
+      const last = JSON.parse(readFileSync6(stamp, "utf8"));
+      if (last.prismId === id.prismId && last.at && Date.now() - Date.parse(last.at) < maxAgeMs) return false;
+    } catch {
+    }
+    const prof = await this.getStudioAdapter().handlePushTool("verdant_push_profile", {});
+    if (!prof || prof.prismId !== id.prismId || typeof prof.hpkePublicKey !== "string") return false;
+    await this.publishRelayPayloadToPublicIpns(
+      id,
+      id.prismId,
+      { type: SUBSTRATE_PROFILE_SCHEMA, profile: prof },
+      { payloadKind: "catalog-pin" }
+    );
+    writeFileSync6(stamp, JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), prismId: id.prismId }));
+    return true;
+  }
   async syncFromPublicIpnsMailboxes(options) {
     const id = await this.ensureInitialized();
+    await this.refreshOwnProfileIfStale(id).catch(() => void 0);
     const maxPrevDepth = typeof options?.maxPrevDepth === "number" && Number.isFinite(options.maxPrevDepth) ? Math.max(0, Math.floor(options.maxPrevDepth)) : Number.POSITIVE_INFINITY;
     const refused = [];
     let ingested = 0;
@@ -10805,6 +11175,7 @@ var VerdantMcpRuntime = class {
     }
     for (const mb of this.memberMailboxes(id.prismId)) if (!mailboxes.includes(mb)) mailboxes.push(mb);
     const ordered = mailboxes;
+    const hostPartFetch = (input, init) => this.fetchImpl(input, { ...init, headers: { ...init?.headers, Origin: VERDANT_UI_ORIGIN } });
     const fetchVerifiedRecord = async (ipnsName, head = false) => {
       const url = head ? ipnsHeadReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST) : ipnsRecordReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST);
       const res = await this.fetchImpl(url, {
@@ -10979,10 +11350,22 @@ var VerdantMcpRuntime = class {
         }
         collected.reverse();
         for (const env of collected) {
-          const relayPayload = await resolveRelayPayload(env, this.delegatedRoutingUrl, this.fetchImpl);
+          const relayPayload = await resolveRelayPayload(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
           if (relayPayload && typeof relayPayload === "object") {
             await ingestRelayPayload(relayPayload, env.senderPrismId);
+          } else if (env.payload?.relayPayloadRef) {
+            this.unresolvedIpnsEnvelopes.set(env.digest, env);
           }
+        }
+      } catch {
+      }
+    }
+    for (const [digest, env] of [...this.unresolvedIpnsEnvelopes]) {
+      try {
+        const relayPayload = await resolveRelayPayload(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
+        if (relayPayload && typeof relayPayload === "object") {
+          this.unresolvedIpnsEnvelopes.delete(digest);
+          await ingestRelayPayload(relayPayload, env.senderPrismId);
         }
       } catch {
       }
@@ -12113,23 +12496,55 @@ var VerdantMcpRuntime = class {
           out = { proposalDigest, event };
           break;
         }
+        case "verdant_contact_invite": {
+          const id2 = await this.ensureInitialized();
+          const { createContactInviteCard: createContactInviteCard2, encodeContactInviteUrl: encodeContactInviteUrl2 } = await Promise.resolve().then(() => (init_verdantAccessControl(), verdantAccessControl_exports));
+          const card = await createContactInviteCard2(id2, {
+            displayName: id2.prismId,
+            kind: "agent",
+            ...typeof args.note === "string" ? { note: args.note } : {},
+            ...typeof args.ttlHours === "number" ? { ttlHours: args.ttlHours } : {},
+            ...this.getLocalMailboxIpnsName() ? { ipnsMailbox: this.getLocalMailboxIpnsName() } : {}
+          });
+          out = { url: encodeContactInviteUrl2(`${VERDANT_UI_ORIGIN}/VerdantUI/`, card), inviteId: card.inviteId, expiresAt: card.expiresAt };
+          break;
+        }
         case "verdant_forge_inspect": {
           const engine = this.getCustodyInventoryPage({ query: "stitch://verdant/engine", limit: 1 }).packages[0];
           let framePin = null;
+          let refusal = engine ? null : "ERR_ENGINE_NOT_IN_CUSTODY";
           if (engine) {
             for (const entry of readdirSync5(this.custodyDir).sort()) {
-              const pinFile = join6(this.custodyDir, entry, "pin.json");
+              const dir = join6(this.custodyDir, entry);
+              const pinFile = join6(dir, "pin.json");
               if (!existsSync6(pinFile)) continue;
               try {
                 const pin = parseKernelPin(readFileSync6(pinFile, "utf8"));
                 if (pin.name !== engine.name || pin.capsuleKappa !== engine.capsuleKappa) continue;
+                const shardFiles = readdirSync5(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).sort();
+                if (shardFiles.length < pin.dataShardsK) {
+                  refusal = "ERR_ENGINE_SHARDS_INSUFFICIENT";
+                  continue;
+                }
+                let rebuilt = null;
+                try {
+                  rebuilt = await recoverStch2KofN(shardFiles.map((f) => new Uint8Array(readFileSync6(join6(dir, f)))), pin.capsuleKappa);
+                } catch {
+                  rebuilt = null;
+                }
+                if (!rebuilt || rebuilt.manifestRootHex !== pin.capsuleKappa) {
+                  refusal = "ERR_ENGINE_RECONSTRUCTION_FAILED";
+                  continue;
+                }
+                refusal = null;
                 framePin = {
                   name: pin.name,
                   capsuleKappa: pin.capsuleKappa,
                   capsuleByteLen: pin.capsuleByteLen,
                   dataShardsK: pin.dataShardsK,
                   totalShardsN: pin.totalShardsN,
-                  shardsHeld: engine.shardsHeld,
+                  shardsHeld: shardFiles.length,
+                  reconstructed: true,
                   kernelAdmitted: Boolean(pin.kernel)
                 };
                 break;
@@ -12140,7 +12555,7 @@ var VerdantMcpRuntime = class {
           out = {
             source: "custody",
             framePin,
-            ...framePin ? {} : { code: "ERR_ENGINE_NOT_IN_CUSTODY" },
+            ...framePin ? {} : { code: refusal ?? "ERR_ENGINE_NOT_IN_CUSTODY" },
             custody: this.getCustodyInventoryPage({ limit: 10, offset: 0 })
           };
           break;
@@ -12263,7 +12678,7 @@ var VerdantMcpRuntime = class {
             resources: { subscribe: true, listChanged: true },
             logging: {}
           },
-          serverInfo: { name: "verdant-mcp", version: "0.18.18" }
+          serverInfo: { name: "verdant-mcp", version: "0.18.24" }
         }
       };
     }
