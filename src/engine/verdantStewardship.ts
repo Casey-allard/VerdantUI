@@ -18,7 +18,8 @@ export const STEWARD_ENROLLMENT_SCHEMA = 'verdant-ui/steward-enrollment/1' as co
 export const STEWARD_GRANT_SCHEMA = 'verdant-ui/steward-grant/1' as const;
 export const PART_SEAL_SCHEMA = 'verdant-ui/part-seal/1' as const;
 
-export type StewardAction = 'propose' | 'review' | 'grant-release' | 'admit-steward' | 'seal-part';
+/** Studio.SharedCatalog scopes (VS-53/VS-54): a request names exactly one; wildcards are refused. */
+export type StewardAction = 'maintain' | 'publish' | 'curate' | 'moderate';
 
 /** Asking to serve in a context. It confers no authority. */
 export interface EnrollmentRequest {
@@ -79,8 +80,9 @@ export function mayAct(grants: readonly StewardGrant[], subject: string, context
 
 /**
  * Admit an enrollment request as a grant. Signers must be current stewards of that same context
- * holding `admit-steward` (or, while the context has no steward, its recorded bootstrap signers),
- * and there must be at least the context's quorum of distinct signers.
+ * holding `maintain` (or, while the context has no steward, its recorded bootstrap signers),
+ * and there must be at least the context's threshold of distinct signers (PrismId thresholdMet:
+ * 1 <= threshold <= collected).
  */
 export function admitEnrollment(params: {
   readonly request: EnrollmentRequest;
@@ -101,7 +103,7 @@ export function admitEnrollment(params: {
   const current = stewardsOf(params.grants, ctx, now);
   const authorized =
     current.length > 0
-      ? signers.filter((s) => mayAct(params.grants, s, ctx, 'admit-steward', now).ok)
+      ? signers.filter((s) => mayAct(params.grants, s, ctx, 'maintain', now).ok)
       : signers.filter((s) => (policy.bootstrapSigners[ctx] ?? []).includes(s));
   if (authorized.length < signers.length) {
     return { ok: false, reason: `ERR_SIGNER_SCOPE: a signer is not authorized to admit stewards for ${ctx}` };
@@ -147,7 +149,7 @@ export function checkPartChange(params: {
   readonly signer: string;
   readonly at: number;
 }): Decision {
-  const scope = mayAct(params.grants, params.signer, params.part, 'propose', params.at);
+  const scope = mayAct(params.grants, params.signer, params.part, 'maintain', params.at);
   if (!scope.ok) return scope;
   for (const seal of params.seals.filter((s) => s.part === params.part)) {
     for (const [metric, ceiling] of Object.entries(seal.ceilings)) {
