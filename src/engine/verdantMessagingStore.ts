@@ -31,6 +31,7 @@ import {
 } from './verdantAccessControl';
 import {
   getVerdantStitchSyncClient,
+  rememberMailbox,
   type StitchEventKind,
   type StitchParticipant,
   type StitchSyncSnapshot,
@@ -1400,6 +1401,7 @@ export class VerdantMessagingStore {
       kind: 'human',
       handle: localUser.handle,
       note,
+      ipnsMailbox: client.getSnapshot().localIpnsName ?? undefined,
     });
     const baseUrl =
       typeof window !== 'undefined'
@@ -1429,6 +1431,11 @@ export class VerdantMessagingStore {
       prismId: card.uid,
       tagline: card.note || 'Added via signed Address Book invite — nothing shared yet.',
     });
+    // Follow the signed sender's mailbox: their own signed profile there supplies their key.
+    if (card.ipnsMailbox) {
+      rememberMailbox(card.uid, card.ipnsMailbox);
+      void getVerdantStitchSyncClient().pollIpnsMailboxesNow().catch(() => undefined);
+    }
     this.pendingContactInvite = null;
     if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);

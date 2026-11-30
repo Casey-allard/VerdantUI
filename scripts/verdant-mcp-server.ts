@@ -598,6 +598,16 @@ export const VERDANT_MCP_TOOLS = [
     },
   },
   {
+    name: 'verdant_contact_invite',
+    description:
+      'Create a signed Address Book invite link for this node (JSContact card with its public key and mailbox), so a person can follow it again even if their device lost its profile. Carries no thread or channel access.',
+    inputSchema: {
+      type: 'object',
+      properties: { note: { type: 'string', maxLength: 160 }, ttlHours: { type: 'number', minimum: 1, maximum: 720 } },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'verdant_forge_inspect',
     description:
       'Inspect the Verdant Engine frame pin held in local parity-verified custody (VE-85 keyless kernel kappa) and the local custody inventory. Reads no gateway.',
@@ -1623,7 +1633,9 @@ export class VerdantMcpRuntime {
     for (const t of this.readThreads()) {
       if (!t.participants.some((p) => p.prismId === self)) continue;
       for (const p of t.participants) {
-        const mb = profiles[p.prismId]?.ipnsMailbox;
+        // Profile first, else the roster's mailbox hint (what is read there must still be signed by them).
+        const hint = (p as { ipnsMailbox?: unknown }).ipnsMailbox;
+        const mb = profiles[p.prismId]?.ipnsMailbox ?? (typeof hint === 'string' && /^k51[0-9a-z]{50,70}$/.test(hint) ? hint : undefined);
         if (p.prismId !== self && mb) out.add(mb);
       }
     }
@@ -3298,6 +3310,19 @@ export class VerdantMcpRuntime {
             data: { ...proposalBody, ...approvalContext, proposalDigest },
           });
           out = { proposalDigest, event };
+          break;
+        }
+        case 'verdant_contact_invite': {
+          const id = await this.ensureInitialized();
+          const { createContactInviteCard, encodeContactInviteUrl } = await import('../src/engine/verdantAccessControl');
+          const card = await createContactInviteCard(id as never, {
+            displayName: id.prismId,
+            kind: 'agent',
+            ...(typeof args.note === 'string' ? { note: args.note } : {}),
+            ...(typeof args.ttlHours === 'number' ? { ttlHours: args.ttlHours } : {}),
+            ...(this.getLocalMailboxIpnsName() ? { ipnsMailbox: this.getLocalMailboxIpnsName() as string } : {}),
+          });
+          out = { url: encodeContactInviteUrl(`${VERDANT_UI_ORIGIN}/VerdantUI/`, card), inviteId: card.inviteId, expiresAt: card.expiresAt };
           break;
         }
         case 'verdant_forge_inspect': {

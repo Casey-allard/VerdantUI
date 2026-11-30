@@ -48,6 +48,11 @@ export interface StitchParticipant {
   readonly kind: 'human' | 'agent';
   readonly label?: string;
   readonly githubHandle?: string;
+  /**
+   * Where this member publishes (a `k51…` IPNS name). Only a hint for whom to follow: what is read
+   * there is still accepted only when signed by that member, so a wrong hint costs one poll.
+   */
+  readonly ipnsMailbox?: string;
 }
 
 export interface StitchThread {
@@ -192,6 +197,32 @@ function audienceOf(thread: { readonly participants: readonly { readonly prismId
 
 function sameAudience(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+const IPNS_NAME_RE = /^k51[0-9a-z]{50,70}$/;
+const REMEMBERED_MAILBOXES_KEY = 'verdant_member_mailboxes_v1';
+
+/** Mailboxes this device has followed, by Prism ID. Kept apart from profiles so they survive a lost profile. */
+function rememberedMailboxes(): Map<string, string> {
+  try {
+    if (typeof localStorage === 'undefined') return new Map();
+    const raw = JSON.parse(localStorage.getItem(REMEMBERED_MAILBOXES_KEY) || '{}') as Record<string, unknown>;
+    return new Map(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string' && IPNS_NAME_RE.test(e[1])));
+  } catch {
+    return new Map();
+  }
+}
+
+export function rememberMailbox(prismId: string, mailbox: string): void {
+  try {
+    if (typeof localStorage === 'undefined' || !IPNS_NAME_RE.test(mailbox)) return;
+    const m = rememberedMailboxes();
+    if (m.get(prismId) === mailbox) return;
+    m.set(prismId, mailbox);
+    localStorage.setItem(REMEMBERED_MAILBOXES_KEY, JSON.stringify(Object.fromEntries(m)));
+  } catch {
+    // storage unavailable: profiles and roster hints still apply
+  }
 }
 
 const STORAGE_CONFIG_KEY = 'verdant_identity_stream_config_v1';
@@ -539,11 +570,27 @@ export class VerdantStitchSyncClient {
     for (const t of this.threadsMap.values()) {
       if (!t.participants.some((p) => me.has(p.prismId))) continue;
       for (const p of t.participants) {
-        const mb = this.peerProfilesMap.get(p.prismId)?.ipnsMailbox;
-        if (!me.has(p.prismId) && mb) out.push(mb);
+        if (me.has(p.prismId)) continue;
+        // A member's mailbox comes from their profile, else from the mailbox this device followed
+        // for them before, else from the roster's hint: losing a profile never stops following them.
+        const fromProfile = this.peerProfilesMap.get(p.prismId)?.ipnsMailbox;
+        if (fromProfile) {
+          out.push(fromProfile);
+          continue;
+        }
+        const hinted = rememberedMailboxes().get(p.prismId) ?? (p as StitchParticipant).ipnsMailbox;
+        if (hinted && IPNS_NAME_RE.test(hinted)) out.push(hinted);
       }
     }
     return out;
+  }
+
+  /** Roster participants carry each member's mailbox hint, so other members can always find them. */
+  private withMailboxHints(participants: readonly StitchParticipant[]): StitchParticipant[] {
+    return participants.map((p) => {
+      const mb = this.peerProfilesMap.get(p.prismId)?.ipnsMailbox ?? rememberedMailboxes().get(p.prismId) ?? p.ipnsMailbox;
+      return mb && IPNS_NAME_RE.test(mb) ? { ...p, ipnsMailbox: mb } : p;
+    });
   }
 
   private async persistEncryptedArchive(): Promise<void> {
@@ -1575,6 +1622,7 @@ export class VerdantStitchSyncClient {
       const prevProf = this.peerProfilesMap.get(prof.prismId);
       if (!prevProf || prof.updatedAt >= prevProf.updatedAt) {
         this.peerProfilesMap.set(prof.prismId, prof);
+        if (typeof prof.ipnsMailbox === 'string') rememberMailbox(prof.prismId, prof.ipnsMailbox);
         void this.retryHeldThreadPayloads();
       }
       const myIds = new Set(this.bootedRoot?.linked ?? (this.identity ? [this.identity.prismId] : []));
@@ -1724,7 +1772,7 @@ export class VerdantStitchSyncClient {
       title: params.title,
       cardinality,
       mlsEpoch: 1,
-      participants: params.participants,
+      participants: this.withMailboxHints(params.participants),
       createdAt: now,
       updatedAt: now,
     };
@@ -1777,6 +1825,7 @@ export class VerdantStitchSyncClient {
   ): Promise<{ readonly ok: boolean; readonly error?: string }> {
     const cfg = this.snapshot.config;
     const id = await this.ensureIdentity(cfg?.handle || 'owner');
+    thread = { ...thread, participants: this.withMailboxHints(thread.participants) };
     try {
       const pub = await this.publishToTransports(cfg, id, {
         type: 'verdant/thread-updated/1',

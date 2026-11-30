@@ -90,3 +90,85 @@ describe('send-liveness gate: no member or key state can hold a message or a gra
     assert.equal(r.client.getSnapshot().heldDrafts.length, 0);
   });
 });
+
+describe('send-liveness gate: a lost profile never stops following a member', () => {
+  it('follows a member from the roster mailbox hint when their profile is missing', () => {
+    const client = new VerdantStitchSyncClient();
+    const c = client as unknown as {
+      identity: { prismId: string };
+      threadsMap: Map<string, unknown>;
+      memberMailboxes(): string[];
+    };
+    const hint = 'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun';
+    c.identity = { prismId: 'prism:owner' };
+    c.threadsMap.set('thr-live', {
+      id: 'thr-live',
+      participants: [{ prismId: 'prism:owner' }, { prismId: 'prism:helper', ipnsMailbox: hint }, { prismId: 'prism:bad', ipnsMailbox: 'https://evil' }],
+    });
+    assert.deepEqual(c.memberMailboxes(), [hint]);
+  });
+
+  it('roster records it sends carry the mailbox hints it knows', () => {
+    const client = new VerdantStitchSyncClient();
+    const c = client as unknown as {
+      peerProfilesMap: Map<string, unknown>;
+      withMailboxHints(p: readonly { prismId: string; kind: string }[]): Array<{ prismId: string; ipnsMailbox?: string }>;
+    };
+    const mb = 'k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho';
+    c.peerProfilesMap.set('prism:helper', { prismId: 'prism:helper', ipnsMailbox: mb });
+    const out = c.withMailboxHints([{ prismId: 'prism:owner', kind: 'human' }, { prismId: 'prism:helper', kind: 'agent' }]);
+    assert.equal(out[1]!.ipnsMailbox, mb);
+    assert.equal(out[0]!.ipnsMailbox, undefined);
+  });
+});
+
+describe('receive-liveness gate: a person keeps seeing every member after a lost profile or a reload', () => {
+  const mb = 'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun';
+  async function withStorage<T>(fn: () => Promise<T>): Promise<T> {
+    const store = new Map<string, string>();
+    const g = globalThis as { localStorage?: unknown };
+    const prev = g.localStorage;
+    g.localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    try {
+      return await fn();
+    } finally {
+      g.localStorage = prev;
+    }
+  }
+
+  it('a member followed once is still followed after their profile is lost and the tab reloads', async () => {
+    await withStorage(async () => {
+      const first = new VerdantStitchSyncClient();
+      await first.ingestRelayMessage({
+        type: 'verdant/substrate-profile/1',
+        profile: { prismId: 'prism:helper', ipnsMailbox: mb, hpkePublicKey: await kp(), updatedAt: '2026-11-30T00:00:00Z' },
+      } as never);
+      // A new client (a reload) whose profile store is empty: it still follows the helper.
+      const reloaded = new VerdantStitchSyncClient();
+      const c = reloaded as unknown as { identity: { prismId: string }; threadsMap: Map<string, unknown>; memberMailboxes(): string[] };
+      c.identity = { prismId: 'prism:owner' };
+      c.threadsMap.set('thr-live', { id: 'thr-live', participants: [{ prismId: 'prism:owner' }, { prismId: 'prism:helper' }] });
+      assert.deepEqual(c.memberMailboxes(), [mb]);
+    });
+  });
+
+  it('a signed contact invite carries the mailbox, so a lost member can be followed again', async () => {
+    const { createContactInviteCard, verifyContactInviteCard } = await import('./verdantAccessControl');
+    const kpair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+    const identity = {
+      prismId: 'prism:helper-1',
+      publicKeyJwk: await crypto.subtle.exportKey('jwk', kpair.publicKey),
+      privateKeyJwk: await crypto.subtle.exportKey('jwk', kpair.privateKey),
+    };
+    const card = await createContactInviteCard(identity as never, { displayName: 'Helper', kind: 'agent', ipnsMailbox: mb });
+    const v = await verifyContactInviteCard(JSON.parse(JSON.stringify(card)));
+    assert.equal(v.ok, true);
+    assert.equal(v.ok && v.card.ipnsMailbox, mb);
+    const forged = await verifyContactInviteCard({ ...card, ipnsMailbox: 'k51qzi5uqu5dj3cf3co8cndiq8mokhff75wxchazj12i98vlqt0rpn7tifkhho' });
+    assert.equal(forged.ok, false, 'a changed mailbox breaks the signature');
+  });
+});

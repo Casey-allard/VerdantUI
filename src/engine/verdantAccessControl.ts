@@ -37,6 +37,8 @@ export interface SignedContactInviteCard {
   readonly name: { readonly full: string };
   readonly handle?: string;
   readonly note?: string;
+  /** The sender's public mailbox (`k51…`), so the recipient can follow them before sharing a thread. */
+  readonly ipnsMailbox?: string;
   readonly onlineServices: {
     readonly verdant: {
       readonly service: 'verdant';
@@ -194,6 +196,7 @@ export async function createContactInviteCard(
     readonly handle?: string;
     readonly note?: string;
     readonly ttlHours?: number;
+    readonly ipnsMailbox?: string;
   },
 ): Promise<SignedContactInviteCard> {
   const now = Date.now();
@@ -211,6 +214,7 @@ export async function createContactInviteCard(
     name: { full: options.displayName.trim() || identity.prismId },
     ...(options.handle?.trim() ? { handle: options.handle.trim() } : {}),
     ...(options.note?.trim() ? { note: options.note.trim().slice(0, 160) } : {}),
+    ...(options.ipnsMailbox && /^k51[0-9a-z]{50,70}$/.test(options.ipnsMailbox) ? { ipnsMailbox: options.ipnsMailbox } : {}),
     onlineServices: {
       verdant: {
         service: 'verdant' as const,
@@ -258,6 +262,9 @@ export async function verifyContactInviteCard(
   const card = raw as SignedContactInviteCard;
   if (!card.uid?.startsWith('prism:') || !card.inviteId || !card.cryptoKeys?.p256) {
     return { ok: false, reason: 'refused: contact invite missing Prism ID or public key' };
+  }
+  if (card.ipnsMailbox !== undefined && !(typeof card.ipnsMailbox === 'string' && /^k51[0-9a-z]{50,70}$/.test(card.ipnsMailbox))) {
+    return { ok: false, reason: 'refused: contact invite mailbox must be a k51 IPNS name' };
   }
   const expMs = Date.parse(card.expiresAt);
   if (!Number.isFinite(expMs) || expMs < nowMs) {
