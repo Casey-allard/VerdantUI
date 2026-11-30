@@ -6,7 +6,8 @@
  * - NIST CSF 2.0 DE.CM (continuous monitoring) and NIST SP 800-94 (intrusion detection): detector
  *   receipts, sensor authority, coverage.
  * - RFC 4732 (Internet denial-of-service considerations): cheap checks before expensive ones,
- *   per-sender budgets, isolation of a flooding sender, content availability from several tiers.
+ *   per-sender budgets, isolation of a flooding sender (not yet in Studio's authorities).
+ * - VERDANT-ENGINE-OBSERVER-2.22.4 multiOriginResilienceValid: content availability across origins.
  * - NIST SP 800-61r2 (incident handling): an incident closes only after recovery is verified.
  *
  * Detector receipts reach this module as already-authenticated thread events (signature, digest and
@@ -301,18 +302,51 @@ export interface TierCheck {
 }
 
 /**
- * Censorship resistance: a published release is available when at least `minTiers` independent
- * tiers serve bytes matching its digest. A tier that answers with other bytes is withholding.
+ * VERDANT-ENGINE-OBSERVER-2.22.4 Observer.multiOriginResilienceValid, verbatim:
+ * minRequiredOrigins <= independentOrigins && 1 <= survivingOrigins
+ *   && requestedShards <= peerCreditShards && zeroAccount.
  */
-export function releaseAvailability(checks: readonly TierCheck[], minTiers = 2): {
+export function multiOriginResilienceValid(p: {
+  readonly independentOrigins: number;
+  readonly minRequiredOrigins: number;
+  readonly survivingOrigins: number;
+  readonly peerCreditShards: number;
+  readonly requestedShards: number;
+  readonly zeroAccount: boolean;
+}): boolean {
+  return (
+    p.minRequiredOrigins <= p.independentOrigins &&
+    1 <= p.survivingOrigins &&
+    p.requestedShards <= p.peerCreditShards &&
+    p.zeroAccount
+  );
+}
+
+/**
+ * Censorship resistance: a published release is available when it is resilient across origins.
+ * Independent origins are tiers serving bytes that match its digest; surviving origins are those
+ * still reachable. A tier that answers with other bytes is withholding. The minimum is declared
+ * input, never a constant here.
+ */
+export function releaseAvailability(
+  checks: readonly TierCheck[],
+  declared: { readonly minRequiredOrigins: number; readonly peerCreditShards: number; readonly requestedShards: number; readonly zeroAccount: boolean },
+): {
   readonly available: boolean;
   readonly servingTiers: readonly string[];
   readonly withholdingTiers: readonly string[];
   readonly unreachableTiers: readonly string[];
 } {
-  const servingTiers = checks.filter((c) => c.reachable && c.digestMatches).map((c) => c.tier);
+  const servingTiers = [...new Set(checks.filter((c) => c.reachable && c.digestMatches).map((c) => c.tier))];
   return {
-    available: new Set(servingTiers).size >= minTiers,
+    available: multiOriginResilienceValid({
+      independentOrigins: servingTiers.length,
+      minRequiredOrigins: declared.minRequiredOrigins,
+      survivingOrigins: servingTiers.length,
+      peerCreditShards: declared.peerCreditShards,
+      requestedShards: declared.requestedShards,
+      zeroAccount: declared.zeroAccount,
+    }),
     servingTiers,
     withholdingTiers: checks.filter((c) => c.reachable && !c.digestMatches).map((c) => c.tier),
     unreachableTiers: checks.filter((c) => !c.reachable).map((c) => c.tier),

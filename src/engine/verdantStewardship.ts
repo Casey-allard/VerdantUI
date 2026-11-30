@@ -6,8 +6,10 @@
  *   revocation. Here the resource is a stewardship context (one part or facet of VerdantUI).
  * - Studio.Agent.Interface.Transport.judge checks audience, replay, freshness and tool scope before
  *   an action counts.
- * - The Verdant ratchet (VerdantUI scripts/ratchet-gate.ts, model/verdant-ratchet.toml): a sealed
- *   part keeps permanent ceilings that no signature can loosen.
+ * - VERDANT-ENGINE-OBSERVER-2.22.4 autonomousRatchetLiftValid decides when the Observer may seal a
+ *   part; a sealed part keeps permanent ceilings that no signature can loosen (as VerdantUI's
+ *   scripts/ratchet-gate.ts zero ceilings).
+ * - STITCH-PRISMID-68A9222 thresholdMet: 1 <= threshold <= collected.
  *
  * Nothing here names a person. Bootstrap signers come from the Space's own signed declaration and
  * are recorded per context; a bootstrap grant is never a wildcard. How many stewards must sign is a
@@ -161,13 +163,40 @@ export function checkPartChange(params: {
   return { ok: true };
 }
 
-/** Seal a part at its current measurements; a later seal may only tighten, never loosen. */
+/** VERDANT-ENGINE-OBSERVER-2.22.4 Observer.autonomousRatchetLiftValid, verbatim. */
+export interface RatchetLiftEvidence {
+  readonly unliftedUi: number;
+  readonly unverifiedFrame: number;
+  readonly externalAccounts: number;
+  readonly unliftedWorkspace: number;
+  readonly generatedByVerdant: boolean;
+  readonly sealBound: boolean;
+  readonly erasureVerified: boolean;
+}
+
+export function autonomousRatchetLiftValid(e: RatchetLiftEvidence): boolean {
+  return (
+    e.unliftedUi === 0 &&
+    e.unverifiedFrame === 0 &&
+    e.externalAccounts === 0 &&
+    e.unliftedWorkspace === 0 &&
+    e.generatedByVerdant &&
+    e.sealBound &&
+    e.erasureVerified
+  );
+}
+
+/**
+ * The Observer seals a part only when its ratchet lift is valid; a later seal may only tighten.
+ */
 export function sealPart(params: {
   readonly part: string;
   readonly measured: Readonly<Record<string, number>>;
   readonly seals: readonly PartSeal[];
+  readonly lift: RatchetLiftEvidence;
   readonly at: string;
 }): PartSeal {
+  if (!autonomousRatchetLiftValid(params.lift)) throw new Error(`ERR_RATCHET_LIFT: ${params.part} does not meet autonomousRatchetLiftValid`);
   const prior = params.seals.filter((s) => s.part === params.part);
   const ceilings: Record<string, number> = { ...params.measured };
   for (const s of prior) {

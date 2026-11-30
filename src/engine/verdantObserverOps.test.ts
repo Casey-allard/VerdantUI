@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   IngressBudget,
+  multiOriginResilienceValid,
   closeIncident,
   coverage,
   createObserverOpsState,
@@ -128,12 +129,21 @@ describe('Observer operations: denial of service (RFC 4732)', () => {
     assert.equal(b.admit('flood', 10, T0 + 61_000).ok, true);
   });
 
-  it('a release is available only from two tiers serving matching bytes, and names withholding tiers', () => {
+  it('availability follows Observer.multiOriginResilienceValid with the declared minimum', () => {
     const c = (tier: string, reachable: boolean, digestMatches: boolean) => ({ tier, reachable, digestMatches, checkedAt: at(0) });
-    assert.equal(releaseAvailability([c('peers', true, true), c('ipfs', true, true)]).available, true);
-    const r = releaseAvailability([c('peers', true, true), c('ipfs', true, false), c('opfs', false, false)]);
+    const declared = { minRequiredOrigins: 2, peerCreditShards: 4, requestedShards: 4, zeroAccount: true };
+    assert.equal(releaseAvailability([c('peers', true, true), c('ipfs', true, true)], declared).available, true);
+    const r = releaseAvailability([c('peers', true, true), c('ipfs', true, false), c('opfs', false, false)], declared);
     assert.equal(r.available, false);
     assert.deepEqual(r.withholdingTiers, ['ipfs']);
     assert.deepEqual(r.unreachableTiers, ['opfs']);
+    assert.equal(releaseAvailability([c('peers', true, true), c('ipfs', true, true)], { ...declared, zeroAccount: false }).available, false);
+    assert.equal(releaseAvailability([c('peers', true, true), c('ipfs', true, true)], { ...declared, requestedShards: 5 }).available, false);
+    // The Engine's own witnesses.
+    assert.equal(multiOriginResilienceValid({ independentOrigins: 2, minRequiredOrigins: 2, survivingOrigins: 1, peerCreditShards: 4, requestedShards: 4, zeroAccount: true }), true);
+    assert.equal(multiOriginResilienceValid({ independentOrigins: 1, minRequiredOrigins: 2, survivingOrigins: 1, peerCreditShards: 4, requestedShards: 4, zeroAccount: true }), false);
+    assert.equal(multiOriginResilienceValid({ independentOrigins: 2, minRequiredOrigins: 2, survivingOrigins: 0, peerCreditShards: 4, requestedShards: 4, zeroAccount: true }), false);
+    assert.equal(multiOriginResilienceValid({ independentOrigins: 2, minRequiredOrigins: 2, survivingOrigins: 1, peerCreditShards: 3, requestedShards: 4, zeroAccount: true }), false);
+    assert.equal(multiOriginResilienceValid({ independentOrigins: 2, minRequiredOrigins: 2, survivingOrigins: 1, peerCreditShards: 4, requestedShards: 4, zeroAccount: false }), false);
   });
 });

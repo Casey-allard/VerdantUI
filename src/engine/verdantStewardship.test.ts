@@ -16,6 +16,7 @@ import {
 
 const T = (m: number) => new Date(Date.parse('2026-11-30T19:00:00.000Z') + m * 60_000).toISOString();
 const ms = (m: number) => Date.parse(T(m));
+const LIFT = { unliftedUi: 0, unverifiedFrame: 0, externalAccounts: 0, unliftedWorkspace: 0, generatedByVerdant: true, sealBound: true, erasureVerified: true };
 const POLICY: StewardshipPolicy = {
   bootstrapSigners: { releases: ['prism:first'], monitoring: ['prism:first'] },
   admissionQuorum: { releases: 1, monitoring: 1 },
@@ -70,14 +71,17 @@ describe('VerdantUI Stewards', () => {
 
   it('a sealed part refuses any change that loosens a ceiling, whoever signs, and seals only tighten', () => {
     const g = bootstrapGrant(POLICY, 'releases', 'prism:first', ['maintain'], T(0), 'g0');
-    const seal = sealPart({ part: 'releases', measured: { 'silent-fallback': 0, 'gate-failures': 0 }, seals: [], at: T(1) });
+    const seal = sealPart({ part: 'releases', measured: { 'silent-fallback': 0, 'gate-failures': 0 }, seals: [], lift: LIFT, at: T(1) });
     const check = (measured: Record<string, number>, signer = 'prism:first') =>
       checkPartChange({ part: 'releases', measured, seals: [seal], grants: [g], signer, at: ms(2) });
     assert.ok(check({ 'silent-fallback': 0, 'gate-failures': 0 }).ok);
     assert.match(String((check({ 'silent-fallback': 1, 'gate-failures': 0 }) as { reason: string }).reason), /SEALED_CEILING/);
     assert.match(String((check({ 'gate-failures': 0 }) as { reason: string }).reason), /SEAL_UNMEASURED/);
     assert.match(String((check({ 'silent-fallback': 0, 'gate-failures': 0 }, 'prism:monitor-only') as { reason: string }).reason), /NOT_STEWARD/);
-    const looser = sealPart({ part: 'releases', measured: { 'silent-fallback': 3, 'gate-failures': 0 }, seals: [seal], at: T(3) });
+    const looser = sealPart({ part: 'releases', measured: { 'silent-fallback': 3, 'gate-failures': 0 }, seals: [seal], lift: LIFT, at: T(3) });
     assert.equal(looser.ceilings['silent-fallback'], 0);
+    for (const bad of [{ unliftedUi: 1 }, { unverifiedFrame: 1 }, { externalAccounts: 1 }, { unliftedWorkspace: 1 }, { generatedByVerdant: false }, { sealBound: false }, { erasureVerified: false }]) {
+      assert.throws(() => sealPart({ part: 'releases', measured: {}, seals: [], lift: { ...LIFT, ...bad }, at: T(4) }), /ERR_RATCHET_LIFT/);
+    }
   });
 });
