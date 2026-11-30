@@ -798,9 +798,8 @@ export class VerdantStitchSyncClient {
         const senderParticipants: StitchParticipant[] = [
           { prismId: ev.senderPrismId, kind: ev.senderKind, label: this.peersMap.get(ev.senderPrismId)?.label ?? ev.senderPrismId },
         ];
-        if (this.identity && this.identity.prismId !== ev.senderPrismId) {
-          senderParticipants.push({ prismId: this.identity.prismId, kind: 'human', label: 'Alex' });
-        }
+        // Reading a public event never makes this browser a member: membership comes only from a
+        // thread record signed by a member that names this browser's Prism ID.
         const synthetic: StitchThread = {
           schema: 'verdant/universal-thread/1',
           id: ev.threadId,

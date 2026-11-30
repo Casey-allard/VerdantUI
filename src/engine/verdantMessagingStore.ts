@@ -14,6 +14,7 @@
  *     reactions, file/text attachments, and 1-click invite links.
  */
 
+import { archivedEventIds, isThreadArchiveEvent } from './verdantThreadArchive';
 import {
   createContactInviteCard,
   createSignedPermissionGrant,
@@ -125,6 +126,8 @@ export interface MessagingThread {
   readonly unreadCount: number;
   readonly unreadPendingApprovals: number;
   readonly lastPreview: string;
+  /** Bootstrap events a member archived; left out of the timeline by default. */
+  readonly archivedCount?: number;
 }
 
 export interface MessagingSnapshot {
@@ -623,7 +626,13 @@ export class VerdantMessagingStore {
         ...(p.githubHandle ? { handle: p.githubHandle } : {}),
       }));
       const rawEvs = this.mapStitchEvents(st, this.stitchSnap?.eventsByThread[st.id] ?? [], localUser);
-      const visibleEvs = rawEvs.filter((ev) => !isReactionControlEvent(ev));
+      const archived = archivedEventIds(
+        this.stitchSnap?.eventsByThread[st.id] ?? [],
+        st.participants.map((p) => p.prismId),
+      );
+      const visibleEvs = rawEvs.filter(
+        (ev) => !isReactionControlEvent(ev) && !isThreadArchiveEvent(ev) && !archived.has(ev.id),
+      );
       rawEventsLookup.set(st.id, rawEvs);
       visibleEventsLookup.set(st.id, visibleEvs);
       const last = visibleEvs[visibleEvs.length - 1];
@@ -643,6 +652,7 @@ export class VerdantMessagingStore {
         unreadCount: this.countUnread(st.id, visibleEvs, localUser.prismId, candidateActiveId),
         unreadPendingApprovals: this.countPendingApprovals(visibleEvs),
         lastPreview: last ? last.body.slice(0, 80) : 'Connected live thread',
+        ...(archived.size ? { archivedCount: archived.size } : {}),
       });
     }
 

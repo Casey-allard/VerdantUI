@@ -263,4 +263,29 @@ describe('VerdantStitchSyncClient live updates', () => {
       /ERR_SPOOFED_THREAD_MEMBERSHIP/,
     );
   });
+
+  it('a public event from someone else never makes this browser a member of their thread', async () => {
+    const alex = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
+    const ev = await signTestEvent(alex, { threadId: 'thr-private', body: 'early bootstrap words' });
+    const client = new VerdantStitchSyncClient();
+    const c = client as unknown as {
+      identity: unknown;
+      ipnsMailbox: unknown;
+      threadsMap: Map<string, StitchThread>;
+      pollIpnsMailboxesNow(): Promise<number>;
+    };
+    c.identity = await createPrismIdentity({ slug: 'newuser', carrier: 'browser' });
+    c.ipnsMailbox = {
+      setReadGateways() {},
+      getLocalIpnsName: () => null,
+      pollPeerMailbox: async () => ({
+        headSeq: 1,
+        envelopes: [{ senderPrismId: alex.prismId, payload: { relayPayload: { type: 'verdant/thread-event/1', event: ev } } }],
+      }),
+    };
+    await c.pollIpnsMailboxesNow().catch(() => 0);
+    const me = (c.identity as PrismInstanceIdentity).prismId;
+    const thread = c.threadsMap.get('thr-private');
+    assert.ok(!thread?.participants.some((p) => p.prismId === me), 'the reader is not added as a participant');
+  });
 });

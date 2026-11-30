@@ -1592,7 +1592,7 @@ export class VerdantMcpRuntime {
     readonly ingested: number;
     readonly refused: ReadonlyArray<{ readonly eventId: string; readonly reason: string }>;
   }> {
-    const id = await this.ensureInitialized();
+    await this.ensureInitialized();
     const maxPrevDepth =
       typeof options?.maxPrevDepth === 'number' && Number.isFinite(options.maxPrevDepth)
         ? Math.max(0, Math.floor(options.maxPrevDepth))
@@ -1703,9 +1703,7 @@ export class VerdantMcpRuntime {
           const participants: ThreadParticipant[] = [
             { prismId: ev.senderPrismId, kind: ev.senderKind, label: ev.senderPrismId },
           ];
-          if (id.prismId !== ev.senderPrismId) {
-            participants.push({ prismId: id.prismId, kind: 'agent', label: id.prismId });
-          }
+          // Reading a public event never makes this node a member of the thread.
           candidate = {
             schema: 'verdant/universal-thread/1',
             id: ev.threadId,
@@ -3310,7 +3308,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.7' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.8' },
         },
       };
     }
