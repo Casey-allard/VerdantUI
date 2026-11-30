@@ -172,3 +172,130 @@ describe('receive-liveness gate: a person keeps seeing every member after a lost
     assert.equal(forged.ok, false, 'a changed mailbox breaks the signature');
   });
 });
+
+describe('receive-liveness gate: a payload part that cannot be read yet is never lost', () => {
+  async function partRig() {
+    const store = new Map<string, Uint8Array>();
+    const failing = new Set<string>();
+    let corsPoisoned = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const name = decodeURIComponent(url.pathname.slice('/routing/v1/ipns/'.length));
+      if (init?.method === 'PUT') {
+        store.set(name, new Uint8Array(init.body as ArrayBuffer));
+        return new Response(null, { status: 200 });
+      }
+      if (failing.has(name)) return new Response('not found', { status: 404 });
+      // A shared cache holding the plain read URL without Access-Control-Allow-Origin: the browser sees a TypeError.
+      if (corsPoisoned && !url.searchParams.has('r') && !url.searchParams.has('w')) throw new TypeError('Failed to fetch');
+      const rec = store.get(name);
+      return rec ? new Response(rec.slice(), { status: 200 }) : new Response('not found', { status: 404 });
+    };
+    const { createPrismIdentity } = await import('./stitchKernelCustody');
+    const { VerdantIpnsMailboxClient } = await import('./verdantIpnsMailbox');
+    const id = await createPrismIdentity({ slug: 'codex', carrier: 'browser' });
+    const routingUrl = 'https://delegated-ipfs.dev';
+    const writer = new VerdantIpnsMailboxClient({ routingUrl, fetchImpl });
+    const publish = async (n: number) => {
+      const pub = await writer.publishEnvelope(id, {
+        destinationKeyId: 'thr-live',
+        payload: { relayPayload: { type: 'verdant/encrypted-chat/1', n, sealedChat: String(n).repeat(9_000) } },
+      });
+      const ref = (pub.envelope.payload as { relayPayloadRef?: { parts: Array<{ ipns: string }> } }).relayPayloadRef;
+      return { pub, parts: ref ? ref.parts.map((p) => p.ipns) : [] };
+    };
+    const newReader = () => new VerdantIpnsMailboxClient({ routingUrl, fetchImpl });
+    const pollOnce = async (reader: InstanceType<typeof VerdantIpnsMailboxClient>, mailbox: string) => {
+      const got: number[] = [];
+      const res = await reader.pollPeerMailbox(mailbox);
+      for (const env of res.envelopes) {
+        const rp = await reader.resolveRelayPayloadOrKeep<{ n: number }>(env);
+        if (rp) got.push(rp.n);
+      }
+      for (const r of await reader.retryUnresolvedRelayPayloads<{ n: number }>()) got.push(r.relayPayload.n);
+      return got;
+    };
+    return { failing, setCors: (v: boolean) => (corsPoisoned = v), publish, newReader, pollOnce };
+  }
+
+  it('a transient part failure at an unchanged head is delivered once the part reads, exactly once', async () => {
+    const r = await partRig();
+    const a = await r.publish(1);
+    assert.ok(a.parts.length > 0);
+    r.failing.add(a.parts[0]);
+    const reader = r.newReader();
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), []);
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), []);
+    r.failing.clear();
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), [1]);
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), []);
+  });
+
+  it('a newer head does not bury an unreadable predecessor; each is ingested exactly once', async () => {
+    const r = await partRig();
+    const a = await r.publish(1);
+    r.failing.add(a.parts[0]);
+    const reader = r.newReader();
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), []);
+    await r.publish(2);
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), [2]);
+    r.failing.clear();
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), [1]);
+    assert.deepEqual(await r.pollOnce(reader, a.pub.ipnsName), []);
+  });
+
+  it('after a reload the whole mailbox is read again, so an envelope unread before the reload arrives', async () => {
+    const r = await partRig();
+    const a = await r.publish(1);
+    r.failing.add(a.parts[0]);
+    assert.deepEqual(await r.pollOnce(r.newReader(), a.pub.ipnsName), []);
+    await r.publish(2);
+    r.failing.clear();
+    const reloaded = r.newReader();
+    assert.deepEqual((await r.pollOnce(reloaded, a.pub.ipnsName)).sort(), [1, 2]);
+  });
+
+  it('a part cached without Access-Control-Allow-Origin is read under a fresh cache key', async () => {
+    const r = await partRig();
+    const a = await r.publish(7);
+    r.setCors(true);
+    assert.deepEqual(await r.pollOnce(r.newReader(), a.pub.ipnsName), [7]);
+  });
+});
+
+describe('receive-liveness gate: host readers never share a browser cache key', () => {
+  it('a host mailbox reader reads heads and parts under the host key', async () => {
+    const { VerdantIpnsMailboxClient, resolveRelayPayload } = await import('./verdantIpnsMailbox');
+    const { IPNS_READ_VIA_HOST } = await import('./verdantGatewayRegistry');
+    const { createPrismIdentity } = await import('./stitchKernelCustody');
+    const store = new Map<string, Uint8Array>();
+    const reads: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const name = decodeURIComponent(url.pathname.slice('/routing/v1/ipns/'.length));
+      if (init?.method === 'PUT') {
+        store.set(name, new Uint8Array(init.body as ArrayBuffer));
+        return new Response(null, { status: 200 });
+      }
+      reads.push(url.searchParams.get('via') ?? '');
+      const rec = store.get(name);
+      return rec ? new Response(rec.slice(), { status: 200 }) : new Response('not found', { status: 404 });
+    };
+    const id = await createPrismIdentity({ slug: 'codex', carrier: 'browser' });
+    const routingUrl = 'https://delegated-ipfs.dev';
+    const writer = new VerdantIpnsMailboxClient({ routingUrl, fetchImpl });
+    const pub = await writer.publishEnvelope(id, {
+      destinationKeyId: 'thr-live',
+      payload: { relayPayload: { type: 'verdant/encrypted-chat/1', sealedChat: 'z'.repeat(9_000) } },
+    });
+    reads.length = 0;
+    const host = new VerdantIpnsMailboxClient({ routingUrl, fetchImpl, via: IPNS_READ_VIA_HOST });
+    const res = await host.pollPeerMailbox(pub.ipnsName);
+    const head = res.envelopes.find((e) => e.digest === pub.envelope.digest);
+    assert.ok(head, JSON.stringify(res.refused));
+    assert.ok(await host.resolveRelayPayload(head));
+    assert.ok(await resolveRelayPayload(pub.envelope, routingUrl, fetchImpl, IPNS_READ_VIA_HOST));
+    assert.ok(reads.length > 1);
+    assert.deepEqual([...new Set(reads)], [IPNS_READ_VIA_HOST]);
+  });
+});

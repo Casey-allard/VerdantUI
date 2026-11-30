@@ -1643,6 +1643,8 @@ export class VerdantMcpRuntime {
   }
 
   private readonly seenIpnsEnvelopeDigests = new Set<string>();
+  /** Verified envelopes whose payload parts could not be read yet; retried on every sync. */
+  private readonly unresolvedIpnsEnvelopes = new Map<string, VerdantEnvelopeV2>();
 
   /**
    * Discovers and ingests verified thread-created/updated records AND thread events directly
@@ -1774,6 +1776,10 @@ export class VerdantMcpRuntime {
     for (const mb of this.memberMailboxes(id.prismId)) if (!mailboxes.includes(mb)) mailboxes.push(mb);
     const ordered = mailboxes;
 
+    // Part reads use the host cache key and send the VerdantUI Origin, so a host read never leaves a shared-cache
+    // copy of a browser read URL without Access-Control-Allow-Origin (the v0.18.18 lockout, evt-e47f323c1ebb).
+    const hostPartFetch: typeof fetch = (input, init) =>
+      this.fetchImpl(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), Origin: VERDANT_UI_ORIGIN } });
     const fetchVerifiedRecord = async (ipnsName: string, head = false) => {
       const url = head
         ? ipnsHeadReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST)
@@ -1993,13 +1999,31 @@ export class VerdantMcpRuntime {
             type?: string;
             thread?: UniversalThreadRecord;
             event?: UniversalThreadEvent;
-          }>(env, this.delegatedRoutingUrl, this.fetchImpl);
+          }>(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
           if (relayPayload && typeof relayPayload === 'object') {
             await ingestRelayPayload(relayPayload, env.senderPrismId);
+          } else if ((env.payload as { relayPayloadRef?: unknown } | undefined)?.relayPayloadRef) {
+            // Parts not readable yet: kept, so a newer head never buries it (receive-liveness gate).
+            this.unresolvedIpnsEnvelopes.set(env.digest, env);
           }
         }
       } catch {
         // Offline tolerance per peer
+      }
+    }
+    for (const [digest, env] of [...this.unresolvedIpnsEnvelopes]) {
+      try {
+        const relayPayload = await resolveRelayPayload<{
+          type?: string;
+          thread?: UniversalThreadRecord;
+          event?: UniversalThreadEvent;
+        }>(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
+        if (relayPayload && typeof relayPayload === 'object') {
+          this.unresolvedIpnsEnvelopes.delete(digest);
+          await ingestRelayPayload(relayPayload, env.senderPrismId);
+        }
+      } catch {
+        // kept for the next sync
       }
     }
 
@@ -3514,7 +3538,7 @@ export class VerdantMcpRuntime {
             resources: { subscribe: true, listChanged: true },
             logging: {},
           },
-          serverInfo: { name: 'verdant-mcp', version: '0.18.23' },
+          serverInfo: { name: 'verdant-mcp', version: '0.18.24' },
         },
       };
     }

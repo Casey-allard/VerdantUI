@@ -134,14 +134,15 @@ describeCdn('lastSeqByPeer guard: an unfinished prev walk is resumed, never skip
     // Envelopes 6 and 5 are read, then the part holding envelope 4 fails once.
     failPartReads = 0;
     const first = await (async () => {
-      let calls = 0;
+      const parts: string[] = [];
       const orig = mockFetch;
+      // The second part read is unreadable for this whole poll (the fresh-cache-key retry fails too).
       const flaky: typeof fetch = async (input, init) => {
         const url = typeof input === 'string' ? input : input.toString();
         const name = decodeURIComponent((url.split('/routing/v1/ipns/')[1] ?? '').split('?')[0]);
         if (name !== mailboxName && !init?.method) {
-          calls += 1;
-          if (calls === 2) throw new TypeError('Failed to fetch');
+          if (!parts.includes(name)) parts.push(name);
+          if (parts.indexOf(name) === 1) throw new TypeError('Failed to fetch');
         }
         return orig(input, init);
       };

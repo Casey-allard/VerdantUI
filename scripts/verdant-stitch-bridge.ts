@@ -23,6 +23,7 @@
  *          no active conversation is bound).
  */
 
+import { IPNS_READ_VIA_HOST } from '../src/engine/verdantGatewayRegistry';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -366,7 +367,7 @@ async function runPersistentBridge(options: {
   );
 
   // Primary: public-IPFS IPNS V2 peer mailbox watcher (zero ntfy.sh dependency!)
-  const ipnsClient = new VerdantIpnsMailboxClient({ routingUrl: DEFAULT_IPNS_ROUTING_URL });
+  const ipnsClient = new VerdantIpnsMailboxClient({ routingUrl: DEFAULT_IPNS_ROUTING_URL, via: IPNS_READ_VIA_HOST });
   const loadPeerMailboxes = (): string[] => {
     // No default peers: mailboxes come only from this node's own configured peers file.
     const peers = new Set<string>();

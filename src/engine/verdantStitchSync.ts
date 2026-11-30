@@ -791,13 +791,21 @@ export class VerdantStitchSyncClient {
             envelope: env,
             relayPayload:
               payloadObj?.relayPayload ??
-              (await this.ipnsMailbox.resolveRelayPayload<StitchRelayPayload>(env)),
+              (await this.ipnsMailbox.resolveRelayPayloadOrKeep<StitchRelayPayload>(env)),
             releasePin: payloadObj?.releasePin,
           });
         }
       } catch {
         // Offline tolerance
       }
+    }
+    // Envelopes an earlier poll verified but could not read the payload parts of: delivered once they read.
+    try {
+      for (const r of await this.ipnsMailbox.retryUnresolvedRelayPayloads<StitchRelayPayload>()) {
+        collected.push({ envelope: r.envelope, relayPayload: r.relayPayload });
+      }
+    } catch {
+      // Offline tolerance: kept for the next poll
     }
 
     // Two-pass IPNS ingestion:

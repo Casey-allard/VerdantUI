@@ -34,7 +34,7 @@ import {
   type Ed25519IpnsKeypair,
   type VerifiedIpnsV2Record,
 } from './verdantOpenTransport';
-import { ipnsHeadReadUrl, ipnsRecordReadUrl, raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
+import { IPNS_READ_VIA_BROWSER, ipnsHeadReadUrl, ipnsRecordReadUrl, raceGatewaysForNewestIpnsRecord } from './verdantGatewayRegistry';
 import {
   bootBrowserRootIdentity,
   updateRootMailboxProgress,
@@ -143,29 +143,50 @@ export interface RelayPayloadRef {
   readonly parts: readonly IpnsPartRef[];
 }
 
+/**
+ * Reads one immutable part record. A shared cache can hold a copy of the read URL that was stored without
+ * Access-Control-Allow-Origin (a read made without an Origin header), which a browser cannot read. The part is
+ * immutable and verified by its own key, so a failed read is retried once under a fresh cache key.
+ */
+export async function fetchPartRecord(
+  routingBase: string,
+  ipnsName: string,
+  fetchImpl: typeof fetch,
+  via: string = IPNS_READ_VIA_BROWSER,
+  nowMs: number = Date.now(),
+): Promise<Uint8Array | null> {
+  const plain = ipnsRecordReadUrl(routingBase, ipnsName, via);
+  for (const url of [plain, `${plain}&r=${nowMs.toString(36)}`]) {
+    try {
+      const res = await fetchImpl(url, {
+        headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+        cache: 'no-store',
+      });
+      if (!res.ok) continue;
+      const dec = await verifyAndDecodeIpnsV2Record(ipnsName, new Uint8Array(await res.arrayBuffer()));
+      if (dec.ok && dec.embeddedBytes) return dec.embeddedBytes;
+    } catch {
+      // network or CORS failure: try the fresh cache key
+    }
+  }
+  return null;
+}
+
 /** Reads and verifies kappa-addressed parts (each part's size and sha256, then the whole). */
 export async function readVerifiedParts(
   routingUrl: string,
   ref: { readonly sha256: string; readonly parts: readonly IpnsPartRef[] },
   fetchImpl: typeof fetch,
+  via: string = IPNS_READ_VIA_BROWSER,
 ): Promise<Uint8Array | null> {
   const base = routingUrl.replace(/\/+$/, '');
   const chunks: Uint8Array[] = [];
   for (const part of ref.parts) {
-    try {
-      const res = await fetchImpl(ipnsRecordReadUrl(base, part.ipns), {
-        headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-        cache: 'no-store',
-      });
-      if (!res.ok) return null;
-      const dec = await verifyAndDecodeIpnsV2Record(part.ipns, new Uint8Array(await res.arrayBuffer()));
-      if (!dec.ok || !dec.embeddedBytes) return null;
-      if (dec.embeddedBytes.byteLength !== part.bytes) return null;
-      if ((await sha256HexBytes(dec.embeddedBytes)) !== part.sha256) return null;
-      chunks.push(dec.embeddedBytes);
-    } catch {
-      return null;
-    }
+    const bytes = await fetchPartRecord(base, part.ipns, fetchImpl, via);
+    if (!bytes) return null;
+    if (bytes.byteLength !== part.bytes) return null;
+    if ((await sha256HexBytes(bytes)) !== part.sha256) return null;
+    chunks.push(bytes);
   }
   const whole = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
   let off = 0;
@@ -184,6 +205,7 @@ export async function resolveRelayPayload<T = unknown>(
   envelope: VerdantEnvelopeV2,
   routingUrl: string,
   fetchImpl: typeof fetch,
+  via: string = IPNS_READ_VIA_BROWSER,
 ): Promise<T | undefined> {
   const p = envelope.payload as { relayPayload?: T; relayPayloadRef?: RelayPayloadRef } | undefined;
   if (p?.relayPayload !== undefined) return p.relayPayload;
@@ -191,7 +213,7 @@ export async function resolveRelayPayload<T = unknown>(
   if (!ref || typeof ref.sha256 !== 'string' || !Array.isArray(ref.parts) || ref.parts.length === 0) {
     return undefined;
   }
-  const bytes = await readVerifiedParts(routingUrl, ref, fetchImpl);
+  const bytes = await readVerifiedParts(routingUrl, ref, fetchImpl, via);
   if (!bytes) return undefined;
   try {
     return JSON.parse(td.decode(bytes)) as T;
@@ -200,6 +222,9 @@ export async function resolveRelayPayload<T = unknown>(
   }
 }
 
+/** Bound on kept unresolved envelopes per tab (far above one poll's traffic). */
+const MAX_UNRESOLVED_RELAY = 4096;
+
 export interface IpnsReadGateway {
   readonly url: string;
   readonly kind?: 'delegated-routing' | 'trustless-gateway';
@@ -207,6 +232,7 @@ export interface IpnsReadGateway {
 
 export class VerdantIpnsMailboxClient {
   readonly routingUrl: string;
+  private readonly via: string;
   private readonly fetchImpl: typeof fetch;
   private readGateways: readonly IpnsReadGateway[] | null = null;
   private state: PersistedIpnsMailboxState | null = null;
@@ -216,13 +242,18 @@ export class VerdantIpnsMailboxClient {
   /** Where an unfinished `prev` walk stopped, per peer mailbox, so the next poll resumes it. */
   private readonly resumePrevByPeer = new Map<string, IpnsPrevLocator>();
   private readonly cachedHeadBytesByPeer = new Map<string, Uint8Array>();
+  /** Verified envelopes whose referenced payload parts could not be read yet, by digest. */
+  private readonly unresolvedRelay = new Map<string, VerdantEnvelopeV2>();
 
   constructor(opts?: {
     readonly routingUrl?: string;
     readonly readGateways?: readonly IpnsReadGateway[];
     readonly fetchImpl?: typeof fetch;
     readonly initialState?: PersistedIpnsMailboxState;
+    /** Read cache key: browsers use the default; a host reader passes IPNS_READ_VIA_HOST. */
+    readonly via?: string;
   }) {
+    this.via = opts?.via ?? IPNS_READ_VIA_BROWSER;
     this.routingUrl = (opts?.routingUrl || DEFAULT_IPNS_ROUTING_URL).replace(/\/+$/, '');
     this.fetchImpl = opts?.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.usesInjectedState = Boolean(opts?.initialState);
@@ -236,7 +267,44 @@ export class VerdantIpnsMailboxClient {
 
   /** See `resolveRelayPayload`: inline payload, or the kappa-addressed parts it names. */
   async resolveRelayPayload<T = unknown>(envelope: VerdantEnvelopeV2): Promise<T | undefined> {
-    return resolveRelayPayload<T>(envelope, this.routingUrl, this.fetchImpl);
+    return resolveRelayPayload<T>(envelope, this.routingUrl, this.fetchImpl, this.via);
+  }
+
+  /**
+   * Resolves a polled envelope's payload. An envelope whose referenced parts cannot be read yet is kept, so
+   * the poll cursor moving past it never loses it: `retryUnresolvedRelayPayloads` returns it once its parts
+   * read, exactly once.
+   */
+  async resolveRelayPayloadOrKeep<T = unknown>(envelope: VerdantEnvelopeV2): Promise<T | undefined> {
+    this.unresolvedRelay.delete(envelope.digest);
+    const resolved = await this.resolveRelayPayload<T>(envelope);
+    const p = envelope.payload as { relayPayloadRef?: unknown } | undefined;
+    if (resolved === undefined && p?.relayPayloadRef) {
+      if (this.unresolvedRelay.size >= MAX_UNRESOLVED_RELAY) {
+        const oldest = this.unresolvedRelay.keys().next().value;
+        if (oldest !== undefined) this.unresolvedRelay.delete(oldest);
+      }
+      this.unresolvedRelay.set(envelope.digest, envelope);
+    }
+    return resolved;
+  }
+
+  /** Envelopes whose payload parts could not be read yet, oldest first. */
+  unresolvedRelayEnvelopes(): readonly VerdantEnvelopeV2[] {
+    return [...this.unresolvedRelay.values()];
+  }
+
+  /** Retries every kept envelope; returns those that now resolve (each once) and keeps the rest. */
+  async retryUnresolvedRelayPayloads<T = unknown>(): Promise<Array<{ envelope: VerdantEnvelopeV2; relayPayload: T }>> {
+    const out: Array<{ envelope: VerdantEnvelopeV2; relayPayload: T }> = [];
+    for (const [digest, envelope] of [...this.unresolvedRelay]) {
+      const relayPayload = await this.resolveRelayPayload<T>(envelope);
+      if (relayPayload !== undefined) {
+        this.unresolvedRelay.delete(digest);
+        out.push({ envelope, relayPayload });
+      }
+    }
+    return out;
   }
 
   setReadGateways(gateways: readonly IpnsReadGateway[]): void {
@@ -416,7 +484,7 @@ export class VerdantIpnsMailboxClient {
       headDec = race.winner.record;
       headEmbeddedBytes = race.winner.record.embeddedBytes;
     } else {
-      const headUrl = ipnsHeadReadUrl(this.routingUrl, peerIpnsName);
+      const headUrl = ipnsHeadReadUrl(this.routingUrl, peerIpnsName, this.via);
       // IMPORTANT: Do NOT send a `Cache-Control` request header! `delegated-ipfs.dev` rejects
       // `cache-control` in CORS preflight (204 without Access-Control-Allow-Origin), blocking
       // browser GETs. `Accept` alone is CORS-safelisted (zero preflight) and `cache: 'no-store'`
@@ -509,19 +577,7 @@ export class VerdantIpnsMailboxClient {
         ? Math.max(0, Math.floor(opts.maxPrevDepth))
         : Number.POSITIVE_INFINITY;
     const base = this.routingUrl.replace(/\/+$/, '');
-    const fetchPart = async (part: IpnsPartRef): Promise<Uint8Array | null> => {
-      try {
-        const res = await this.fetchImpl(ipnsRecordReadUrl(base, part.ipns), {
-          headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-          cache: 'no-store',
-        });
-        if (!res.ok) return null;
-        const dec = await verifyAndDecodeIpnsV2Record(part.ipns, new Uint8Array(await res.arrayBuffer()));
-        return dec.ok && dec.embeddedBytes ? dec.embeddedBytes : null;
-      } catch {
-        return null;
-      }
-    };
+    const fetchPart = (part: IpnsPartRef): Promise<Uint8Array | null> => fetchPartRecord(base, part.ipns, this.fetchImpl, this.via);
     let remaining = maxDepth;
     /** Walks `prev` from `start` until a held digest, the chain's end, or a refusal (returns the refused locator). */
     const walkFrom = async (start: IpnsPrevLocator): Promise<IpnsPrevLocator | null> => {
