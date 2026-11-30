@@ -159,9 +159,10 @@ export interface ForgeWriteResult {
 }
 
 /**
- * The verdant-vcs.wasm digest accepted from authority custody. Source: Codex's replica review fixture
- * (evt-af4a4cda25a8, fixture.mjs), stated as the Verdant Engine 2.22.4 release module; to be confirmed
- * against that release's own digest.
+ * The Forge host asset (verdant-vcs.wasm, 350,197 bytes) accepted from authority custody. Provenance:
+ * Gemini's signed transfer evt-f8262aa8ac61, verified by Codex (evt-11d60f37b2a4). The Verdant Engine
+ * 2.22.4 release does not list this file (its site capsule ships verdant-uorc.wasm and verdant-wasm.wasm,
+ * packaged as vcs-v2.22.4.uorc; Codex evt-55f74b756352), so that release is not its source of record.
  */
 export const VERDANT_VCS_WASM_SHA256 = 'c445b90da528bd5339eaf5d8ab01a02185599efab8612a2743ddc6de5b95a35f';
 
