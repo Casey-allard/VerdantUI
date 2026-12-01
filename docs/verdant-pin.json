@@ -1,7 +1,7 @@
 {
   "spec": "verdant/git-history-pin/2",
   "name": "stitch://verdant/verdant-ui",
-  "capsuleKappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
+  "capsuleKappa": "b6e3f530ea02f132accfa28ea0b94eb6f485d0e39e2b7a829cd85a274d5f9e46",
   "capsuleByteLen": 18006,
   "dataShardsK": 4,
   "totalShardsN": 8,
@@ -20,11 +20,11 @@
     "kernel/shard-7.stch"
   ],
   "kernel": {
-    "kappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
-    "genesisKappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
+    "kappa": "b6e3f530ea02f132accfa28ea0b94eb6f485d0e39e2b7a829cd85a274d5f9e46",
+    "genesisKappa": "b6e3f530ea02f132accfa28ea0b94eb6f485d0e39e2b7a829cd85a274d5f9e46",
     "parent": null,
     "verification": {
-      "verifier": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
+      "verifier": "b6e3f530ea02f132accfa28ea0b94eb6f485d0e39e2b7a829cd85a274d5f9e46",
       "verdict": "passed",
       "checks": [
         {
@@ -34,7 +34,7 @@
         },
         {
           "name": "stch2-parity-rebuild",
-          "kappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
+          "kappa": "b6e3f530ea02f132accfa28ea0b94eb6f485d0e39e2b7a829cd85a274d5f9e46",
           "verdict": "passed"
         }
       ]

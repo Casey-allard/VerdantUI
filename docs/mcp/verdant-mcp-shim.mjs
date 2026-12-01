@@ -835,7 +835,7 @@ async function createSignedHelperJoinRequest(params) {
     helperPublicKeyJwk: params.helperIdentity.publicKeyJwk,
     helperHpkePublicKey: params.helperHpkePublicKey,
     label: params.label?.trim() || params.invite.label,
-    requestedScopes: normalizeScopes(params.invite.scopes),
+    scopes: normalizeScopes(params.invite.scopes),
     submittedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   const digest = blake3Digest(canonicalJson(unsigned));

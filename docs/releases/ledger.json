@@ -2,6 +2,82 @@
   "schema": "verdant-ui/release-ledger/1",
   "releases": [
     {
+      "version": "0.18.26",
+      "pin": "vrel-c74acf3389a105e3",
+      "rev": "31c8ebc9bbd7",
+      "commit": "cefa81a5031584bee6930d5b28e4e9c0bf9307f2",
+      "issuedAt": "2026-12-01T03:03:52.169Z",
+      "stage": "production",
+      "gatesPassed": 12,
+      "gatesFailed": 0,
+      "gates": [
+        {
+          "name": "prism:build",
+          "ok": true,
+          "ms": 260
+        },
+        {
+          "name": "prism:check",
+          "ok": true,
+          "ms": 316
+        },
+        {
+          "name": "prism:vectors",
+          "ok": true,
+          "ms": 302
+        },
+        {
+          "name": "eval:surface",
+          "ok": true,
+          "ms": 553
+        },
+        {
+          "name": "eval:facets",
+          "ok": true,
+          "ms": 1391
+        },
+        {
+          "name": "ratchet",
+          "ok": true,
+          "ms": 790
+        },
+        {
+          "name": "studio:check",
+          "ok": true,
+          "ms": 239
+        },
+        {
+          "name": "lint",
+          "ok": true,
+          "ms": 1156
+        },
+        {
+          "name": "test",
+          "ok": true,
+          "ms": 17827
+        },
+        {
+          "name": "send-receive-liveness",
+          "ok": true,
+          "ms": 504
+        },
+        {
+          "name": "test:bench",
+          "ok": true,
+          "ms": 2226
+        },
+        {
+          "name": "build:pages",
+          "ok": true,
+          "ms": 7688
+        }
+      ],
+      "mcpSha256": "fdec67273eabc75fba73ca6b9194c791c261e3d1915afa7d778e0d6eb961c2ee",
+      "grant": null,
+      "targets": null,
+      "overall": null
+    },
+    {
       "version": "0.18.25",
       "pin": "vrel-e15b6a7fc58007f5",
       "rev": "16d3de2434e8",
@@ -74,8 +150,35 @@
       ],
       "mcpSha256": "fdec67273eabc75fba73ca6b9194c791c261e3d1915afa7d778e0d6eb961c2ee",
       "grant": null,
-      "targets": null,
-      "overall": null
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link/ipfs/bafkreifsi4wzhfhr7ttraaudfymwqadg3pmeahj6zlwlhfcjmeqjipdmfu returned HTTP 521",
+          "required": false
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed",
+          "required": false
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified",
+          "required": false
+        }
+      ],
+      "overall": "degraded"
     },
     {
       "version": "0.18.24",
