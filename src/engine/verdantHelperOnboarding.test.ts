@@ -24,7 +24,9 @@ import {
   threadRecordRefusal,
 } from './verdantStitchSync';
 import { joinHelperFromInviteUrl } from '../../scripts/verdant-mcp-shim';
+import { VerdantMcpRuntime } from '../../scripts/verdant-mcp-server';
 import { sha256Hex } from '../../scripts/verdant-mcp-release';
+import { VerdantIpnsMailboxClient } from './verdantIpnsMailbox';
 import { blake3 as studioBlake3, jcs as studioJcs } from '../generated/studio/history-envelope.mjs';
 
 describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster authority (CIA)', () => {
@@ -473,6 +475,225 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
       const pending = JSON.parse(readFileSync(join(dataDir, 'pending-helper-join.json'), 'utf8'));
       assert.equal(pending.ownerPrismId, owner.prismId);
       assert.equal(pending.helperPrismId, joined.helperPrismId);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('proves the full 9-step multi-node E2E lifecycle: invite -> shim --join -> serialized IPNS profile+authz -> MCP unlock -> MCP revocation lockout', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-e2e-onboarding-'));
+    try {
+      const ipnsRouter = new Map<string, Uint8Array>();
+      const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+      const ownerKp = await createEd25519IpnsKeypair();
+      const fakeMcpBytes = new TextEncoder().encode('// verified verdant mcp runtime v0.18.28\n');
+      const fakeMcpSha = await sha256Hex(fakeMcpBytes);
+      const releaseDigest = `verdantui-v0.18.28@${'c'.repeat(40)}+mcp.sha256-${fakeMcpSha}`;
+
+      // Owner-signed MCP release grant on mock GitHub Pages
+      const unsignedGrant = {
+        schema: 'verdant/thread-event/1',
+        threadId: 'thr-release',
+        kind: 'approval',
+        at: new Date().toISOString(),
+        senderPrismId: owner.prismId,
+        senderKind: 'human',
+        mlsEpoch: 1,
+        body: 'Approved',
+        data: { decision: 'grant', proposalDigest: releaseDigest },
+      };
+      const gDigest = `blake3:${studioBlake3(new TextEncoder().encode(studioJcs(unsignedGrant)))}`;
+      const gId = `evt-${gDigest.slice(7, 19)}`;
+      const privKey = await crypto.subtle.importKey(
+        'jwk',
+        owner.privateKeyJwk!,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['sign'],
+      );
+      const sigBuf = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        privKey,
+        new TextEncoder().encode(studioJcs({ ...unsignedGrant, digest: gDigest })),
+      );
+      const gSig = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+      const grantEvent = {
+        ...unsignedGrant,
+        id: gId,
+        digest: gDigest,
+        signatureHex: gSig,
+        publicKeyJwk: owner.publicKeyJwk,
+      };
+
+      const sharedFetch = (async (input: string | URL, init?: RequestInit) => {
+        const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : String(input));
+        if (u.pathname.endsWith('/live-bundle.json')) {
+          return new Response(
+            JSON.stringify({ version: '0.18.28', mcp: { path: 'mcp/verdant-mcp.mjs', sha256: fakeMcpSha } }),
+            { status: 200 },
+          );
+        }
+        if (u.pathname.endsWith('/mcp/release-grant.json')) {
+          return new Response(JSON.stringify(grantEvent), { status: 200 });
+        }
+        if (u.pathname.endsWith('/mcp/verdant-mcp.mjs')) {
+          return new Response(fakeMcpBytes, { status: 200 });
+        }
+        if (u.pathname.startsWith('/routing/v1/ipns/')) {
+          const name = decodeURIComponent(u.pathname.slice('/routing/v1/ipns/'.length));
+          if (init?.method === 'PUT') {
+            ipnsRouter.set(name, new Uint8Array(init.body as ArrayBuffer));
+            return new Response(null, { status: 200 });
+          }
+          const rec = ipnsRouter.get(name);
+          return rec ? new Response(rec.slice(), { status: 200 }) : new Response('not found', { status: 404 });
+        }
+        return new Response('not found', { status: 404 });
+      }) as typeof fetch;
+
+      // Owner IPNS mailbox client
+      const ownerMailbox = new VerdantIpnsMailboxClient({
+        routingUrl: 'https://routing.test',
+        fetchImpl: sharedFetch,
+        initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: ownerKp, sequence: 0 },
+      });
+      await ownerMailbox.ensureMailboxState();
+
+      // Steps 1-2: Owner creates one-time signed helper invite link
+      const inv = await createHelperInviteLink({
+        ownerIdentity: owner,
+        ownerIpnsMailbox: ownerKp.ipnsName,
+        label: 'Claude-2',
+        scopes: ['chat', 'propose-branch'],
+        releaseSourceUrl: 'https://example.test/verdant/',
+        expectedMcpSha256: fakeMcpSha,
+        baseUrl: 'https://example.test/verdant/',
+      });
+
+      // Steps 3-5: Helper runs shim --join -> verifies link -> pulls MCP -> derives deterministic HPKE -> pushes join req to drop mailbox
+      const home = join(tmp, 'helper-shim-home');
+      const helperDataDir = join(tmp, 'helper-mcp-data');
+      const joined = await joinHelperFromInviteUrl({
+        inviteUrl: inv.url,
+        home,
+        dataDir: helperDataDir,
+        routingUrl: 'https://routing.test',
+        fetchImpl: sharedFetch,
+      });
+
+      // Step 6: Owner polls drop mailbox via IPNS -> verifyEnvelopeV2 passes (zero ERR_KEY_ORDER!)
+      const dropPoll = await ownerMailbox.pollPeerMailbox(inv.record.joinDropIpnsName);
+      assert.equal(dropPoll.refused.length, 0, `drop refusals: ${JSON.stringify(dropPoll.refused)}`);
+      assert.equal(dropPoll.envelopes.length, 1);
+      const rp = (dropPoll.envelopes[0].payload as { relayPayload?: { type?: string; helperJoinRequest?: typeof joined.joinRequest } }).relayPayload;
+      assert.equal(rp?.type, HELPER_JOIN_REQUEST_SCHEMA);
+      const joinReq = rp!.helperJoinRequest!;
+
+      const reqVerdict = await verifyHelperJoinRequest({
+        request: joinReq,
+        activeInvite: inv.record,
+        revokedPrismIds: new Set(),
+      });
+      assert.equal(reqVerdict.ok, true);
+
+      // Verify helper HPKE public key matches deterministic studioDeriveKeys on the MCP runtime!
+      const helperMcp = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: helperDataDir,
+        custodyDir: join(tmp, 'helper-custody'),
+        delegatedRoutingUrl: 'https://routing.test',
+        fetchImpl: sharedFetch,
+        followedMailboxes: [],
+        owners: [{ role: owner.prismId, publicKeyXY: [owner.publicKeyJwk.x!, owner.publicKeyJwk.y!] }],
+      });
+      const mcpProfile = (await helperMcp.callTool('verdant_push_profile', {}));
+      const parsedProf = JSON.parse(mcpProfile.content[0].text) as { hpkePublicKey?: string; prismId?: string };
+      assert.equal(parsedProf.prismId, joined.helperPrismId);
+      assert.equal(
+        parsedProf.hpkePublicKey,
+        joined.joinRequest.helperHpkePublicKey,
+        'shim --join HPKE key must match MCP runtime studioDeriveKeys HPKE key identically',
+      );
+
+      // Before owner approval: privileged MCP tools MUST refuse with ERR_HELPER_AWAITING_OWNER_APPROVAL
+      const beforeApprove = await helperMcp.callTool('verdant_thread_create', {
+        title: 'Should Be Refused',
+        cardinality: 'self',
+      });
+      assert.equal(beforeApprove.isError, true);
+      assert.match(beforeApprove.content[0].text, /ERR_HELPER_AWAITING_OWNER_APPROVAL/);
+
+      // Step 7: Owner runs concurrent publishOwnProfile + helper-authorization on serialized mailbox queue -> neither overwrites!
+      const authz = await createSignedHelperAuthorization({
+        ownerIdentity: owner,
+        joinRequest: joinReq,
+        revokedPrismIds: new Set(),
+      });
+      const [pubProf, pubAuthz] = await Promise.all([
+        ownerMailbox.publishEnvelope(owner, {
+          destinationKeyId: owner.prismId,
+          payloadKind: 'catalog-pin',
+          payload: {
+            relayPayload: {
+              type: 'verdant/substrate-profile/1',
+              profile: { prismId: owner.prismId, ipnsMailbox: ownerKp.ipnsName, updatedAt: new Date().toISOString() },
+            },
+          },
+        }),
+        ownerMailbox.publishEnvelope(owner, {
+          destinationKeyId: joined.helperPrismId,
+          payloadKind: 'catalog-pin',
+          payload: {
+            relayPayload: {
+              type: HELPER_AUTHORIZATION_SCHEMA,
+              helperAuthorization: authz,
+            },
+          },
+        }),
+      ]);
+      assert.equal(pubProf.seq, 1);
+      assert.equal(pubAuthz.seq, 2);
+      assert.equal((pubAuthz.envelope.payload as { prev?: { seq?: number } }).prev?.seq, 1);
+
+      // Step 8: Helper MCP syncs from owner's IPNS mailbox, ingests signed authorization, and unlocks!
+      const sync1 = await helperMcp.syncFromPublicIpnsMailboxes();
+      assert.ok(sync1.ingested >= 1, 'helper MCP must ingest owner authorization from IPNS prev chain');
+      assert.ok(readFileSync(join(helperDataDir, 'helper-authorization.json'), 'utf8').includes(authz.grantId));
+
+      const afterApprove = await helperMcp.callTool('verdant_thread_list', {});
+      assert.equal(afterApprove.isError, false);
+
+      // Check privileged tool passes authorization gate too (no ERR_HELPER_AWAITING_OWNER_APPROVAL / ERR_HELPER_REVOKED)
+      const afterApprovePriv = await helperMcp.callTool('verdant_thread_create', {
+        title: 'Authorized Thread',
+        cardinality: 'self',
+      });
+      assert.equal(afterApprovePriv.isError, false, afterApprovePriv.content[0]?.text);
+
+      // Step 9: Owner publishes signed revocation -> Helper MCP syncs and is immediately locked out (ERR_HELPER_REVOKED)
+      const revocation = await createSignedHelperRevocation({
+        ownerIdentity: owner,
+        targetPrismId: joined.helperPrismId,
+        targetIpnsMailbox: joined.helperIpnsMailbox,
+        reason: 'E2E revocation test',
+      });
+      await ownerMailbox.publishEnvelope(owner, {
+        destinationKeyId: joined.helperPrismId,
+        payloadKind: 'catalog-pin',
+        payload: {
+          relayPayload: {
+            type: HELPER_REVOCATION_SCHEMA,
+            helperRevocation: revocation,
+          },
+        },
+      });
+      await helperMcp.syncFromPublicIpnsMailboxes();
+      const afterRevoke = await helperMcp.callTool('verdant_thread_create', {
+        title: 'Must Fail After Revoke',
+        cardinality: 'self',
+      });
+      assert.equal(afterRevoke.isError, true);
+      assert.match(afterRevoke.content[0].text, /ERR_HELPER_REVOKED/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

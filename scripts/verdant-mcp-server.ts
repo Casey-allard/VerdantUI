@@ -1776,8 +1776,19 @@ export class VerdantMcpRuntime {
     const refused: Array<{ readonly eventId: string; readonly reason: string }> = [];
     let ingested = 0;
 
-    // Always prioritize Alex's verified browser mailbox first, plus our own local mailbox and all followed mailboxes
+    // Always prioritize Alex's verified browser mailbox first, plus our own local mailbox, pending join owner mailbox, and all followed mailboxes
     const mailboxes = Array.from(this.followedMailboxes);
+    const pendingJoinPath = join(this.dataDir, 'pending-helper-join.json');
+    if (existsSync(pendingJoinPath)) {
+      try {
+        const pending = JSON.parse(readFileSync(pendingJoinPath, 'utf8')) as { ownerIpnsMailbox?: string };
+        if (typeof pending.ownerIpnsMailbox === 'string' && !mailboxes.includes(pending.ownerIpnsMailbox)) {
+          mailboxes.push(pending.ownerIpnsMailbox);
+        }
+      } catch {
+        // Ignore corrupt pending-helper-join.json
+      }
+    }
     const localIpns = this.getLocalMailboxIpnsName();
     if (localIpns && !mailboxes.includes(localIpns)) {
       mailboxes.push(localIpns);

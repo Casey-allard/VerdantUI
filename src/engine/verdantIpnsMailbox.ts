@@ -244,6 +244,7 @@ export class VerdantIpnsMailboxClient {
   private readonly cachedHeadBytesByPeer = new Map<string, Uint8Array>();
   /** Verified envelopes whose referenced payload parts could not be read yet, by digest. */
   private readonly unresolvedRelay = new Map<string, VerdantEnvelopeV2>();
+  private publishQueue: Promise<unknown> = Promise.resolve();
 
   constructor(opts?: {
     readonly routingUrl?: string;
@@ -350,7 +351,7 @@ export class VerdantIpnsMailboxClient {
    * automatically archiving the previous head envelope into a V2-only IPNS `prev` locator so
    * offline readers can walk back and recover every missed message.
    */
-  async publishEnvelope(
+  publishEnvelope(
     identity: PrismInstanceIdentity,
     params: {
       readonly destinationKeyId: string;
@@ -358,6 +359,24 @@ export class VerdantIpnsMailboxClient {
       readonly payloadKind?: EnvelopePayloadKind;
       readonly inReplyTo?: string;
       /** When true, omits `prev` so legacy plaintext chains are unlinked while keeping monotonic sequence. */
+      readonly unlinkPrev?: boolean;
+    },
+  ): Promise<{ readonly ipnsName: string; readonly seq: number; readonly envelope: VerdantEnvelopeV2 }> {
+    const run = this.publishQueue.then(() => this.publishEnvelopeSerialized(identity, params));
+    this.publishQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async publishEnvelopeSerialized(
+    identity: PrismInstanceIdentity,
+    params: {
+      readonly destinationKeyId: string;
+      readonly payload: Readonly<Record<string, unknown>>;
+      readonly payloadKind?: EnvelopePayloadKind;
+      readonly inReplyTo?: string;
       readonly unlinkPrev?: boolean;
     },
   ): Promise<{ readonly ipnsName: string; readonly seq: number; readonly envelope: VerdantEnvelopeV2 }> {

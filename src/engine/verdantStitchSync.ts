@@ -544,6 +544,12 @@ export class VerdantStitchSyncClient {
   private ingestQueue: Promise<void> = Promise.resolve();
   private started = false;
 
+  constructor() {
+    for (const authz of this.helperAuthorizationsMap.values()) {
+      this.registerAuthorizedHelperPeer(authz);
+    }
+  }
+
   private snapshot: StitchSyncSnapshot = {
     connected: false,
     connecting: false,
@@ -554,8 +560,8 @@ export class VerdantStitchSyncClient {
     localIpnsName: null,
     ipnsConnected: false,
     ipnsPeerMailboxes: [],
-    peers: [],
-    peerProfiles: {},
+    peers: Array.from(this.peersMap.values()),
+    peerProfiles: Object.fromEntries(this.peerProfilesMap.entries()),
     threads: [],
     eventsByThread: {},
     spacePolicies: {},
@@ -890,11 +896,16 @@ export class VerdantStitchSyncClient {
     for (const rec of loadMintedAgentRecords()) {
       if (rec.revokedAt && rec.ipnsName) revokedMailboxes.add(rec.ipnsName);
     }
+    const authorizedHelperMailboxes = Array.from(this.helperAuthorizationsMap.values())
+      .filter((a) => !this.getRevokedPrismIds().has(a.helperPrismId))
+      .map((a) => a.helperIpnsMailbox)
+      .filter((mb) => IPNS_NAME_RE.test(mb));
     const configuredPeers = [
       ...new Set([
         ...(this.activeConfig?.ipnsPeerMailboxes ?? []),
         ...this.memberMailboxes(),
         ...this.pendingInviteDropMailboxes(),
+        ...authorizedHelperMailboxes,
       ]),
     ].filter((mb) => !revokedMailboxes.has(mb));
     // Always include our own local mailbox so the user's own sent history is recovered on refresh!
@@ -1064,16 +1075,16 @@ export class VerdantStitchSyncClient {
     if (anyOk && !this.snapshot.ipnsConnected) {
       this.emit({ ipnsConnected: true, ipnsPeerMailboxes: peers });
     }
-    // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online.
-    // It stays linked to the previous head: unlinking here cut every earlier message off the chain
-    // on each page load, so a peer that had not yet read them never could.
-    if (!this.profilePublished && this.bootedRoot?.keys.hpke?.x && anyOk) {
-      void this.publishOwnProfile().catch(() => {});
-    }
-    // Automatically flush any locally signed helper authorizations that were previously blocked from IPNS.
-    if (!this.helperGrantsFlushed && anyOk && this.helperAuthorizationsMap.size > 0) {
-      this.helperGrantsFlushed = true;
-      void this.flushUnpublishedHelperGrants().catch(() => {});
+    // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online,
+    // then flush any locally signed helper authorizations sequentially on the IPNS mailbox queue.
+    const shouldPublishProfile = !this.profilePublished && Boolean(this.bootedRoot?.keys.hpke?.x) && anyOk;
+    const shouldFlushGrants = !this.helperGrantsFlushed && anyOk && this.helperAuthorizationsMap.size > 0;
+    if (shouldFlushGrants) this.helperGrantsFlushed = true;
+    if (shouldPublishProfile || shouldFlushGrants) {
+      void (async () => {
+        if (shouldPublishProfile) await this.publishOwnProfile().catch(() => {});
+        if (shouldFlushGrants) await this.flushUnpublishedHelperGrants().catch(() => {});
+      })();
     }
     return ingested;
   }
@@ -1805,6 +1816,7 @@ export class VerdantStitchSyncClient {
       this.helperAuthorizationsMap.set(authz.helperPrismId, authz);
       saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
       rememberMailbox(authz.helperPrismId, authz.helperIpnsMailbox);
+      this.registerAuthorizedHelperPeer(authz);
       this.emit();
       return { accepted: true };
     }
@@ -2176,7 +2188,8 @@ export class VerdantStitchSyncClient {
     this.helperAuthorizationsMap.set(authorization.helperPrismId, authorization);
     saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
     rememberMailbox(authorization.helperPrismId, authorization.helperIpnsMailbox);
-    // Immediately update UI so the Join banner dismisses and Authorized Helpers updates right away.
+    this.registerAuthorizedHelperPeer(authorization);
+    // Immediately update UI so the Join banner dismisses and Authorized Helpers + Contacts update right away.
     this.emit();
     const pub = await this.publishToTransports(cfg, ownerIdentity, {
       type: HELPER_AUTHORIZATION_SCHEMA,
@@ -2190,10 +2203,42 @@ export class VerdantStitchSyncClient {
     return { ok: true, authorization };
   }
 
+  private registerAuthorizedHelperPeer(authz: SignedHelperAuthorization): void {
+    if (this.revokedHelpersMap.has(authz.helperPrismId)) return;
+    const rec = loadMintedAgentRecords().find((a) => a.prismId === authz.helperPrismId);
+    if (rec?.revokedAt) return;
+    this.peersMap.set(authz.helperPrismId, {
+      prismId: authz.helperPrismId,
+      role: 'agent',
+      label: authz.label,
+      hpkePublicKey: authz.helperHpkePublicKey,
+    });
+    if (!this.peerProfilesMap.has(authz.helperPrismId)) {
+      this.peerProfilesMap.set(authz.helperPrismId, {
+        schema: SUBSTRATE_PROFILE_SCHEMA,
+        prismId: authz.helperPrismId,
+        peerId: authz.helperPrismId,
+        label: authz.label,
+        kind: 'agent',
+        substrates: ['ipns-v2'],
+        transports: ['https-443'],
+        inboundReach: 'direct',
+        hpkePublicKey: authz.helperHpkePublicKey,
+        ipnsMailbox: authz.helperIpnsMailbox,
+        publicKeyJwk: authz.helperPublicKeyJwk,
+        updatedAt: authz.issuedAt,
+      });
+    }
+    const thumb = p256KeyThumbprint(authz.helperPublicKeyJwk);
+    if (thumb && !this.pinnedKeys.has(authz.helperPrismId)) {
+      this.pinnedKeys.set(authz.helperPrismId, thumb);
+    }
+  }
+
   private publishedHelperGrants(): Set<string> {
     if (typeof window === 'undefined' || !window.localStorage) return new Set();
     try {
-      const raw = JSON.parse(window.localStorage.getItem('verdant-ui:published-helper-grants:v1') || '[]');
+      const raw = JSON.parse(window.localStorage.getItem('verdant-ui:published-helper-grants:v2') || '[]');
       return Array.isArray(raw) ? new Set(raw.filter((x): x is string => typeof x === 'string')) : new Set();
     } catch {
       return new Set();
@@ -2205,7 +2250,7 @@ export class VerdantStitchSyncClient {
     try {
       const s = this.publishedHelperGrants();
       s.add(grantId);
-      window.localStorage.setItem('verdant-ui:published-helper-grants:v1', JSON.stringify([...s]));
+      window.localStorage.setItem('verdant-ui:published-helper-grants:v2', JSON.stringify([...s]));
     } catch {
       // Non-fatal
     }

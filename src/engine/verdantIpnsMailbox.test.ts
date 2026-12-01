@@ -201,4 +201,39 @@ describeCdn('lastSeqByPeer guard: an unfinished prev walk is resumed, never skip
     store.set(firstPart.ipns, store.get(other.ipns)!);
     assert.equal(await reader.resolveRelayPayload(head), undefined);
   });
+
+  it('serializes concurrent publishEnvelope calls into strictly monotonic sequences with chained prev locators', async () => {
+    const store = new Map<string, Uint8Array>();
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      const name = decodeURIComponent(url.pathname.slice('/routing/v1/ipns/'.length));
+      if (init?.method === 'PUT') {
+        store.set(name, new Uint8Array(init.body as ArrayBuffer));
+        return new Response(null, { status: 200 });
+      }
+      const rec = store.get(name);
+      return rec ? new Response(rec.slice(), { status: 200 }) : new Response('not found', { status: 404 });
+    };
+    const id = await createPrismIdentity({ slug: 'owner', carrier: 'browser' });
+    const writer = new VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', fetchImpl: mockFetch });
+
+    const [p1, p2] = await Promise.all([
+      writer.publishEnvelope(id, {
+        destinationKeyId: id.prismId,
+        payloadKind: 'catalog-pin',
+        payload: { relayPayload: { type: 'verdant/substrate-profile/1', n: 1 } },
+      }),
+      writer.publishEnvelope(id, {
+        destinationKeyId: 'prism:helper-1',
+        payloadKind: 'catalog-pin',
+        payload: { relayPayload: { type: 'verdant/helper-authorization/1', n: 2 } },
+      }),
+    ]);
+
+    assert.ok(p1.seq >= 1);
+    assert.equal(p2.seq, p1.seq + 1);
+    const prev = (p2.envelope.payload as { prev?: { seq?: number; id?: string } }).prev;
+    assert.equal(prev?.seq, p1.seq);
+    assert.equal(prev?.id, p1.envelope.id);
+  });
 });

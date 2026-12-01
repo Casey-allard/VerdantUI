@@ -28,6 +28,7 @@ import {
   RELEASE_STEWARD_KEYS,
 } from '../src/engine/verdantIpnsMailbox';
 import { createPrismIdentity } from '../src/engine/stitchKernelCustody';
+import { deriveKeys as studioDeriveKeys } from '../src/generated/studio/history-identity.mjs';
 import { createSignedEnvelopeV2 } from '../src/engine/verdantEnvelopeV2';
 import {
   createEd25519IpnsKeypair,
@@ -314,16 +315,24 @@ export async function joinHelperFromInviteUrl(opts: {
   writeFileSync(join(opts.home, 'current.json'), `${JSON.stringify(runtime, null, 2)}\n`);
 
   // Step 5: Generate helper's OWN keypairs locally (private keys never leave this host)
+  // Derive X25519 HPKE key deterministically from helperIdentity via studioDeriveKeys so it
+  // matches VerdantMcpStudioAdapter's exact runtime decryption key.
   const slug = card.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'helper';
   const helperIdentity = await createPrismIdentity({ slug, carrier: 'local' });
   const mailboxKp = await createEd25519IpnsKeypair();
-  const hpkePair = (await globalThis.crypto.subtle.generateKey(
-    { name: 'X25519' },
-    true,
-    ['deriveBits'],
-  )) as CryptoKeyPair;
-  const hpkePubJwk = await globalThis.crypto.subtle.exportKey('jwk', hpkePair.publicKey);
-  const hpkePrivJwk = await globalThis.crypto.subtle.exportKey('jwk', hpkePair.privateKey);
+  if (!helperIdentity.privateKeyJwk) {
+    throw new Error('helper identity missing privateKeyJwk');
+  }
+  const derivedKeys = (await studioDeriveKeys({
+    privateKeyJwk: helperIdentity.privateKeyJwk,
+  })) as { hpke: JsonWebKey };
+  const hpkePubJwk: JsonWebKey = {
+    kty: derivedKeys.hpke.kty,
+    crv: derivedKeys.hpke.crv,
+    x: derivedKeys.hpke.x,
+    ext: derivedKeys.hpke.ext,
+  };
+  const hpkePrivJwk: JsonWebKey = derivedKeys.hpke;
   const helperHpkePublicKey = String(hpkePubJwk.x ?? '');
 
   writeFileSync(join(opts.dataDir, 'identity.json'), `${JSON.stringify(helperIdentity, null, 2)}\n`, { mode: 0o600 });
