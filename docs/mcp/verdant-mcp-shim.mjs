@@ -423,8 +423,37 @@ var DEFAULT_VERDANT_GATEWAYS = Object.freeze([
 
 // src/generated/studio/history-identity.mjs
 var te2 = new TextEncoder();
+var unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 var N = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
 var SALT = te2.encode("verdant/agent-key-derivation/1");
+async function hk(ikm, info) {
+  const k = await globalThis.crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await globalThis.crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: SALT, info: te2.encode(info) }, k, 256));
+}
+var hexOf = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+var PKCS8 = { X25519: "302e020100300506032b656e04220420", Ed25519: "302e020100300506032b657004220420" };
+var pk8 = (prefix, d) => Uint8Array.from([...prefix.match(/../g).map((h) => parseInt(h, 16)), ...d]);
+var P256_PKCS8 = "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420";
+async function deriveKeys(root) {
+  const ikm = unb64u(root.privateKeyJwk.d);
+  const j = root.privateKeyJwk;
+  const sc = BigInt("0x" + (hexOf(ikm) || "0"));
+  if (ikm.length !== 32 || sc <= 0n || sc >= N) throw new Error("the root private key is no P-256 scalar");
+  await globalThis.crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", d: j.d, x: j.x, y: j.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  let vapid;
+  for (let i = 0; ; i++) {
+    const b = await hk(ikm, "vapid/" + i);
+    const d = BigInt("0x" + hexOf(b));
+    if (d > 0n && d < N) {
+      const k = await globalThis.crypto.subtle.importKey("pkcs8", pk8(P256_PKCS8, b), { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+      vapid = await globalThis.crypto.subtle.exportKey("jwk", k);
+      break;
+    }
+  }
+  const x = await globalThis.crypto.subtle.importKey("pkcs8", pk8(PKCS8.X25519, await hk(ikm, "hpke-push-subscription")), { name: "X25519" }, true, ["deriveBits"]);
+  const e = await globalThis.crypto.subtle.importKey("pkcs8", pk8(PKCS8.Ed25519, await hk(ikm, "ipns-mailbox")), { name: "Ed25519" }, true, ["sign"]);
+  return { vapid, hpke: await globalThis.crypto.subtle.exportKey("jwk", x), ipns: await globalThis.crypto.subtle.exportKey("jwk", e) };
+}
 
 // src/generated/studio/push-engine.mjs
 var enc = new TextEncoder();
@@ -1110,13 +1139,19 @@ async function joinHelperFromInviteUrl(opts) {
   const slug = card.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 20) || "helper";
   const helperIdentity = await createPrismIdentity({ slug, carrier: "local" });
   const mailboxKp = await createEd25519IpnsKeypair();
-  const hpkePair = await globalThis.crypto.subtle.generateKey(
-    { name: "X25519" },
-    true,
-    ["deriveBits"]
-  );
-  const hpkePubJwk = await globalThis.crypto.subtle.exportKey("jwk", hpkePair.publicKey);
-  const hpkePrivJwk = await globalThis.crypto.subtle.exportKey("jwk", hpkePair.privateKey);
+  if (!helperIdentity.privateKeyJwk) {
+    throw new Error("helper identity missing privateKeyJwk");
+  }
+  const derivedKeys = await deriveKeys({
+    privateKeyJwk: helperIdentity.privateKeyJwk
+  });
+  const hpkePubJwk = {
+    kty: derivedKeys.hpke.kty,
+    crv: derivedKeys.hpke.crv,
+    x: derivedKeys.hpke.x,
+    ext: derivedKeys.hpke.ext
+  };
+  const hpkePrivJwk = derivedKeys.hpke;
   const helperHpkePublicKey = String(hpkePubJwk.x ?? "");
   writeFileSync(join(opts.dataDir, "identity.json"), `${JSON.stringify(helperIdentity, null, 2)}
 `, { mode: 384 });

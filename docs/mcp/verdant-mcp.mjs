@@ -11313,6 +11313,16 @@ var VerdantMcpRuntime = class {
     const refused = [];
     let ingested = 0;
     const mailboxes = Array.from(this.followedMailboxes);
+    const pendingJoinPath = join6(this.dataDir, "pending-helper-join.json");
+    if (existsSync6(pendingJoinPath)) {
+      try {
+        const pending = JSON.parse(readFileSync6(pendingJoinPath, "utf8"));
+        if (typeof pending.ownerIpnsMailbox === "string" && !mailboxes.includes(pending.ownerIpnsMailbox)) {
+          mailboxes.push(pending.ownerIpnsMailbox);
+        }
+      } catch {
+      }
+    }
     const localIpns = this.getLocalMailboxIpnsName();
     if (localIpns && !mailboxes.includes(localIpns)) {
       mailboxes.push(localIpns);
