@@ -23,7 +23,24 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { RELEASE_STEWARD_KEYS } from '../src/engine/verdantIpnsMailbox';
+import {
+  DEFAULT_IPNS_ROUTING_URL,
+  RELEASE_STEWARD_KEYS,
+} from '../src/engine/verdantIpnsMailbox';
+import { createPrismIdentity } from '../src/engine/stitchKernelCustody';
+import { createSignedEnvelopeV2 } from '../src/engine/verdantEnvelopeV2';
+import {
+  createEd25519IpnsKeypair,
+  createSignedIpnsV2Record,
+  encodeIdentityCidV1,
+  publishIpnsRecordDelegated,
+} from '../src/engine/verdantOpenTransport';
+import {
+  HELPER_JOIN_REQUEST_SCHEMA,
+  createSignedHelperJoinRequest,
+  parseAndVerifyHelperInviteUrl,
+  type SignedHelperJoinRequest,
+} from '../src/engine/verdantHelperOnboarding';
 import {
   MCP_BUNDLE_PATH,
   MCP_GRANT_PATH,
@@ -239,9 +256,199 @@ export class McpSessionProxy {
   }
 }
 
+/**
+ * Steps 3–5 of the 8-step helper onboarding flow:
+ *   3. Verifies the owner-signed `#helper-invite=...` link.
+ *   4. Pulls and verifies the MCP server runtime from the invite's release source against the
+ *      owner's pinned P-256 public key and expected SHA-256 digest.
+ *   5. Generates the helper's OWN fresh P-256 identity, X25519 HPKE keypair, and Ed25519 IPNS
+ *      mailbox locally (private keys never leave this host), publishes a signed
+ *      `verdant/helper-join-request/1` to the invite's one-time drop mailbox, and persists
+ *      `pending-helper-join.json` so Step 8 unlocks only after explicit owner approval.
+ */
+export async function joinHelperFromInviteUrl(opts: {
+  readonly inviteUrl: string;
+  readonly home: string;
+  readonly dataDir: string;
+  readonly routingUrl?: string;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<{
+  readonly runtime: VerifiedRuntime;
+  readonly helperPrismId: string;
+  readonly helperIpnsMailbox: string;
+  readonly joinRequest: SignedHelperJoinRequest;
+}> {
+  const parsed = await parseAndVerifyHelperInviteUrl(opts.inviteUrl);
+  if (!parsed.ok) {
+    throw new Error(`refused helper invite: ${parsed.reason}`);
+  }
+  const { card, joinDropKey } = parsed.payload;
+  const ownerX = card.ownerPublicKeyJwk.x;
+  const ownerY = card.ownerPublicKeyJwk.y;
+  if (!ownerX || !ownerY) {
+    throw new Error('refused helper invite: missing owner P-256 public key');
+  }
+
+  mkdirSync(opts.home, { recursive: true });
+  mkdirSync(opts.dataDir, { recursive: true });
+
+  // Step 4: Pull & verify the MCP server runtime through the link's pinned release source
+  const ownerKeys: OwnerKey[] = [
+    { role: card.ownerPrismId, publicKeyXY: [ownerX, ownerY] },
+    ...RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY })),
+  ];
+  const { runtime, refusals } = await resolveRelease({
+    sources: [card.releaseSourceUrl],
+    owners: ownerKeys,
+    home: opts.home,
+    fetchImpl: opts.fetchImpl,
+  });
+  if (!runtime) {
+    throw new Error(`refused MCP runtime pull (${refusals.join('; ')})`);
+  }
+  if (card.expectedMcpSha256 && runtime.sha256 !== card.expectedMcpSha256) {
+    throw new Error(
+      `refused MCP runtime sha256 mismatch: expected ${card.expectedMcpSha256}, got ${runtime.sha256}`,
+    );
+  }
+  writeFileSync(join(opts.home, 'current.json'), `${JSON.stringify(runtime, null, 2)}\n`);
+
+  // Step 5: Generate helper's OWN keypairs locally (private keys never leave this host)
+  const slug = card.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'helper';
+  const helperIdentity = await createPrismIdentity({ slug, carrier: 'local' });
+  const mailboxKp = await createEd25519IpnsKeypair();
+  const hpkePair = (await globalThis.crypto.subtle.generateKey(
+    { name: 'X25519' },
+    true,
+    ['deriveBits'],
+  )) as CryptoKeyPair;
+  const hpkePubJwk = await globalThis.crypto.subtle.exportKey('jwk', hpkePair.publicKey);
+  const hpkePrivJwk = await globalThis.crypto.subtle.exportKey('jwk', hpkePair.privateKey);
+  const helperHpkePublicKey = String(hpkePubJwk.x ?? '');
+
+  writeFileSync(join(opts.dataDir, 'identity.json'), `${JSON.stringify(helperIdentity, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(
+    join(opts.dataDir, 'ipns-mailbox-key.json'),
+    `${JSON.stringify(
+      {
+        schema: 'verdant/ipns-mailbox-key/1',
+        ipnsName: mailboxKp.ipnsName,
+        publicKeyJwk: mailboxKp.publicKeyJwk,
+        privateKeyJwk: mailboxKp.privateKeyJwk,
+      },
+      null,
+      2,
+    )}\n`,
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    join(opts.dataDir, 'hpke-key.json'),
+    `${JSON.stringify({ publicKeyJwk: hpkePubJwk, privateKeyJwk: hpkePrivJwk }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+
+  // Follow the owner's IPNS mailbox so Step 8 receives the signed authorization automatically
+  const peersPath = join(opts.dataDir, 'ipns-peers.json');
+  const existingPeers: string[] = existsSync(peersPath)
+    ? (JSON.parse(readFileSync(peersPath, 'utf8')) as string[])
+    : [];
+  const nextPeers = Array.from(new Set([...existingPeers, card.ownerIpnsMailbox]));
+  writeFileSync(peersPath, `${JSON.stringify(nextPeers, null, 2)}\n`);
+
+  const joinRequest = await createSignedHelperJoinRequest({
+    invite: card,
+    helperIdentity,
+    helperIpnsMailbox: mailboxKp.ipnsName,
+    helperHpkePublicKey,
+    label: card.label,
+  });
+
+  writeFileSync(
+    join(opts.dataDir, 'pending-helper-join.json'),
+    `${JSON.stringify(
+      {
+        inviteId: card.inviteId,
+        ownerPrismId: card.ownerPrismId,
+        ownerIpnsMailbox: card.ownerIpnsMailbox,
+        ownerPublicKeyJwk: card.ownerPublicKeyJwk,
+        helperPrismId: helperIdentity.prismId,
+        helperIpnsMailbox: mailboxKp.ipnsName,
+        requestId: joinRequest.requestId,
+        submittedAt: joinRequest.submittedAt,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
+  // Publish signed join request to the invite's one-time drop mailbox so Owner gets Step 6 notification
+  const envelope = await createSignedEnvelopeV2(helperIdentity, {
+    deliveryClass: 'persistent',
+    payloadKind: 'catalog-pin',
+    destinationKeyId: card.ownerPrismId,
+    payload: {
+      ipnsMailbox: mailboxKp.ipnsName,
+      relayPayload: {
+        type: HELPER_JOIN_REQUEST_SCHEMA,
+        helperJoinRequest: joinRequest,
+      },
+    },
+  });
+  const envBytes = new TextEncoder().encode(JSON.stringify(envelope));
+  const idCid = encodeIdentityCidV1(envBytes);
+  const recBytes = await createSignedIpnsV2Record({
+    privateKeyJwk: joinDropKey.privateKeyJwk,
+    value: `/ipfs/${idCid}`,
+    sequence: 1n,
+    validityMs: 24 * 60 * 60 * 1000,
+  });
+  const routingUrl = (opts.routingUrl ?? DEFAULT_IPNS_ROUTING_URL).replace(/\/+$/, '');
+  await publishIpnsRecordDelegated(
+    routingUrl,
+    joinDropKey.ipnsName,
+    recBytes,
+    opts.fetchImpl,
+  );
+
+  return {
+    runtime,
+    helperPrismId: helperIdentity.prismId,
+    helperIpnsMailbox: mailboxKp.ipnsName,
+    joinRequest,
+  };
+}
+
 async function main(): Promise<void> {
   const home = process.env.VERDANT_SHIM_HOME || join(homedir(), '.verdant-mcp');
   mkdirSync(home, { recursive: true });
+
+  const joinIdx = process.argv.indexOf('--join');
+  if (joinIdx >= 0) {
+    const inviteUrl = process.argv[joinIdx + 1];
+    if (!inviteUrl) {
+      log('usage: verdant-mcp-shim --join "<helper-invite-url>"');
+      process.exit(1);
+    }
+    const runtimeCwd = process.env.VERDANT_CWD || process.cwd();
+    const dataDir = join(runtimeCwd, '.verdant', 'mcp');
+    const joined = await joinHelperFromInviteUrl({ inviteUrl, home, dataDir });
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          status: 'awaiting-owner-approval',
+          helperPrismId: joined.helperPrismId,
+          helperIpnsMailbox: joined.helperIpnsMailbox,
+          inviteId: joined.joinRequest.inviteId,
+          requestId: joined.joinRequest.requestId,
+          mcpRuntimeVersion: joined.runtime.version,
+          mcpRuntimeSha256: joined.runtime.sha256,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return;
+  }
   const sources = (process.env.VERDANT_RELEASE_SOURCES || DEFAULT_RELEASE_SOURCES.join(','))
     .split(',')
     .map((s) => s.trim())

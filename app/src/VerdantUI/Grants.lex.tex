@@ -111,5 +111,138 @@ definition{
     (let denTok : Bytes := (VerdantUI.Protocol::afterField0 r2);
     (formatGrantCode (decideGrant (encodeOrgan oTok) (encodeCapability cTok) (VerdantUI.Protocol::parseBoolBit offTok) (VerdantUI.Protocol::parseBoolBit denTok)) cTok)))))))
 }
+
+definition{
+  name: decideHelperAccess,
+  parameters: [inviteValid : Nat, ownerApproved : Nat, helperRevoked : Nat, hasValidGrant : Nat],
+  result: Nat,
+  body: (if (helperRevoked =? 1) then 90 else (if (inviteValid =? 0) then 92 else (if (ownerApproved =? 0) then 91 else (if (hasValidGrant =? 0) then 93 else 1))))
+}
+
+definition{
+  name: breaks_revocation_dominates_helper_access,
+  parameters: [inviteValid : Nat, ownerApproved : Nat, hasValidGrant : Nat],
+  result: Bool,
+  body: (not ((decideHelperAccess inviteValid ownerApproved 1 hasValidGrant) =? 90))
+}
+
+theorem{
+  name: revocation_dominates_helper_access,
+  parameters: [inviteValid : Nat, ownerApproved : Nat, hasValidGrant : Nat],
+  statement: ((breaks_revocation_dominates_helper_access inviteValid ownerApproved hasValidGrant) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_revocation_dominates_helper_access, decideHelperAccess]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_helper_requires_owner_approval,
+  parameters: [inviteValid : Nat, helperRevoked : Nat, hasValidGrant : Nat],
+  result: Bool,
+  body: ((decideHelperAccess inviteValid 0 helperRevoked hasValidGrant) =? 1)
+}
+
+theorem{
+  name: helper_requires_owner_approval,
+  parameters: [inviteValid : Nat, helperRevoked : Nat, hasValidGrant : Nat],
+  statement: ((breaks_helper_requires_owner_approval inviteValid helperRevoked hasValidGrant) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_helper_requires_owner_approval, decideHelperAccess]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_helper_requires_valid_grant,
+  parameters: [inviteValid : Nat, ownerApproved : Nat, helperRevoked : Nat],
+  result: Bool,
+  body: ((decideHelperAccess inviteValid ownerApproved helperRevoked 0) =? 1)
+}
+
+theorem{
+  name: helper_requires_valid_grant,
+  parameters: [inviteValid : Nat, ownerApproved : Nat, helperRevoked : Nat],
+  statement: ((breaks_helper_requires_valid_grant inviteValid ownerApproved helperRevoked) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_helper_requires_valid_grant, decideHelperAccess]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_helper_requires_valid_invite,
+  parameters: [ownerApproved : Nat, helperRevoked : Nat, hasValidGrant : Nat],
+  result: Bool,
+  body: ((decideHelperAccess 0 ownerApproved helperRevoked hasValidGrant) =? 1)
+}
+
+theorem{
+  name: helper_requires_valid_invite,
+  parameters: [ownerApproved : Nat, helperRevoked : Nat, hasValidGrant : Nat],
+  statement: ((breaks_helper_requires_valid_invite ownerApproved helperRevoked hasValidGrant) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_helper_requires_valid_invite, decideHelperAccess]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: decideRosterMutation,
+  parameters: [signerIsOwner : Nat, targetRevoked : Nat, epochAdvances : Nat],
+  result: Nat,
+  body: (if (targetRevoked =? 1) then 90 else (if (signerIsOwner =? 0) then 94 else (if (epochAdvances =? 0) then 95 else 1)))
+}
+
+definition{
+  name: breaks_non_owner_cannot_mutate_roster,
+  parameters: [targetRevoked : Nat, epochAdvances : Nat],
+  result: Bool,
+  body: ((decideRosterMutation 0 targetRevoked epochAdvances) =? 1)
+}
+
+theorem{
+  name: non_owner_cannot_mutate_roster,
+  parameters: [targetRevoked : Nat, epochAdvances : Nat],
+  statement: ((breaks_non_owner_cannot_mutate_roster targetRevoked epochAdvances) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_non_owner_cannot_mutate_roster, decideRosterMutation]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_revoked_target_never_readmitted,
+  parameters: [signerIsOwner : Nat, epochAdvances : Nat],
+  result: Bool,
+  body: (not ((decideRosterMutation signerIsOwner 1 epochAdvances) =? 90))
+}
+
+theorem{
+  name: revoked_target_never_readmitted,
+  parameters: [signerIsOwner : Nat, epochAdvances : Nat],
+  statement: ((breaks_revoked_target_never_readmitted signerIsOwner epochAdvances) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_revoked_target_never_readmitted, decideRosterMutation]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaks_stale_epoch_cannot_mutate_roster,
+  parameters: [signerIsOwner : Nat, targetRevoked : Nat],
+  result: Bool,
+  body: ((decideRosterMutation signerIsOwner targetRevoked 0) =? 1)
+}
+
+theorem{
+  name: stale_epoch_cannot_mutate_roster,
+  parameters: [signerIsOwner : Nat, targetRevoked : Nat],
+  statement: ((breaks_stale_epoch_cannot_mutate_roster signerIsOwner targetRevoked) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_stale_epoch_cannot_mutate_roster, decideRosterMutation]
+  },
+  axioms: [Quot.sound, propext]
+}
 \end{semanticmodule}
 \end{lexlean}

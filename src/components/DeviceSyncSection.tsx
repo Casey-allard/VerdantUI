@@ -54,6 +54,11 @@ import {
 import { getVerdantHostingPeer } from '../engine/verdantHostingPeer';
 import { getVerdantMessagingStore } from '../engine/verdantMessagingStore';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
+import type {
+  PendingHelperInviteRecord,
+  SignedHelperAuthorization,
+  SignedHelperJoinRequest,
+} from '../engine/verdantHelperOnboarding';
 import {
   approveGatewayLink,
   completeGatewayLink,
@@ -107,7 +112,18 @@ export const DeviceSyncSection: React.FC = () => {
     loadMintedAgentRecords(),
   );
   const [freshAgentBundle, setFreshAgentBundle] = useState<MintedAgentBundle | null>(null);
-  const [copiedSecret, setCopiedSecret] = useState<'identity' | 'mailbox' | null>(null);
+  const [freshInviteLink, setFreshInviteLink] = useState<{
+    readonly url: string;
+    readonly record: PendingHelperInviteRecord;
+  } | null>(null);
+  const [pendingJoins, setPendingJoins] = useState<readonly SignedHelperJoinRequest[]>(() =>
+    getVerdantStitchSyncClient().getSnapshot().pendingJoinRequests,
+  );
+  const [authorizedHelpers, setAuthorizedHelpers] = useState<readonly SignedHelperAuthorization[]>(() =>
+    getVerdantStitchSyncClient().getSnapshot().helperAuthorizations,
+  );
+  const [creatingInviteLink, setCreatingInviteLink] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState<'identity' | 'mailbox' | 'invite-url' | 'invite-cmd' | null>(null);
   const [mintingAgent, setMintingAgent] = useState(false);
   const custodyRef = useRef<KernelCustody | null>(null);
   const shardInputRef = useRef<HTMLInputElement | null>(null);
@@ -143,6 +159,8 @@ export const DeviceSyncSection: React.FC = () => {
       if (s.localIpnsName) setMailboxAddress(s.localIpnsName);
       setPublicAnchorsConnected(s.ipnsConnected);
       setPublicAnchorCount(s.ipnsPeerMailboxes.length);
+      setPendingJoins(s.pendingJoinRequests);
+      setAuthorizedHelpers(s.helperAuthorizations);
     });
 
     const checkOffline = async () => {
@@ -386,7 +404,10 @@ export const DeviceSyncSection: React.FC = () => {
     }
   };
 
-  const handleCopyAgentSecret = async (which: 'identity' | 'mailbox', value: string) => {
+  const handleCopyAgentSecret = async (
+    which: 'identity' | 'mailbox' | 'invite-url' | 'invite-cmd',
+    value: string,
+  ) => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedSecret(which);
@@ -396,15 +417,61 @@ export const DeviceSyncSection: React.FC = () => {
     }
   };
 
-  const handleRevokeAgent = (prismId: string) => {
-    const now = new Date().toISOString();
+  const handleCreateHelperInviteLink = async () => {
+    if (!identity || creatingInviteLink) return;
+    setCreatingInviteLink(true);
+    try {
+      const created = await getVerdantStitchSyncClient().createHelperInvite({
+        label: agentLabel.trim() || 'Helper Agent',
+        scopes: agentScopes,
+      });
+      setFreshInviteLink(created);
+      setAgentLabel('');
+      setStatusMessage(
+        `Created one-time helper invite link (${created.record.inviteId}). Send it to your helper — you will get a join notification to approve before access is granted.`,
+      );
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error ? err.message : 'Could not create a helper invite link right now.',
+      );
+    } finally {
+      setCreatingInviteLink(false);
+    }
+  };
+
+  const handleApproveHelperJoin = async (requestId: string) => {
+    const res = await getVerdantStitchSyncClient().approveHelperJoinRequest(requestId);
+    if (res.ok && res.authorization) {
+      setStatusMessage(
+        `Approved helper ${res.authorization.label} (${res.authorization.helperPrismId}). Signed authorization published to your mailbox.`,
+      );
+    } else {
+      setStatusMessage(res.error ?? 'Could not approve helper join request.');
+    }
+  };
+
+  const handleRejectHelperJoin = (requestId: string) => {
+    getVerdantStitchSyncClient().rejectHelperJoinRequest(requestId);
+    setStatusMessage('Rejected helper join request and invalidated its invite link.');
+  };
+
+  const handleRevokeAgent = async (prismId: string, ipnsMailbox?: string) => {
+    const res = await getVerdantStitchSyncClient().revokeHelper({
+      targetPrismId: prismId,
+      targetIpnsMailbox: ipnsMailbox,
+      reason: 'Revoked by owner from Settings',
+    });
+    getVerdantMessagingStore().revokeAllHelperGrants(prismId);
+    const now = res.revocation?.revokedAt ?? new Date().toISOString();
     const updated = mintedAgents.map((a) => (a.prismId === prismId ? { ...a, revokedAt: now } : a));
     setMintedAgents(updated);
     saveMintedAgentRecords(updated);
     if (freshAgentBundle?.publicRecord.prismId === prismId) {
       setFreshAgentBundle(null);
     }
-    setStatusMessage(`Marked agent ${prismId} as revoked.`);
+    setStatusMessage(
+      `Cryptographically revoked ${prismId} (signed revocation published; evicted from ${res.evictedThreads} thread${res.evictedThreads === 1 ? '' : 's'}).`,
+    );
   };
 
   const handleCopyMailboxAddress = async () => {
@@ -808,12 +875,22 @@ export const DeviceSyncSection: React.FC = () => {
             />
             <button
               type="button"
-              disabled={!identity || mintingAgent}
-              onClick={() => void handleCreateAgentIdentity()}
+              data-testid="create-helper-invite-link-btn"
+              disabled={!identity || creatingInviteLink || !mailboxAddress}
+              onClick={() => void handleCreateHelperInviteLink()}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
             >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>{creatingInviteLink ? 'Generating…' : 'Generate invite link'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!identity || mintingAgent}
+              onClick={() => void handleCreateAgentIdentity()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+            >
               <Plus className="h-3.5 w-3.5" />
-              <span>{mintingAgent ? 'Creating…' : 'Create agent identity'}</span>
+              <span>{mintingAgent ? 'Creating…' : 'Legacy key export'}</span>
             </button>
           </div>
           <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 dark:text-slate-300">
@@ -842,6 +919,128 @@ export const DeviceSyncSection: React.FC = () => {
               <span>Read shared packages</span>
             </label>
           </div>
+
+          {freshInviteLink && (
+            <div
+              data-testid="helper-invite-link-card"
+              className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/25"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-emerald-900 dark:text-emerald-200">
+                  One-time invite link: {freshInviteLink.record.label} ({freshInviteLink.record.inviteId})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFreshInviteLink(null)}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Send this link to your helper. The helper pulls the verified MCP runtime through the link,
+                generates its own keypair locally, and sends a join notification here for your approval.
+              </p>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  readOnly
+                  value={freshInviteLink.url}
+                  aria-label="Helper invite URL"
+                  className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAgentSecret('invite-url', freshInviteLink.url)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-200"
+                >
+                  {copiedSecret === 'invite-url' ? (
+                    <Check className="h-3 w-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{copiedSecret === 'invite-url' ? 'Copied' : 'Copy link'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pendingJoins.length > 0 && (
+            <div
+              data-testid="settings-pending-helper-joins"
+              className="space-y-1.5 rounded-xl border border-amber-300/80 bg-amber-50/70 p-2.5 text-xs dark:border-amber-700/60 dark:bg-amber-950/30"
+            >
+              <div className="font-semibold text-amber-950 dark:text-amber-200">
+                Pending helper join requests ({pendingJoins.length})
+              </div>
+              {pendingJoins.map((req) => (
+                <div
+                  key={req.requestId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-2 dark:bg-[#0F141C]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                      {req.label} <span className="font-mono text-[10px] text-slate-500">({req.helperPrismId})</span>
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-slate-500">
+                      Scopes: {req.requestedScopes.join(', ')} · Mailbox: {req.helperIpnsMailbox}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleApproveHelperJoin(req.requestId)}
+                      className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-600"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRejectHelperJoin(req.requestId)}
+                      className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900/60 dark:bg-[#0F141C] dark:text-rose-300"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {authorizedHelpers.length > 0 && (
+            <ul className="space-y-1" data-testid="authorized-helpers-list">
+              {authorizedHelpers.map((helper) => (
+                <li
+                  key={helper.helperPrismId}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/40 px-2.5 py-1.5 text-[11px] dark:border-emerald-900/50 dark:bg-emerald-950/20"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                        {helper.label}
+                      </span>
+                      <span className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        {helper.helperPrismId}
+                      </span>
+                      <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        Authorized
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-slate-500">
+                      {helper.scopes.join(', ')} · {helper.helperIpnsMailbox}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRevokeAgent(helper.helperPrismId, helper.helperIpnsMailbox)}
+                    className="rounded border border-rose-200 px-2 py-0.5 text-[10px] font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300"
+                  >
+                    Revoke
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
 
           {freshAgentBundle && (
             <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/25">
@@ -947,7 +1146,7 @@ export const DeviceSyncSection: React.FC = () => {
                   {!agent.revokedAt && (
                     <button
                       type="button"
-                      onClick={() => handleRevokeAgent(agent.prismId)}
+                      onClick={() => void handleRevokeAgent(agent.prismId, agent.ipnsName)}
                       className="shrink-0 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
                     >
                       Revoke

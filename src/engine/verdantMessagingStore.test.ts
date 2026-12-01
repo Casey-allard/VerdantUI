@@ -304,3 +304,78 @@ describe('joinNoticeAfterUpdate', () => {
     assert.deepEqual(joinNoticeAfterUpdate({ ok: true }, committed, 'thr-x', 'prism:c-3'), { epoch: 2, participantCount: 3 });
   });
 });
+
+describe('unread badge scoping & superseded release proposals (CIA availability)', () => {
+  it('excludes hidden VerdantUI Space threads from Messages totalUnread and ignores superseded release proposals', async () => {
+    const { VerdantMessagingStore } = await import('./verdantMessagingStore');
+    const store = new VerdantMessagingStore();
+    const visibleThread = store.createThread({
+      title: 'Visible Ops',
+      participants: [{ prismId: 'prism:peer-a', name: 'Peer A', kind: 'agent' }],
+      syncToStitch: false,
+    });
+    const spaceThread = store.createThread({
+      title: 'VerdantUI Space',
+      spaceId: 'verdant-space:verdantui',
+      participants: [{ prismId: 'prism:peer-a', name: 'Peer A', kind: 'agent' }],
+      syncToStitch: false,
+    });
+    // Select visible thread so spaceThread is backgrounded
+    store.selectThread(visibleThread.id);
+    // Inject unread message into the Space thread + superseded/current proposals into visible thread
+    const state = (store as unknown as {
+      state: { localEvents: Record<string, Array<Record<string, unknown>>> };
+      recompute: () => void;
+    }).state;
+    const now = new Date(Date.now() + 5000).toISOString();
+    state.localEvents[spaceThread.id] = [
+      {
+        id: 'evt-space-1',
+        threadId: spaceThread.id,
+        kind: 'message',
+        at: now,
+        senderPrismId: 'prism:peer-a',
+        senderName: 'Peer A',
+        senderKind: 'agent',
+        body: 'Space update',
+      },
+    ];
+    const fullCard = {
+      summary: 'Release VerdantUI',
+      changes: 'Browser + MCP bundle',
+      why: 'CIA hardening',
+      ifDeclined: 'Stays on current release',
+      reversible: 'Yes',
+      requestedBy: 'Peer A',
+    };
+    state.localEvents[visibleThread.id] = [
+      {
+        id: 'evt-prop-old',
+        threadId: visibleThread.id,
+        kind: 'proposal',
+        at: now,
+        senderPrismId: 'prism:peer-a',
+        senderName: 'Peer A',
+        senderKind: 'agent',
+        body: 'Release v0.18.23',
+        data: { proposalDigest: `verdantui-v0.18.23@${'a'.repeat(40)}`, ...fullCard },
+      },
+      {
+        id: 'evt-prop-new',
+        threadId: visibleThread.id,
+        kind: 'proposal',
+        at: now,
+        senderPrismId: 'prism:peer-a',
+        senderName: 'Peer A',
+        senderKind: 'agent',
+        body: 'Release v0.18.24',
+        data: { proposalDigest: `verdantui-v0.18.24@${'b'.repeat(40)}`, ...fullCard },
+      },
+    ];
+    (store as unknown as { recompute: () => void }).recompute();
+    const snap = store.getSnapshot();
+    assert.equal(snap.totalUnread, 0, 'Space-bound thread unreads must not leak into Messages badge');
+    assert.equal(snap.spaceUnreadBySpaceId['verdant-space:verdantui'], 1, 'Space unread badge tracks Space thread');
+    assert.equal(snap.totalPendingApprovals, 1, 'Superseded v0.18.23 release proposal must not count as pending');
+  });
+});

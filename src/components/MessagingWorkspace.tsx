@@ -54,6 +54,7 @@ import {
   shouldPrefillOpenThink,
 } from '../engine/assistantAdapter';
 import { UNIFIED_VERDANT_SYSTEM_PROMPT } from '../engine/cognitiveObserver';
+import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 import {
   extractApprovalDetails,
   getVerdantMessagingStore,
@@ -255,6 +256,8 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
 }) => {
   const store = getVerdantMessagingStore();
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const stitchClient = getVerdantStitchSyncClient();
+  const stitchSnap = useSyncExternalStore(stitchClient.subscribe, stitchClient.getSnapshot);
   const engineState = useSyncExternalStore(
     (cb) => workerClient.subscribeStore(cb),
     () => workerClient.getState(),
@@ -1053,6 +1056,44 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
           )}
         </header>
       ) : null}
+
+      {/* Step 6-7: Incoming Helper Join Request Notification Banner */}
+      {stitchSnap.pendingJoinRequests.length > 0 && (
+        <div
+          data-testid="incoming-helper-join-banner"
+          className="border-b border-amber-300 bg-amber-50/95 px-4 py-2.5 text-xs text-amber-950 sm:px-6 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100"
+        >
+          <div className="mx-auto flex max-w-3xl flex-col gap-2">
+            {stitchSnap.pendingJoinRequests.map((req) => (
+              <div key={req.requestId} className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold">{req.label}</span>{' '}
+                  <span className="font-mono text-[11px] opacity-80">({req.helperPrismId})</span>{' '}
+                  accepted your helper invite and is requesting approval ({req.requestedScopes.join(', ')}).
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="approve-helper-join-btn"
+                    onClick={() => void stitchClient.approveHelperJoinRequest(req.requestId)}
+                    className="rounded-lg bg-[#0F5132] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+                  >
+                    Approve Join
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reject-helper-join-btn"
+                    onClick={() => stitchClient.rejectHelperJoinRequest(req.requestId)}
+                    className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-[#0F141C] dark:text-amber-100"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Incoming Address Book Invite Banner (adds ONLY to Contacts — zero automatic sharing) */}
       {snap.pendingContactInvite && (

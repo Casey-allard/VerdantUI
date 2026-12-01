@@ -147,6 +147,7 @@ export interface MessagingSnapshot {
   readonly helperGrants: readonly SignedPermissionGrant[];
   readonly totalUnread: number;
   readonly totalPendingApprovals: number;
+  readonly spaceUnreadBySpaceId: Readonly<Record<string, number>>;
 }
 
 export const VERDANT_LOCAL_ASSISTANT_PRISM_ID = 'prism:verdant-assistant';
@@ -583,23 +584,42 @@ export class VerdantMessagingStore {
   }
 
   private countPendingApprovals(events: readonly MessagingEvent[]): number {
+    const parseReleaseSemver = (digest: string): [number, number, number] | null => {
+      const m = /^verdantui-v(\d+)\.(\d+)\.(\d+)@/i.exec(digest);
+      return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+    };
+    const cmpSemver = (a: [number, number, number], b: [number, number, number]): number =>
+      a[0] !== b[0] ? a[0] - b[0] : a[1] !== b[1] ? a[1] - b[1] : a[2] - b[2];
+
     const decided = new Set<string>();
+    let latestReleaseSemver: [number, number, number] | null = null;
     for (const ev of events) {
-      if ((ev.kind === 'approval' || ev.kind === 'frame-update') && typeof ev.data?.proposalDigest === 'string') {
-        decided.add(ev.data.proposalDigest);
+      const d = typeof ev.data?.proposalDigest === 'string' ? ev.data.proposalDigest : null;
+      if (d) {
+        const sv = parseReleaseSemver(d);
+        if (sv && (!latestReleaseSemver || cmpSemver(sv, latestReleaseSemver) > 0)) {
+          latestReleaseSemver = sv;
+        }
+      }
+      if ((ev.kind === 'approval' || ev.kind === 'frame-update') && d) {
+        decided.add(d);
       }
     }
-    let pending = 0;
+    const seenPending = new Set<string>();
     for (const ev of events) {
       if (ev.kind === 'proposal') {
         const d = typeof ev.data?.proposalDigest === 'string' ? ev.data.proposalDigest : null;
-        if (!d) continue;
+        if (!d || seenPending.has(d)) continue;
         const isDecided = decided.has(d);
         if (isMachineOrPartialProposalEvent(ev, isDecided)) continue;
-        if (!isDecided) pending += 1;
+        if (isDecided) continue;
+        // Older release proposals superseded by a newer release version are no longer pending.
+        const sv = parseReleaseSemver(d);
+        if (sv && latestReleaseSemver && cmpSemver(sv, latestReleaseSemver) < 0) continue;
+        seenPending.add(d);
       }
     }
-    return pending;
+    return seenPending.size;
   }
 
   private countUnread(
@@ -706,8 +726,18 @@ export class VerdantMessagingStore {
     const activeRawEvents = activeThread ? rawEventsLookup.get(activeThread.id) ?? [] : [];
     const activeEvents = activeThread ? visibleEventsLookup.get(activeThread.id) ?? [] : [];
     const reactionsByEventId = aggregateReactions(activeRawEvents, localUser.prismId);
-    const totalPendingApprovals = threads.reduce((sum, t) => sum + t.unreadPendingApprovals, 0);
-    const totalUnread = threads.reduce((sum, t) => sum + t.unreadCount, 0);
+    // Threads assigned to VerdantUI Space live inside that Space view, not in the Messages list.
+    // Scope the Messages badge strictly to visible Messages threads so ghost counts never appear,
+    // and surface Space unreads on each Space entry instead.
+    const messageListThreads = threads.filter((t) => t.spaceId !== 'verdant-space:verdantui');
+    const totalPendingApprovals = messageListThreads.reduce((sum, t) => sum + t.unreadPendingApprovals, 0);
+    const totalUnread = messageListThreads.reduce((sum, t) => sum + t.unreadCount, 0);
+    const spaceUnreadBySpaceId: Record<string, number> = {};
+    for (const t of threads) {
+      if (!t.spaceId) continue;
+      const c = t.unreadCount + t.unreadPendingApprovals;
+      if (c > 0) spaceUnreadBySpaceId[t.spaceId] = (spaceUnreadBySpaceId[t.spaceId] ?? 0) + c;
+    }
     const inviteUrl =
       typeof window !== 'undefined' && this.stitchSnap?.connected
         ? getVerdantStitchSyncClient().getInviteUrl()
@@ -739,6 +769,7 @@ export class VerdantMessagingStore {
       helperGrants: this.state.helperGrants ?? [],
       totalUnread,
       totalPendingApprovals,
+      spaceUnreadBySpaceId,
     };
   }
 
@@ -1086,6 +1117,12 @@ export class VerdantMessagingStore {
     contact: MessagingContact,
   ): Promise<{ readonly ok: boolean; readonly epoch?: number; readonly error?: string; readonly noticeSent?: boolean }> {
     const now = new Date().toISOString();
+    if (getVerdantStitchSyncClient().isHelperRevoked(contact.prismId)) {
+      return {
+        ok: false,
+        error: `ERR_HELPER_REVOKED: ${contact.name} (${contact.prismId}) is revoked and cannot be re-admitted.`,
+      };
+    }
 
     // Live Stitch thread membership upgrade (1-way -> 2-way -> N-way with MLS epoch bump)
     const stitchTarget = this.stitchSnap?.threads.find((t) => t.id === threadId);
@@ -1415,6 +1452,7 @@ export class VerdantMessagingStore {
     if (!parsed || !parsed.ok) return false;
     const localUser = this.resolveLocalUser();
     if (parsed.card.uid === localUser.prismId) return false;
+    if (getVerdantStitchSyncClient().isHelperRevoked(parsed.card.uid)) return false;
     this.pendingContactInvite = parsed.card;
     this.recompute();
     return true;
@@ -1423,6 +1461,11 @@ export class VerdantMessagingStore {
   acceptPendingContactInvite(): MessagingContact | null {
     const card = this.pendingContactInvite;
     if (!card) return null;
+    if (getVerdantStitchSyncClient().isHelperRevoked(card.uid)) {
+      this.pendingContactInvite = null;
+      this.recompute();
+      return null;
+    }
     const contact = this.addContact({
       name: card.name.full,
       kind: card.kind,

@@ -39,6 +39,34 @@ import {
   type SealedChatEnvelopePayload,
   type SubstrateProfileRecord,
 } from './verdantEncryptedChat';
+import {
+  loadMintedAgentRecords,
+  saveMintedAgentRecords,
+  type AgentGrantScope,
+} from './verdantAgentIdentity';
+import {
+  HELPER_AUTHORIZATION_SCHEMA,
+  HELPER_JOIN_REQUEST_SCHEMA,
+  HELPER_REVOCATION_SCHEMA,
+  createHelperInviteLink,
+  createSignedHelperAuthorization,
+  createSignedHelperRevocation,
+  loadHelperAuthorizations,
+  loadHelperRevocations,
+  loadPendingHelperInvites,
+  loadPendingJoinRequests,
+  saveHelperAuthorizations,
+  saveHelperRevocations,
+  savePendingHelperInvites,
+  savePendingJoinRequests,
+  verifyHelperAuthorization,
+  verifyHelperJoinRequest,
+  verifyHelperRevocation,
+  type PendingHelperInviteRecord,
+  type SignedHelperAuthorization,
+  type SignedHelperJoinRequest,
+  type SignedHelperRevocation,
+} from './verdantHelperOnboarding';
 
 export type StitchThreadCardinality = 'self' | 'dyadic' | 'multi-party';
 export type StitchEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
@@ -129,6 +157,9 @@ export interface StitchRelayPayload {
   readonly threadId?: string;
   readonly spaceId?: string | null;
   readonly signal?: StitchKernelSignal;
+  readonly helperRevocation?: SignedHelperRevocation;
+  readonly helperAuthorization?: SignedHelperAuthorization;
+  readonly helperJoinRequest?: SignedHelperJoinRequest;
 }
 
 /**
@@ -172,6 +203,9 @@ export interface StitchSyncSnapshot {
   readonly threadSpaceMap: Readonly<Record<string, string>>;
   readonly lastFrameUpdate: StitchThreadEvent | null;
   readonly heldDrafts: readonly StitchHeldDraft[];
+  readonly pendingJoinRequests: readonly SignedHelperJoinRequest[];
+  readonly helperAuthorizations: readonly SignedHelperAuthorization[];
+  readonly revokedHelpers: readonly SignedHelperRevocation[];
   readonly refusedCount: number;
   readonly lastRefusal: string | null;
   readonly error: string | null;
@@ -222,6 +256,17 @@ export function rememberMailbox(prismId: string, mailbox: string): void {
     localStorage.setItem(REMEMBERED_MAILBOXES_KEY, JSON.stringify(Object.fromEntries(m)));
   } catch {
     // storage unavailable: profiles and roster hints still apply
+  }
+}
+
+export function forgetMailbox(prismId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const m = rememberedMailboxes();
+    if (!m.delete(prismId)) return;
+    localStorage.setItem(REMEMBERED_MAILBOXES_KEY, JSON.stringify(Object.fromEntries(m)));
+  } catch {
+    // storage unavailable
   }
 }
 
@@ -413,18 +458,45 @@ async function signPayload(identity: PrismInstanceIdentity, payload: Uint8Array)
 }
 
 /**
- * Membership changes only from a member: a thread record is accepted only from one of its own
- * participants, and an update only from a participant of the record already held.
+ * Membership changes only from an authorized owner/member, and never involving a revoked helper
+ * (LexLean: `non_owner_cannot_mutate_roster`, `revoked_target_never_readmitted`):
+ *   - A revoked Prism ID can never sign a thread record or be present/re-admitted in its roster.
+ *   - A thread record must be signed by a participant of the held record (or of the new record).
+ *   - On any thread with a human participant, an agent helper cannot unilaterally add or remove
+ *     members — only a human owner/member can mutate membership.
  */
 export function threadRecordRefusal(
-  held: { readonly participants: readonly { readonly prismId: string }[] } | undefined,
-  incoming: { readonly id: string; readonly participants: readonly { readonly prismId: string }[] },
+  held: { readonly participants: readonly { readonly prismId: string; readonly kind?: string }[] } | undefined,
+  incoming: { readonly id: string; readonly participants: readonly { readonly prismId: string; readonly kind?: string }[] },
   envelopeSender: string,
+  revokedPrismIds?: ReadonlySet<string>,
 ): string | null {
+  if (revokedPrismIds && revokedPrismIds.size > 0) {
+    if (revokedPrismIds.has(envelopeSender)) {
+      return `refused ERR_HELPER_REVOKED: ${envelopeSender} is revoked and cannot update ${incoming.id}`;
+    }
+    const revokedMember = incoming.participants.find((p) => revokedPrismIds.has(p.prismId));
+    if (revokedMember) {
+      return `refused ERR_REVOKED_MEMBER_READMISSION: ${revokedMember.prismId} is revoked and cannot be admitted to ${incoming.id}`;
+    }
+  }
   const authorizedBy = held ?? incoming;
-  return authorizedBy.participants.some((p) => p.prismId === envelopeSender)
-    ? null
-    : `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${incoming.id}`;
+  const senderEntry = authorizedBy.participants.find((p) => p.prismId === envelopeSender);
+  if (!senderEntry) {
+    return `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${incoming.id}`;
+  }
+  if (held) {
+    const heldIds = new Set(held.participants.map((p) => p.prismId));
+    const incomingIds = new Set(incoming.participants.map((p) => p.prismId));
+    const membershipChanged =
+      heldIds.size !== incomingIds.size ||
+      [...incomingIds].some((id) => !heldIds.has(id));
+    const heldHasHuman = held.participants.some((p) => p.kind === 'human');
+    if (membershipChanged && heldHasHuman && senderEntry.kind === 'agent') {
+      return `refused ERR_UNAUTHORIZED_ROSTER_MUTATION: agent ${envelopeSender} cannot mutate membership of human-owned thread ${incoming.id}`;
+    }
+  }
+  return null;
 }
 
 export class VerdantStitchSyncClient {
@@ -459,6 +531,15 @@ export class VerdantStitchSyncClient {
   private eventsMap = new Map<string, StitchThreadEvent[]>();
   private spacePoliciesMap = new Map<string, StitchSpacePolicy>();
   private threadSpaceMap = new Map<string, string>();
+  private revokedHelpersMap = new Map<string, SignedHelperRevocation>(
+    loadHelperRevocations().map((r) => [r.targetPrismId, r]),
+  );
+  private pendingJoinRequestsMap = new Map<string, SignedHelperJoinRequest>(
+    loadPendingJoinRequests().map((r) => [r.requestId, r]),
+  );
+  private helperAuthorizationsMap = new Map<string, SignedHelperAuthorization>(
+    loadHelperAuthorizations().map((a) => [a.helperPrismId, a]),
+  );
   private ingestQueue: Promise<void> = Promise.resolve();
   private started = false;
 
@@ -480,6 +561,9 @@ export class VerdantStitchSyncClient {
     threadSpaceMap: {},
     lastFrameUpdate: null,
     heldDrafts: [],
+    pendingJoinRequests: loadPendingJoinRequests(),
+    helperAuthorizations: loadHelperAuthorizations(),
+    revokedHelpers: loadHelperRevocations(),
     refusedCount: 0,
     lastRefusal: null,
     error: null,
@@ -553,6 +637,9 @@ export class VerdantStitchSyncClient {
       eventsByThread: eventsObj,
       spacePolicies: spacePoliciesObj,
       threadSpaceMap: threadSpaceObj,
+      pendingJoinRequests: Array.from(this.pendingJoinRequestsMap.values()),
+      helperAuthorizations: Array.from(this.helperAuthorizationsMap.values()),
+      revokedHelpers: Array.from(this.revokedHelpersMap.values()),
     };
     for (const l of this.listeners) {
       try {
@@ -563,14 +650,41 @@ export class VerdantStitchSyncClient {
     }
   }
 
-  /** Mailboxes of the other participants in threads this browser is a member of. */
+  /** Set of all revoked helper Prism IDs (verified signed revocations + legacy Settings revocations). */
+  getRevokedPrismIds(): Set<string> {
+    const out = new Set<string>(this.revokedHelpersMap.keys());
+    for (const rec of loadMintedAgentRecords()) {
+      if (rec.revokedAt) out.add(rec.prismId);
+    }
+    return out;
+  }
+
+  isHelperRevoked(prismId: string): boolean {
+    return this.getRevokedPrismIds().has(prismId);
+  }
+
+  /** Mailboxes of active one-time helper invites awaiting a join request (Step 6). */
+  private pendingInviteDropMailboxes(): string[] {
+    const now = Date.now();
+    const out: string[] = [];
+    for (const inv of loadPendingHelperInvites()) {
+      if (inv.status !== 'pending') continue;
+      if (Date.parse(inv.expiresAt) <= now) continue;
+      if (IPNS_NAME_RE.test(inv.joinDropIpnsName)) out.push(inv.joinDropIpnsName);
+    }
+    return out;
+  }
+
+  /** Mailboxes of the other (non-revoked) participants in threads this browser is a member of. */
   private memberMailboxes(): string[] {
     const me = new Set([this.identity?.prismId, ...(this.bootedRoot?.linked ?? [])].filter(Boolean) as string[]);
+    const revoked = this.getRevokedPrismIds();
     const out: string[] = [];
     for (const t of this.threadsMap.values()) {
       if (!t.participants.some((p) => me.has(p.prismId))) continue;
       for (const p of t.participants) {
         if (me.has(p.prismId)) continue;
+        if (revoked.has(p.prismId)) continue;
         // A member's mailbox comes from their profile, else from the mailbox this device followed
         // for them before, else from the roster's hint: losing a profile never stops following them.
         const fromProfile = this.peerProfilesMap.get(p.prismId)?.ipnsMailbox;
@@ -765,11 +879,23 @@ export class VerdantStitchSyncClient {
     } else {
       this.ipnsMailbox.setReadGateways(readGateways);
     }
-    // A browser follows only mailboxes it was given (an invite or share) and the mailboxes of
-    // people it already shares a thread with. No person is followed by default.
+    // A browser follows only mailboxes it was given (an invite or share), active invite drop
+    // mailboxes awaiting a helper join request, and the mailboxes of non-revoked thread peers.
+    const revokedMailboxes = new Set<string>(
+      Array.from(this.revokedHelpersMap.values())
+        .map((r) => r.targetIpnsMailbox)
+        .filter((x): x is string => Boolean(x)),
+    );
+    for (const rec of loadMintedAgentRecords()) {
+      if (rec.revokedAt && rec.ipnsName) revokedMailboxes.add(rec.ipnsName);
+    }
     const configuredPeers = [
-      ...new Set([...(this.activeConfig?.ipnsPeerMailboxes ?? []), ...this.memberMailboxes()]),
-    ];
+      ...new Set([
+        ...(this.activeConfig?.ipnsPeerMailboxes ?? []),
+        ...this.memberMailboxes(),
+        ...this.pendingInviteDropMailboxes(),
+      ]),
+    ].filter((mb) => !revokedMailboxes.has(mb));
     // Always include our own local mailbox so the user's own sent history is recovered on refresh!
     const selfIpns = this.ipnsMailbox.getLocalIpnsName() ?? this.snapshot.localIpnsName;
     const peers =
@@ -849,7 +975,12 @@ export class VerdantStitchSyncClient {
         return;
       }
       if ((rp.type === 'verdant/thread-created/1' || rp.type === 'verdant/thread-updated/1') && rp.thread?.id) {
-        const reason = threadRecordRefusal(this.threadsMap.get(rp.thread.id), rp.thread, envelope.senderPrismId);
+        const reason = threadRecordRefusal(
+          this.threadsMap.get(rp.thread.id),
+          rp.thread,
+          envelope.senderPrismId,
+          this.getRevokedPrismIds(),
+        );
         if (reason) {
           this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
           return;
@@ -891,7 +1022,7 @@ export class VerdantStitchSyncClient {
     });
     for (const item of deferredEvents) {
       const ev = item.payload.event;
-      if (ev && !this.threadsMap.has(ev.threadId)) {
+      if (ev && !this.threadsMap.has(ev.threadId) && !this.getRevokedPrismIds().has(ev.senderPrismId)) {
         // Materialize thread metadata for cryptographically verified legacy IPNS events
         // whose original thread-created predated IPNS retention (strict signature verified right after!)
         const senderParticipants: StitchParticipant[] = [
@@ -919,32 +1050,9 @@ export class VerdantStitchSyncClient {
         if (preCheck.ok) {
           this.threadsMap.set(ev.threadId, synthetic);
         }
-      } else if (ev) {
-        const cur = this.threadsMap.get(ev.threadId);
-        if (cur && !cur.participants.some((p) => p.prismId === ev.senderPrismId)) {
-          // Verify signature first before adding verified IPNS mailbox participant
-          const candidate: StitchThread = {
-            ...cur,
-            participants: [
-              ...cur.participants,
-              {
-                prismId: ev.senderPrismId,
-                kind: ev.senderKind,
-                label: this.peersMap.get(ev.senderPrismId)?.label ?? ev.senderPrismId,
-              },
-            ],
-          };
-          const preCheck = await verifyStitchThreadEvent({
-            event: ev,
-            thread: candidate,
-            pinnedKeys: this.pinnedKeys,
-            humanHandleAliases: this.humanHandleAliases,
-          });
-          if (preCheck.ok) {
-            this.threadsMap.set(ev.threadId, candidate);
-          }
-        }
       }
+      // Never auto-admit a non-member or revoked sender into an existing thread just because
+      // they posted an event: membership changes come solely from authorized thread records.
       await this.ingestRelayMessage(item.payload);
       ingested += 1;
     }
@@ -1615,8 +1723,84 @@ export class VerdantStitchSyncClient {
    * (public for deterministic unit testing of forged/tampered/non-member refusals).
    */
   async ingestRelayMessage(payload: StitchRelayPayload): Promise<{ readonly accepted: boolean; readonly reason?: string }> {
+    const revokedIds = this.getRevokedPrismIds();
+
+    if (payload.type === HELPER_REVOCATION_SCHEMA && payload.helperRevocation?.targetPrismId) {
+      const rev = payload.helperRevocation;
+      const myPub = this.identity?.publicKeyJwk;
+      const verdict = await verifyHelperRevocation({
+        revocation: rev,
+        trustedOwnerKeys: myPub ? [{ x: myPub.x, y: myPub.y }] : undefined,
+      });
+      if (!verdict.ok) {
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: verdict.reason });
+        return { accepted: false, reason: verdict.reason };
+      }
+      this.revokedHelpersMap.set(rev.targetPrismId, rev);
+      saveHelperRevocations(Array.from(this.revokedHelpersMap.values()));
+      this.helperAuthorizationsMap.delete(rev.targetPrismId);
+      saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
+      this.peerProfilesMap.delete(rev.targetPrismId);
+      this.peersMap.delete(rev.targetPrismId);
+      forgetMailbox(rev.targetPrismId);
+      for (const [reqId, req] of this.pendingJoinRequestsMap.entries()) {
+        if (req.helperPrismId === rev.targetPrismId) this.pendingJoinRequestsMap.delete(reqId);
+      }
+      savePendingJoinRequests(Array.from(this.pendingJoinRequestsMap.values()));
+      this.emit();
+      return { accepted: true };
+    }
+
+    if (payload.type === HELPER_JOIN_REQUEST_SCHEMA && payload.helperJoinRequest?.requestId) {
+      const req = payload.helperJoinRequest;
+      const invites = loadPendingHelperInvites();
+      const matchingInvite = invites.find((i) => i.inviteId === req.inviteId) ?? null;
+      if (!matchingInvite) {
+        const reason = `ERR_UNKNOWN_HELPER_INVITE: invite ${req.inviteId} not issued by this owner`;
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
+      const verdict = await verifyHelperJoinRequest({
+        request: req,
+        activeInvite: matchingInvite,
+        revokedPrismIds: revokedIds,
+      });
+      if (!verdict.ok) {
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: verdict.reason });
+        return { accepted: false, reason: verdict.reason };
+      }
+      if (!this.pendingJoinRequestsMap.has(req.requestId)) {
+        this.pendingJoinRequestsMap.set(req.requestId, req);
+        savePendingJoinRequests(Array.from(this.pendingJoinRequestsMap.values()));
+        this.emit();
+      }
+      return { accepted: true };
+    }
+
+    if (payload.type === HELPER_AUTHORIZATION_SCHEMA && payload.helperAuthorization?.helperPrismId) {
+      const authz = payload.helperAuthorization;
+      const verdict = await verifyHelperAuthorization({
+        authz,
+        revokedPrismIds: revokedIds,
+      });
+      if (!verdict.ok) {
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: verdict.reason });
+        return { accepted: false, reason: verdict.reason };
+      }
+      this.helperAuthorizationsMap.set(authz.helperPrismId, authz);
+      saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
+      rememberMailbox(authz.helperPrismId, authz.helperIpnsMailbox);
+      this.emit();
+      return { accepted: true };
+    }
+
     if (payload.type === SUBSTRATE_PROFILE_SCHEMA && payload.profile?.prismId) {
       const prof = payload.profile;
+      if (revokedIds.has(prof.prismId)) {
+        const reason = `refused ERR_HELPER_REVOKED: substrate profile for revoked helper ${prof.prismId}`;
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
       const thumb = p256KeyThumbprint(prof.publicKeyJwk);
       const existingPin = this.pinnedKeys.get(prof.prismId);
       if (existingPin && thumb && existingPin !== thumb) {
@@ -1699,6 +1883,12 @@ export class VerdantStitchSyncClient {
       (payload.type === 'verdant/thread-created/1' || payload.type === 'verdant/thread-updated/1') &&
       payload.thread?.id
     ) {
+      const revokedInRoster = payload.thread.participants.find((p) => revokedIds.has(p.prismId));
+      if (revokedInRoster) {
+        const reason = `refused ERR_REVOKED_MEMBER_READMISSION: ${revokedInRoster.prismId} is revoked and cannot be admitted to ${payload.thread.id}`;
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
       const existing = this.threadsMap.get(payload.thread.id);
       if (
         !existing ||
@@ -1713,6 +1903,11 @@ export class VerdantStitchSyncClient {
     }
     if (payload.type === 'verdant/thread-event/1' && payload.event?.threadId) {
       const ev = payload.event;
+      if (revokedIds.has(ev.senderPrismId)) {
+        const reason = `refused ERR_HELPER_REVOKED: event ${ev.id} from revoked helper ${ev.senderPrismId}`;
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
       const thread = this.threadsMap.get(ev.threadId);
       const verdict = await verifyStitchThreadEvent({
         event: ev,
@@ -1890,6 +2085,194 @@ export class VerdantStitchSyncClient {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Send failed.' };
     }
+  }
+
+  /** Step 1: Owner generates a one-time signed helper invite link (zero owner private keys). */
+  async createHelperInvite(params: {
+    readonly label: string;
+    readonly scopes?: readonly AgentGrantScope[];
+    readonly releaseSourceUrl?: string;
+    readonly expectedMcpSha256?: string;
+    readonly baseUrl?: string;
+  }): Promise<{ readonly url: string; readonly record: PendingHelperInviteRecord }> {
+    const cfg = this.snapshot.config;
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const ownerIpnsMailbox = this.ipnsMailbox?.getLocalIpnsName() ?? this.snapshot.localIpnsName;
+    if (!ownerIpnsMailbox) {
+      throw new Error('Local IPNS mailbox is not initialized yet.');
+    }
+    const baseUrl =
+      params.baseUrl ??
+      (typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : 'https://afflom.github.io/VerdantUI/');
+    const releaseSourceUrl = params.releaseSourceUrl ?? baseUrl;
+    const { url, record } = await createHelperInviteLink({
+      ownerIdentity,
+      ownerIpnsMailbox,
+      ownerHpkePublicKey: this.bootedRoot?.keys.hpke?.x,
+      label: params.label,
+      scopes: params.scopes,
+      releaseSourceUrl,
+      expectedMcpSha256: params.expectedMcpSha256,
+      baseUrl,
+    });
+    const existing = loadPendingHelperInvites().filter((i) => i.inviteId !== record.inviteId);
+    savePendingHelperInvites([record, ...existing]);
+    this.emit();
+    void this.pollIpnsMailboxesNow().catch(() => {});
+    return { url, record };
+  }
+
+  /** Step 7: Owner explicitly approves a pending helper join request and publishes authorization. */
+  async approveHelperJoinRequest(
+    requestId: string,
+    scopes?: readonly AgentGrantScope[],
+  ): Promise<{ readonly ok: boolean; readonly authorization?: SignedHelperAuthorization; readonly error?: string }> {
+    const req = this.pendingJoinRequestsMap.get(requestId);
+    if (!req) return { ok: false, error: 'Join request not found.' };
+    const revokedIds = this.getRevokedPrismIds();
+    if (revokedIds.has(req.helperPrismId)) {
+      return { ok: false, error: `ERR_HELPER_REVOKED: ${req.helperPrismId} is revoked.` };
+    }
+    const invites = loadPendingHelperInvites();
+    const inv = invites.find((i) => i.inviteId === req.inviteId);
+    if (!inv || inv.status !== 'pending') {
+      return { ok: false, error: 'Invite is no longer pending (already used, rejected, or revoked).' };
+    }
+    const cfg = this.snapshot.config;
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const authorization = await createSignedHelperAuthorization({
+      ownerIdentity,
+      joinRequest: req,
+      scopes: scopes ?? req.requestedScopes,
+      revokedPrismIds: revokedIds,
+    });
+    const now = new Date().toISOString();
+    savePendingHelperInvites(
+      invites.map((i) =>
+        i.inviteId === req.inviteId
+          ? { ...i, status: 'approved', consumedAt: now, helperPrismId: req.helperPrismId }
+          : i,
+      ),
+    );
+    this.pendingJoinRequestsMap.delete(requestId);
+    savePendingJoinRequests(Array.from(this.pendingJoinRequestsMap.values()));
+    this.helperAuthorizationsMap.set(authorization.helperPrismId, authorization);
+    saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
+    rememberMailbox(authorization.helperPrismId, authorization.helperIpnsMailbox);
+    const pub = await this.publishToTransports(cfg, ownerIdentity, {
+      type: HELPER_AUTHORIZATION_SCHEMA,
+      helperAuthorization: authorization,
+    });
+    if (!pub.ok) {
+      return { ok: false, error: pub.error ?? 'Could not publish helper authorization.' };
+    }
+    this.emit();
+    void this.pollIpnsMailboxesNow().catch(() => {});
+    return { ok: true, authorization };
+  }
+
+  /** Reject a pending helper join request and consume its invite so it cannot be replayed. */
+  rejectHelperJoinRequest(requestId: string): void {
+    const req = this.pendingJoinRequestsMap.get(requestId);
+    if (!req) return;
+    const now = new Date().toISOString();
+    const invites = loadPendingHelperInvites();
+    savePendingHelperInvites(
+      invites.map((i) =>
+        i.inviteId === req.inviteId ? { ...i, status: 'rejected', consumedAt: now } : i,
+      ),
+    );
+    this.pendingJoinRequestsMap.delete(requestId);
+    savePendingJoinRequests(Array.from(this.pendingJoinRequestsMap.values()));
+    this.emit();
+  }
+
+  /**
+   * Cryptographic helper revocation:
+   *   1. Signs & publishes `verdant/helper-revocation/1` on the owner's IPNS mailbox.
+   *   2. Persists revocation locally & marks any legacy minted record revoked.
+   *   3. Purges profile, authorization, pending join requests, and mailbox follow.
+   *   4. Evicts the revoked helper from every active thread (bumping `mlsEpoch`).
+   */
+  async revokeHelper(params: {
+    readonly targetPrismId: string;
+    readonly targetIpnsMailbox?: string;
+    readonly reason?: string;
+  }): Promise<{ readonly ok: boolean; readonly revocation?: SignedHelperRevocation; readonly evictedThreads: number; readonly error?: string }> {
+    const cfg = this.snapshot.config;
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const resolvedMailbox =
+      params.targetIpnsMailbox ??
+      this.peerProfilesMap.get(params.targetPrismId)?.ipnsMailbox ??
+      this.helperAuthorizationsMap.get(params.targetPrismId)?.helperIpnsMailbox ??
+      rememberedMailboxes().get(params.targetPrismId);
+
+    const revocation = await createSignedHelperRevocation({
+      ownerIdentity,
+      targetPrismId: params.targetPrismId,
+      targetIpnsMailbox: resolvedMailbox,
+      reason: params.reason ?? 'Revoked by owner',
+    });
+
+    this.revokedHelpersMap.set(revocation.targetPrismId, revocation);
+    saveHelperRevocations(Array.from(this.revokedHelpersMap.values()));
+    this.helperAuthorizationsMap.delete(revocation.targetPrismId);
+    saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
+    this.peerProfilesMap.delete(revocation.targetPrismId);
+    this.peersMap.delete(revocation.targetPrismId);
+    forgetMailbox(revocation.targetPrismId);
+
+    // Sync legacy minted-agent records and pending invites
+    const legacy = loadMintedAgentRecords();
+    if (legacy.some((a) => a.prismId === revocation.targetPrismId && !a.revokedAt)) {
+      saveMintedAgentRecords(
+        legacy.map((a) =>
+          a.prismId === revocation.targetPrismId ? { ...a, revokedAt: revocation.revokedAt } : a,
+        ),
+      );
+    }
+    const invites = loadPendingHelperInvites();
+    if (invites.some((i) => i.helperPrismId === revocation.targetPrismId && i.status !== 'revoked')) {
+      savePendingHelperInvites(
+        invites.map((i) =>
+          i.helperPrismId === revocation.targetPrismId ? { ...i, status: 'revoked' } : i,
+        ),
+      );
+    }
+    for (const [reqId, req] of this.pendingJoinRequestsMap.entries()) {
+      if (req.helperPrismId === revocation.targetPrismId) this.pendingJoinRequestsMap.delete(reqId);
+    }
+    savePendingJoinRequests(Array.from(this.pendingJoinRequestsMap.values()));
+
+    // Publish signed revocation to Owner's IPNS mailbox so every peer & MCP enforces it
+    await this.publishToTransports(cfg, ownerIdentity, {
+      type: HELPER_REVOCATION_SCHEMA,
+      helperRevocation: revocation,
+    });
+
+    // Evict revoked helper from every thread where owner is a participant (MLS epoch++ for forward secrecy)
+    const me = new Set([ownerIdentity.prismId, ...(this.bootedRoot?.linked ?? [])]);
+    let evictedThreads = 0;
+    const now = new Date().toISOString();
+    for (const thread of Array.from(this.threadsMap.values())) {
+      if (!thread.participants.some((p) => me.has(p.prismId))) continue;
+      if (!thread.participants.some((p) => p.prismId === revocation.targetPrismId)) continue;
+      const remaining = thread.participants.filter((p) => p.prismId !== revocation.targetPrismId);
+      const nextThread: StitchThread = {
+        ...thread,
+        cardinality: remaining.length <= 1 ? 'self' : remaining.length === 2 ? 'dyadic' : 'multi-party',
+        mlsEpoch: thread.mlsEpoch + 1,
+        participants: this.withMailboxHints(remaining),
+        updatedAt: now,
+      };
+      const res = await this.updateThread(nextThread);
+      if (res.ok) evictedThreads += 1;
+    }
+
+    this.emit();
+    return { ok: true, revocation, evictedThreads };
   }
 }
 

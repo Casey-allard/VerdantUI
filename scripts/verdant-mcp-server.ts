@@ -58,8 +58,17 @@ import {
 import { blake3Digest, canonicalJson } from '../src/engine/studioGeneratorCatalog';
 import {
   p256KeyThumbprint,
+  threadRecordRefusal,
   verifyStitchThreadEvent,
 } from '../src/engine/verdantStitchSync';
+import {
+  HELPER_AUTHORIZATION_SCHEMA,
+  HELPER_REVOCATION_SCHEMA,
+  verifyHelperAuthorization,
+  verifyHelperRevocation,
+  type SignedHelperAuthorization,
+  type SignedHelperRevocation,
+} from '../src/engine/verdantHelperOnboarding';
 import {
   createSignedEnvelopeV2,
   verifyEnvelopeV2,
@@ -1826,7 +1835,45 @@ export class VerdantMcpRuntime {
         }
         return;
       }
+      if (msg?.type === HELPER_REVOCATION_SCHEMA && (msg as { helperRevocation?: SignedHelperRevocation }).helperRevocation?.targetPrismId) {
+        const rev = (msg as { helperRevocation: SignedHelperRevocation }).helperRevocation;
+        const trustedOwners = this.trustedOwnerKeysForHelpers();
+        const verdict = await verifyHelperRevocation({ revocation: rev, trustedOwnerKeys: trustedOwners });
+        if (!verdict.ok) {
+          refused.push({ eventId: `revocation:${rev.targetPrismId}`, reason: verdict.reason });
+          return;
+        }
+        this.recordVerifiedHelperRevocation(rev);
+        ingested += 1;
+        return;
+      }
+      if (msg?.type === HELPER_AUTHORIZATION_SCHEMA && (msg as { helperAuthorization?: SignedHelperAuthorization }).helperAuthorization?.helperPrismId) {
+        const authz = (msg as { helperAuthorization: SignedHelperAuthorization }).helperAuthorization;
+        const trustedOwners = this.trustedOwnerKeysForHelpers();
+        const matchingOwner = trustedOwners.find(
+          (k) => k.x === authz.ownerPublicKeyJwk?.x && k.y === authz.ownerPublicKeyJwk?.y,
+        );
+        const verdict = await verifyHelperAuthorization({
+          authz,
+          expectedOwnerKey: matchingOwner ?? { x: '__untrusted__', y: '__untrusted__' },
+          revokedPrismIds: this.getRevokedHelperPrismIds(),
+        });
+        if (!verdict.ok) {
+          refused.push({ eventId: `authz:${authz.helperPrismId}`, reason: verdict.reason });
+          return;
+        }
+        this.recordVerifiedHelperAuthorization(authz);
+        ingested += 1;
+        return;
+      }
       if (msg?.type === SUBSTRATE_PROFILE_SCHEMA && msg.profile?.prismId) {
+        if (this.getRevokedHelperPrismIds().has(msg.profile.prismId)) {
+          refused.push({
+            eventId: `profile:${msg.profile.prismId}`,
+            reason: `refused ERR_HELPER_REVOKED: profile for revoked helper ${msg.profile.prismId}`,
+          });
+          return;
+        }
         this.getStudioAdapter().storePeerProfile(msg.profile);
         return;
       }
@@ -1835,14 +1882,14 @@ export class VerdantMcpRuntime {
         msg.thread?.id
       ) {
         const p = join(this.threadsDir, `${msg.thread.id}.json`);
-        // Membership changes only from a member: a record must come from one of its own
-        // participants, and an update from a participant of the record this node already holds.
-        const held = existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord) : null;
-        const authorizedBy = held ?? msg.thread;
-        if (!authorizedBy.participants?.some((q) => q.prismId === envelopeSender)) {
+        // Membership changes only from an authorized owner/member, and never involving a revoked helper
+        // (LexLean: non_owner_cannot_mutate_roster, revoked_target_never_readmitted).
+        const held = existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord) : undefined;
+        const refusal = threadRecordRefusal(held, msg.thread, envelopeSender, this.getRevokedHelperPrismIds());
+        if (refusal) {
           refused.push({
             eventId: `thread:${msg.thread.id}`,
-            reason: `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${msg.thread.id}`,
+            reason: refusal,
           });
           return;
         }
@@ -1866,6 +1913,13 @@ export class VerdantMcpRuntime {
           }
         }
       } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
+        if (this.getRevokedHelperPrismIds().has(msg.event.senderPrismId)) {
+          refused.push({
+            eventId: msg.event.id ?? 'event',
+            reason: `refused ERR_HELPER_REVOKED: sender ${msg.event.senderPrismId} is revoked`,
+          });
+          return;
+        }
         const thrPath = join(this.threadsDir, `${msg.event.threadId}.json`);
         let threadRec = existsSync(thrPath)
           ? (JSON.parse(readFileSync(thrPath, 'utf8')) as UniversalThreadRecord)
@@ -3099,6 +3153,80 @@ export class VerdantMcpRuntime {
     return (event as { readonly id?: string }).id ?? null;
   }
 
+  private trustedOwnerKeysForHelpers(): Array<{ readonly x?: string; readonly y?: string }> {
+    const keys: Array<{ readonly x?: string; readonly y?: string }> = RELEASE_STEWARD_KEYS.map((k) => ({
+      x: k.publicKeyXY[0],
+      y: k.publicKeyXY[1],
+    }));
+    const pendingPath = join(this.dataDir, 'pending-helper-join.json');
+    if (existsSync(pendingPath)) {
+      try {
+        const pending = JSON.parse(readFileSync(pendingPath, 'utf8')) as {
+          ownerPublicKeyJwk?: JsonWebKey;
+        };
+        if (pending.ownerPublicKeyJwk?.x && pending.ownerPublicKeyJwk?.y) {
+          keys.push({ x: pending.ownerPublicKeyJwk.x, y: pending.ownerPublicKeyJwk.y });
+        }
+      } catch {
+        // Ignore corrupt pending join file
+      }
+    }
+    return keys;
+  }
+
+  getRevokedHelperPrismIds(): Set<string> {
+    const path = join(this.dataDir, 'helper-revocations.json');
+    if (!existsSync(path)) return new Set();
+    try {
+      const list = JSON.parse(readFileSync(path, 'utf8')) as SignedHelperRevocation[];
+      return new Set(Array.isArray(list) ? list.map((r) => r.targetPrismId).filter(Boolean) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  private recordVerifiedHelperRevocation(rev: SignedHelperRevocation): void {
+    const path = join(this.dataDir, 'helper-revocations.json');
+    const cur: SignedHelperRevocation[] = existsSync(path)
+      ? (JSON.parse(readFileSync(path, 'utf8')) as SignedHelperRevocation[])
+      : [];
+    const next = [...cur.filter((r) => r.targetPrismId !== rev.targetPrismId), rev];
+    writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
+  }
+
+  private recordVerifiedHelperAuthorization(authz: SignedHelperAuthorization): void {
+    if (this.identity && authz.helperPrismId === this.identity.prismId) {
+      writeFileSync(join(this.dataDir, 'helper-authorization.json'), `${JSON.stringify(authz, null, 2)}\n`);
+    }
+  }
+
+  private assertLocalHelperAuthorized(toolName: string, localPrismId: string): void {
+    // LexLean theorem: revocation_dominates_helper_access
+    if (this.getRevokedHelperPrismIds().has(localPrismId)) {
+      throw new Error(
+        `refused ERR_HELPER_REVOKED: helper ${localPrismId} has been revoked by the owner and cannot run ${toolName}`,
+      );
+    }
+    // Step 8: helpers onboarded via a join invite cannot run privileged tools until owner approves
+    const readOnlyTools = new Set([
+      'verdant_thread_poll',
+      'verdant_thread_list',
+      'verdant_thread_event',
+      'verdant_custody_status',
+      'verdant_push_profile',
+      'verdant_push_inbox',
+    ]);
+    if (readOnlyTools.has(toolName)) return;
+    const pendingPath = join(this.dataDir, 'pending-helper-join.json');
+    if (!existsSync(pendingPath)) return;
+    const authzPath = join(this.dataDir, 'helper-authorization.json');
+    if (!existsSync(authzPath)) {
+      throw new Error(
+        `refused ERR_HELPER_AWAITING_OWNER_APPROVAL: helper ${localPrismId} has not received owner-signed authorization yet`,
+      );
+    }
+  }
+
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<{
     readonly content: readonly [{ readonly type: 'text'; readonly text: string }];
     readonly isError: boolean;
@@ -3111,6 +3239,7 @@ export class VerdantMcpRuntime {
       attributes: { 'mcp.tool': name },
     });
     try {
+      this.assertLocalHelperAuthorized(name, id.prismId);
       let out: unknown;
       switch (name) {
         case 'verdant_identity_sync':

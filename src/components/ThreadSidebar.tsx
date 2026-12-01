@@ -408,7 +408,15 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
                   data-testid="sidebar-verdantui-space"
                 >
                   <Pin className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                  <span className="truncate">{VERDANT_UI_SPACE_NAME}</span>
+                  <span className="min-w-0 flex-1 truncate">{VERDANT_UI_SPACE_NAME}</span>
+                  {(messagingSnap.spaceUnreadBySpaceId[VERDANT_UI_SPACE_ID] ?? 0) > 0 && (
+                    <span
+                      data-testid="sidebar-verdantui-space-unread"
+                      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-bold text-white"
+                    >
+                      {messagingSnap.spaceUnreadBySpaceId[VERDANT_UI_SPACE_ID]}
+                    </span>
+                  )}
                 </button>
               )}
               {spaces.length === 0 && !verdantUiPinned ? (
