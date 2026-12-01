@@ -1,0 +1,24 @@
+{
+  "schema": "verdant/thread-event/1",
+  "threadId": "thr-ea625339b348",
+  "kind": "approval",
+  "at": "2026-12-01T02:35:39.609Z",
+  "senderPrismId": "prism:afflom-27bcb0c3",
+  "senderKind": "human",
+  "mlsEpoch": 10,
+  "body": "Approved",
+  "data": {
+    "proposalDigest": "verdantui-v0.18.25@9a2ead30183ec50c89368c90f61d500f39166ecc+mcp.sha256-fdec67273eabc75fba73ca6b9194c791c261e3d1915afa7d778e0d6eb961c2ee",
+    "decision": "grant"
+  },
+  "id": "evt-de74279c2f58",
+  "digest": "blake3:de74279c2f580b099005edf7e1c786f9b87703fa9dfd05d6eaa4f4963e3f8b55",
+  "signatureHex": "875641f5fc624cd0297b4b8c4f69bbe1b9697c59f7e3732463b3e83b7a3a2edcbf4abbbc95eae1deca048a3a2f41231ed1f1bdf26f7be796232ee7a7991acf24",
+  "publicKeyJwk": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I",
+    "y": "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4",
+    "ext": true
+  }
+}
