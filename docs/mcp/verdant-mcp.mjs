@@ -3894,7 +3894,7 @@ async function verifyOwnerGrant(ev, owners, expectedDigest) {
     body: ev.body,
     ...ev.data !== void 0 ? { data: ev.data } : {}
   };
-  const digest = `blake3:${blake3(te10.encode(jcs(unsigned)))}`;
+  const digest = `blake3:${blake3(te12.encode(jcs(unsigned)))}`;
   if (ev.digest !== digest) return { ok: false, reason: "digest mismatch" };
   if (ev.id !== `evt-${digest.slice(7, 19)}`) return { ok: false, reason: "id mismatch" };
   const hex3 = ev.signatureHex ?? "";
@@ -3911,16 +3911,16 @@ async function verifyOwnerGrant(ev, owners, expectedDigest) {
     { name: "ECDSA", hash: "SHA-256" },
     key,
     sig,
-    te10.encode(jcs({ ...unsigned, digest: ev.digest }))
+    te12.encode(jcs({ ...unsigned, digest: ev.digest }))
   );
   return valid ? { ok: true } : { ok: false, reason: "invalid signature" };
 }
-var MCP_GRANT_PATH, te10;
+var MCP_GRANT_PATH, te12;
 var init_verdant_mcp_release = __esm({
   "scripts/verdant-mcp-release.ts"() {
     init_history_envelope();
     MCP_GRANT_PATH = "mcp/release-grant.json";
-    te10 = new TextEncoder();
+    te12 = new TextEncoder();
   }
 });
 
@@ -4390,7 +4390,7 @@ function bytesToHex2(bytes) {
   }
   return out;
 }
-function hexToBytes2(hex3) {
+function hexToBytes3(hex3) {
   const clean = hex3.trim().toLowerCase();
   if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
     throw new Error("invalid hex encoding");
@@ -4452,7 +4452,7 @@ async function verifySignature(publicKeyJwk, digest, signatureHex) {
       false,
       ["verify"]
     );
-    const sigBytes = hexToBytes2(signatureHex);
+    const sigBytes = hexToBytes3(signatureHex);
     const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
     return await subtle2.verify(
       { name: "ECDSA", hash: "SHA-256" },
@@ -5765,8 +5765,126 @@ async function openChatPayload(params) {
   return JSON.parse(td3.decode(pt));
 }
 
-// src/engine/verdantStitchSync.ts
+// src/engine/verdantAgentIdentity.ts
+init_studioGeneratorCatalog();
+init_verdantOpenTransport();
 var te6 = new TextEncoder();
+
+// src/engine/verdantHelperOnboarding.ts
+init_studioGeneratorCatalog();
+init_verdantOpenTransport();
+var HELPER_AUTHORIZATION_SCHEMA = "verdant/helper-authorization/1";
+var HELPER_REVOCATION_SCHEMA = "verdant/helper-revocation/1";
+var te7 = new TextEncoder();
+function hexToBytes2(hex3) {
+  const clean = hex3.trim();
+  if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
+    throw new Error("Invalid hex signature");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+async function verifyDigestP256(publicKeyJwk, digest, signatureHex) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2 || !publicKeyJwk) return false;
+  try {
+    const key = await subtle2.importKey(
+      "jwk",
+      publicKeyJwk,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sig = hexToBytes2(signatureHex);
+    const sigArr = new Uint8Array(sig.byteLength);
+    sigArr.set(sig);
+    return await subtle2.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      sigArr,
+      te7.encode(digest)
+    );
+  } catch {
+    return false;
+  }
+}
+async function verifyHelperAuthorization(params) {
+  const a = params.authz;
+  if (!a || a.schema !== HELPER_AUTHORIZATION_SCHEMA) {
+    return { ok: false, reason: "ERR_INVALID_AUTHZ_SCHEMA" };
+  }
+  if (params.revokedPrismIds.has(a.helperPrismId)) {
+    return { ok: false, reason: `ERR_HELPER_REVOKED: ${a.helperPrismId} has been revoked` };
+  }
+  if (params.expectedHelperPrismId && a.helperPrismId !== params.expectedHelperPrismId) {
+    return { ok: false, reason: "ERR_AUTHZ_HELPER_MISMATCH" };
+  }
+  if (params.expectedOwnerKey && (a.ownerPublicKeyJwk?.x !== params.expectedOwnerKey.x || a.ownerPublicKeyJwk?.y !== params.expectedOwnerKey.y)) {
+    return { ok: false, reason: "ERR_AUTHZ_UNTRUSTED_OWNER_KEY" };
+  }
+  const unsigned = {
+    schema: a.schema,
+    grantId: a.grantId,
+    inviteId: a.inviteId,
+    ownerPrismId: a.ownerPrismId,
+    ownerPublicKeyJwk: a.ownerPublicKeyJwk,
+    helperPrismId: a.helperPrismId,
+    helperIpnsMailbox: a.helperIpnsMailbox,
+    helperPublicKeyJwk: a.helperPublicKeyJwk,
+    helperHpkePublicKey: a.helperHpkePublicKey,
+    label: a.label,
+    scopes: a.scopes,
+    issuedAt: a.issuedAt
+  };
+  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
+  if (expectedDigest !== a.digest) {
+    return { ok: false, reason: "ERR_AUTHZ_DIGEST_MISMATCH" };
+  }
+  const validSig = await verifyDigestP256(a.ownerPublicKeyJwk, a.digest, a.signatureHex);
+  if (!validSig) {
+    return { ok: false, reason: "ERR_AUTHZ_SIGNATURE_INVALID" };
+  }
+  return { ok: true };
+}
+async function verifyHelperRevocation(params) {
+  const r = params.revocation;
+  if (!r || r.schema !== HELPER_REVOCATION_SCHEMA || !r.targetPrismId) {
+    return { ok: false, reason: "ERR_INVALID_REVOCATION_SCHEMA" };
+  }
+  if (params.trustedOwnerKeys && params.trustedOwnerKeys.length > 0) {
+    const matchesOwner = params.trustedOwnerKeys.some(
+      (k) => k.x === r.ownerPublicKeyJwk?.x && k.y === r.ownerPublicKeyJwk?.y
+    );
+    if (!matchesOwner) {
+      return { ok: false, reason: "ERR_REVOCATION_UNTRUSTED_SIGNER" };
+    }
+  }
+  const unsigned = {
+    schema: r.schema,
+    revocationId: r.revocationId,
+    ownerPrismId: r.ownerPrismId,
+    ownerPublicKeyJwk: r.ownerPublicKeyJwk,
+    targetPrismId: r.targetPrismId,
+    ...r.targetIpnsMailbox ? { targetIpnsMailbox: r.targetIpnsMailbox } : {},
+    reason: r.reason,
+    revokedAt: r.revokedAt
+  };
+  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
+  if (expectedDigest !== r.digest) {
+    return { ok: false, reason: "ERR_REVOCATION_DIGEST_MISMATCH" };
+  }
+  const validSig = await verifyDigestP256(r.ownerPublicKeyJwk, r.digest, r.signatureHex);
+  if (!validSig) {
+    return { ok: false, reason: "ERR_REVOCATION_SIGNATURE_INVALID" };
+  }
+  return { ok: true };
+}
+
+// src/engine/verdantStitchSync.ts
+var te8 = new TextEncoder();
 function fromHex2(hex3) {
   if (typeof hex3 !== "string" || hex3.length === 0 || hex3.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex3)) {
     return null;
@@ -5857,7 +5975,7 @@ async function verifyStitchThreadEvent(params) {
       reason: `refused ERR_KEY_ORDER: locale-ambiguous key pair (${orderConflict[0]}, ${orderConflict[1]})`
     };
   }
-  const expectedDigest = `blake3:${blake3(te6.encode(jcs(unsigned)))}`;
+  const expectedDigest = `blake3:${blake3(te8.encode(jcs(unsigned)))}`;
   if (ev.digest !== expectedDigest) {
     return { ok: false, reason: `refused: BLAKE3 digest mismatch on ${ev.id}` };
   }
@@ -5881,7 +5999,7 @@ async function verifyStitchThreadEvent(params) {
       { name: "ECDSA", hash: "SHA-256" },
       verifyKey,
       new Uint8Array(sigBytes),
-      te6.encode(jcs({ ...unsigned, digest: ev.digest }))
+      te8.encode(jcs({ ...unsigned, digest: ev.digest }))
     );
     if (!valid) {
       return { ok: false, reason: `refused: invalid ECDSA P-256 signature on ${ev.id}` };
@@ -5893,6 +6011,32 @@ async function verifyStitchThreadEvent(params) {
     };
   }
   return { ok: true, keyThumbprint: thumb };
+}
+function threadRecordRefusal(held, incoming, envelopeSender, revokedPrismIds) {
+  if (revokedPrismIds && revokedPrismIds.size > 0) {
+    if (revokedPrismIds.has(envelopeSender)) {
+      return `refused ERR_HELPER_REVOKED: ${envelopeSender} is revoked and cannot update ${incoming.id}`;
+    }
+    const revokedMember = incoming.participants.find((p) => revokedPrismIds.has(p.prismId));
+    if (revokedMember) {
+      return `refused ERR_REVOKED_MEMBER_READMISSION: ${revokedMember.prismId} is revoked and cannot be admitted to ${incoming.id}`;
+    }
+  }
+  const authorizedBy = held ?? incoming;
+  const senderEntry = authorizedBy.participants.find((p) => p.prismId === envelopeSender);
+  if (!senderEntry) {
+    return `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${incoming.id}`;
+  }
+  if (held) {
+    const heldIds = new Set(held.participants.map((p) => p.prismId));
+    const incomingIds = new Set(incoming.participants.map((p) => p.prismId));
+    const membershipChanged = heldIds.size !== incomingIds.size || [...incomingIds].some((id) => !heldIds.has(id));
+    const heldHasHuman = held.participants.some((p) => p.kind === "human");
+    if (membershipChanged && heldHasHuman && senderEntry.kind === "agent") {
+      return `refused ERR_UNAUTHORIZED_ROSTER_MUTATION: agent ${envelopeSender} cannot mutate membership of human-owned thread ${incoming.id}`;
+    }
+  }
+  return null;
 }
 
 // scripts/verdant-mcp-server.ts
@@ -6864,7 +7008,7 @@ if (isEntryModule(import.meta.url, "verdant-webrtc-seeder")) {
 }
 
 // scripts/verdant-forge-bridge.ts
-var te7 = new TextEncoder();
+var te9 = new TextEncoder();
 var td4 = new TextDecoder();
 var HEX64_RE4 = /^[0-9a-f]{64}$/i;
 var NON_MAIN_BRANCH_RE = /^refs\/heads\/[a-z0-9][a-z0-9._-]*\/[a-z0-9._/-]+$/i;
@@ -7052,7 +7196,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
     return new Uint8Array(wasm.memory.buffer, ptr, len);
   }
   callWasm(wasm, fnName, json, payloads = [], args = []) {
-    const head = te7.encode(JSON.stringify(json));
+    const head = te9.encode(JSON.stringify(json));
     const total = 4 + head.length + payloads.reduce((sum, b) => sum + b.length, 0);
     const view = this.mem(wasm, wasm.vcs_request_reserve(total), total);
     new DataView(view.buffer, view.byteOffset, 4).setUint32(0, head.length, true);
@@ -7259,7 +7403,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
     if (put.bytes instanceof Uint8Array) {
       bytes = put.bytes;
     } else if (typeof put.bytes === "string") {
-      bytes = te7.encode(put.bytes);
+      bytes = te9.encode(put.bytes);
     } else if (typeof put.bytesBase64 === "string") {
       bytes = new Uint8Array(Buffer.from(put.bytesBase64, "base64"));
     } else if (typeof put.url === "string") {
@@ -8181,7 +8325,7 @@ async function runSelfTest() {
     capsuleKappa: studioKappa,
     branch: "refs/heads/test/selftest",
     from: "refs/heads/main",
-    puts: [{ path: "README.md", bytes: "test", sha256: sha256Hex2(te7.encode("test")) }],
+    puts: [{ path: "README.md", bytes: "test", sha256: sha256Hex2(te9.encode("test")) }],
     message: "gate refusal check",
     author: "Test <prism:test>"
   });
@@ -8307,7 +8451,7 @@ var Refusal3 = class extends Error {
 };
 var hex2 = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
 var sha2563 = async (b) => hex2(await globalThis.crypto.subtle.digest("SHA-256", b));
-var te8 = new TextEncoder();
+var te10 = new TextEncoder();
 var b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 var tools = [
   {
@@ -8415,7 +8559,7 @@ var summary = (e) => {
   const b = bodyOf(e);
   return { id: e.id, kind: e.kind, sender: e.senderPrismId, at: e.at, digest: e.digest, body: b.length > BODY_TRIM ? b.slice(0, BODY_TRIM) : b, bodyLength: b.length };
 };
-var bytesOf = (o) => te8.encode(JSON.stringify(o)).length;
+var bytesOf = (o) => te10.encode(JSON.stringify(o)).length;
 async function threadPoll(node, a) {
   const list = await node.threadEvents(a.threadId);
   if (!list) throw new Refusal3("ERR_UNKNOWN_THREAD", a.threadId + " is no thread this node holds");
@@ -8465,7 +8609,7 @@ async function threadEvent(node, a) {
 }
 
 // src/generated/studio/history-kappa.mjs
-var te9 = new TextEncoder();
+var te11 = new TextEncoder();
 
 // src/generated/studio/push-mcp-tools.json
 var push_mcp_tools_default = { tools: [
@@ -9884,7 +10028,7 @@ var MCP_LOG_SEVERITY = {
 var DEFAULT_DELEGATED_ROUTING_URL = "https://delegated-ipfs.dev";
 var VERDANT_UI_ORIGIN = "https://afflom.github.io";
 var DEFAULT_FOLLOWED_IPNS_MAILBOXES = [];
-var te11 = new TextEncoder();
+var te13 = new TextEncoder();
 function toHex3(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -10779,8 +10923,8 @@ var VerdantMcpRuntime = class {
 `);
       gistId = created.gistId;
     }
-    const syncHash = (await sha256Hex(te11.encode(`${gistId}:${user.login}:verdant-sync-v1`))).slice(0, 24);
-    const rendHash = (await sha256Hex(te11.encode(`${gistId}:${user.login}:verdant-rendezvous-v1`))).slice(0, 24);
+    const syncHash = (await sha256Hex(te13.encode(`${gistId}:${user.login}:verdant-sync-v1`))).slice(0, 24);
+    const rendHash = (await sha256Hex(te13.encode(`${gistId}:${user.login}:verdant-rendezvous-v1`))).slice(0, 24);
     const syncTopic = `prism-sync-${syncHash}`;
     const rendezvousTopic = `prism-rendezvous-${rendHash}`;
     const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -10795,7 +10939,7 @@ var VerdantMcpRuntime = class {
       rendezvousTopic,
       updatedAt
     };
-    const signatureHex = await signBytesEcdsa(id, te11.encode(canonicalJson2(unsignedDevice)));
+    const signatureHex = await signBytesEcdsa(id, te13.encode(canonicalJson2(unsignedDevice)));
     const selfRecord = { ...unsignedDevice, signatureHex };
     const priorDevices = Array.isArray(prevDoc?.devices) ? prevDoc.devices : [];
     const mergedDevices = [
@@ -10913,7 +11057,7 @@ var VerdantMcpRuntime = class {
       }
       let prevField;
       if (!opts?.unlinkPrev && prevState?.envelopeJson && prevState.sequence > 0) {
-        const prevRaw = te11.encode(prevState.envelopeJson);
+        const prevRaw = te13.encode(prevState.envelopeJson);
         const kpPrev = await createEd25519IpnsKeypair();
         const prevRec = await createSignedIpnsV2Record({
           privateKeyJwk: kpPrev.privateKeyJwk,
@@ -10949,8 +11093,8 @@ var VerdantMcpRuntime = class {
       });
       let env = await signEnv({ relayPayload });
       let envJson = JSON.stringify(env);
-      if (te11.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES) {
-        const payloadBytes = te11.encode(JSON.stringify(relayPayload));
+      if (te13.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES) {
+        const payloadBytes = te13.encode(JSON.stringify(relayPayload));
         const stored = await publishV2OnlyParts(this.delegatedRoutingUrl, payloadBytes, this.fetchImpl);
         env = await signEnv({
           relayPayloadRef: { sha256: stored.sha256, bytes: payloadBytes.byteLength, parts: stored.parts }
@@ -10959,7 +11103,7 @@ var VerdantMcpRuntime = class {
       }
       const rec = await createSignedIpnsV2Record({
         privateKeyJwk: mbKey.privateKeyJwk,
-        value: `/ipfs/${encodeIdentityCidV1(te11.encode(envJson))}`,
+        value: `/ipfs/${encodeIdentityCidV1(te13.encode(envJson))}`,
         sequence: nextSeq,
         ttlMs: 6e4,
         v2Only: true
@@ -10975,7 +11119,7 @@ var VerdantMcpRuntime = class {
       if (!putRes.ok) {
         this.emitLogAlert("warning", "verdant.mailbox", {
           uri: `verdant://mailbox/${mbKey.ipnsName}`,
-          reason: `head publish refused (HTTP ${putRes.status}, ${te11.encode(envJson).byteLength} B envelope)`
+          reason: `head publish refused (HTTP ${putRes.status}, ${te13.encode(envJson).byteLength} B envelope)`
         });
       }
       if (putRes.ok) {
@@ -11207,18 +11351,56 @@ var VerdantMcpRuntime = class {
         }
         return;
       }
+      if (msg?.type === HELPER_REVOCATION_SCHEMA && msg.helperRevocation?.targetPrismId) {
+        const rev = msg.helperRevocation;
+        const trustedOwners = this.trustedOwnerKeysForHelpers();
+        const verdict = await verifyHelperRevocation({ revocation: rev, trustedOwnerKeys: trustedOwners });
+        if (!verdict.ok) {
+          refused.push({ eventId: `revocation:${rev.targetPrismId}`, reason: verdict.reason });
+          return;
+        }
+        this.recordVerifiedHelperRevocation(rev);
+        ingested += 1;
+        return;
+      }
+      if (msg?.type === HELPER_AUTHORIZATION_SCHEMA && msg.helperAuthorization?.helperPrismId) {
+        const authz = msg.helperAuthorization;
+        const trustedOwners = this.trustedOwnerKeysForHelpers();
+        const matchingOwner = trustedOwners.find(
+          (k) => k.x === authz.ownerPublicKeyJwk?.x && k.y === authz.ownerPublicKeyJwk?.y
+        );
+        const verdict = await verifyHelperAuthorization({
+          authz,
+          expectedOwnerKey: matchingOwner ?? { x: "__untrusted__", y: "__untrusted__" },
+          revokedPrismIds: this.getRevokedHelperPrismIds()
+        });
+        if (!verdict.ok) {
+          refused.push({ eventId: `authz:${authz.helperPrismId}`, reason: verdict.reason });
+          return;
+        }
+        this.recordVerifiedHelperAuthorization(authz);
+        ingested += 1;
+        return;
+      }
       if (msg?.type === SUBSTRATE_PROFILE_SCHEMA && msg.profile?.prismId) {
+        if (this.getRevokedHelperPrismIds().has(msg.profile.prismId)) {
+          refused.push({
+            eventId: `profile:${msg.profile.prismId}`,
+            reason: `refused ERR_HELPER_REVOKED: profile for revoked helper ${msg.profile.prismId}`
+          });
+          return;
+        }
         this.getStudioAdapter().storePeerProfile(msg.profile);
         return;
       }
       if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1") && msg.thread?.id) {
         const p = join6(this.threadsDir, `${msg.thread.id}.json`);
-        const held = existsSync6(p) ? JSON.parse(readFileSync6(p, "utf8")) : null;
-        const authorizedBy = held ?? msg.thread;
-        if (!authorizedBy.participants?.some((q) => q.prismId === envelopeSender)) {
+        const held = existsSync6(p) ? JSON.parse(readFileSync6(p, "utf8")) : void 0;
+        const refusal = threadRecordRefusal(held, msg.thread, envelopeSender, this.getRevokedHelperPrismIds());
+        if (refusal) {
           refused.push({
             eventId: `thread:${msg.thread.id}`,
-            reason: `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${msg.thread.id}`
+            reason: refusal
           });
           return;
         }
@@ -11242,6 +11424,13 @@ var VerdantMcpRuntime = class {
           }
         }
       } else if (msg?.type === "verdant/thread-event/1" && msg.event?.threadId) {
+        if (this.getRevokedHelperPrismIds().has(msg.event.senderPrismId)) {
+          refused.push({
+            eventId: msg.event.id ?? "event",
+            reason: `refused ERR_HELPER_REVOKED: sender ${msg.event.senderPrismId} is revoked`
+          });
+          return;
+        }
         const thrPath = join6(this.threadsDir, `${msg.event.threadId}.json`);
         let threadRec = existsSync6(thrPath) ? JSON.parse(readFileSync6(thrPath, "utf8")) : void 0;
         const ev = msg.event;
@@ -11398,7 +11587,7 @@ var VerdantMcpRuntime = class {
       ...params.data ? { data: params.data } : {}
     };
     const digest = blake3Digest(canonicalJson2(unsigned));
-    const signatureHex = await signBytesEcdsa(id, te11.encode(canonicalJson2({ ...unsigned, digest })));
+    const signatureHex = await signBytesEcdsa(id, te13.encode(canonicalJson2({ ...unsigned, digest })));
     const event = {
       ...unsigned,
       id: `evt-${digest.slice(7, 19)}`,
@@ -11471,7 +11660,7 @@ var VerdantMcpRuntime = class {
           });
           continue;
         }
-        const capsuleBytes = te11.encode(
+        const capsuleBytes = te13.encode(
           canonicalJson2({
             schema: "verdant-mcp/promoted-prism/1",
             threadId: thread.id,
@@ -12273,6 +12462,70 @@ var VerdantMcpRuntime = class {
     });
     return event.id ?? null;
   }
+  trustedOwnerKeysForHelpers() {
+    const keys2 = RELEASE_STEWARD_KEYS.map((k) => ({
+      x: k.publicKeyXY[0],
+      y: k.publicKeyXY[1]
+    }));
+    const pendingPath = join6(this.dataDir, "pending-helper-join.json");
+    if (existsSync6(pendingPath)) {
+      try {
+        const pending = JSON.parse(readFileSync6(pendingPath, "utf8"));
+        if (pending.ownerPublicKeyJwk?.x && pending.ownerPublicKeyJwk?.y) {
+          keys2.push({ x: pending.ownerPublicKeyJwk.x, y: pending.ownerPublicKeyJwk.y });
+        }
+      } catch {
+      }
+    }
+    return keys2;
+  }
+  getRevokedHelperPrismIds() {
+    const path = join6(this.dataDir, "helper-revocations.json");
+    if (!existsSync6(path)) return /* @__PURE__ */ new Set();
+    try {
+      const list = JSON.parse(readFileSync6(path, "utf8"));
+      return new Set(Array.isArray(list) ? list.map((r) => r.targetPrismId).filter(Boolean) : []);
+    } catch {
+      return /* @__PURE__ */ new Set();
+    }
+  }
+  recordVerifiedHelperRevocation(rev) {
+    const path = join6(this.dataDir, "helper-revocations.json");
+    const cur = existsSync6(path) ? JSON.parse(readFileSync6(path, "utf8")) : [];
+    const next = [...cur.filter((r) => r.targetPrismId !== rev.targetPrismId), rev];
+    writeFileSync6(path, `${JSON.stringify(next, null, 2)}
+`);
+  }
+  recordVerifiedHelperAuthorization(authz) {
+    if (this.identity && authz.helperPrismId === this.identity.prismId) {
+      writeFileSync6(join6(this.dataDir, "helper-authorization.json"), `${JSON.stringify(authz, null, 2)}
+`);
+    }
+  }
+  assertLocalHelperAuthorized(toolName, localPrismId) {
+    if (this.getRevokedHelperPrismIds().has(localPrismId)) {
+      throw new Error(
+        `refused ERR_HELPER_REVOKED: helper ${localPrismId} has been revoked by the owner and cannot run ${toolName}`
+      );
+    }
+    const readOnlyTools = /* @__PURE__ */ new Set([
+      "verdant_thread_poll",
+      "verdant_thread_list",
+      "verdant_thread_event",
+      "verdant_custody_status",
+      "verdant_push_profile",
+      "verdant_push_inbox"
+    ]);
+    if (readOnlyTools.has(toolName)) return;
+    const pendingPath = join6(this.dataDir, "pending-helper-join.json");
+    if (!existsSync6(pendingPath)) return;
+    const authzPath = join6(this.dataDir, "helper-authorization.json");
+    if (!existsSync6(authzPath)) {
+      throw new Error(
+        `refused ERR_HELPER_AWAITING_OWNER_APPROVAL: helper ${localPrismId} has not received owner-signed authorization yet`
+      );
+    }
+  }
   async callTool(name, args = {}) {
     const id = await this.ensureInitialized();
     const span = this.bus.startSpan(`mcp.${name}`, {
@@ -12282,6 +12535,7 @@ var VerdantMcpRuntime = class {
       attributes: { "mcp.tool": name }
     });
     try {
+      this.assertLocalHelperAuthorized(name, id.prismId);
       let out;
       switch (name) {
         case "verdant_identity_sync":

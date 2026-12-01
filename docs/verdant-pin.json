@@ -1,7 +1,7 @@
 {
   "spec": "verdant/git-history-pin/2",
   "name": "stitch://verdant/verdant-ui",
-  "capsuleKappa": "41226ab9d2e1014f94a298e9a4a6d09bb93da8055b187da876a3415995fd38ef",
+  "capsuleKappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
   "capsuleByteLen": 18006,
   "dataShardsK": 4,
   "totalShardsN": 8,
@@ -20,21 +20,21 @@
     "kernel/shard-7.stch"
   ],
   "kernel": {
-    "kappa": "41226ab9d2e1014f94a298e9a4a6d09bb93da8055b187da876a3415995fd38ef",
-    "genesisKappa": "41226ab9d2e1014f94a298e9a4a6d09bb93da8055b187da876a3415995fd38ef",
+    "kappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
+    "genesisKappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
     "parent": null,
     "verification": {
-      "verifier": "41226ab9d2e1014f94a298e9a4a6d09bb93da8055b187da876a3415995fd38ef",
+      "verifier": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
       "verdict": "passed",
       "checks": [
         {
           "name": "prism-code-check",
-          "kappa": "c78d5ceba2dfa8147ecc025ef88d16bc0be0188854925004eca95d631ad05082",
+          "kappa": "268b75b3f4ed51f341e07de17a8c60318d7d6a58f51533f6ee88b7b19557fb9d",
           "verdict": "passed"
         },
         {
           "name": "stch2-parity-rebuild",
-          "kappa": "41226ab9d2e1014f94a298e9a4a6d09bb93da8055b187da876a3415995fd38ef",
+          "kappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
           "verdict": "passed"
         }
       ]

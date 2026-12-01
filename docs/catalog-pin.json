@@ -3,13 +3,13 @@
   "name": "stitch://verdant/verdant-ui/catalog",
   "kernel": {
     "name": "stitch://verdant/verdant-ui",
-    "capsuleKappa": "41226ab9d2e1014f94a298e9a4a6d09bb93da8055b187da876a3415995fd38ef",
+    "capsuleKappa": "593f7a67fc81f339ad927fc30debb6df930b1eaed306711101f5754320cb0591",
     "visibility": "shared"
   },
   "entries": [
     {
       "name": "stitch://verdant/verdant-ui/holo",
-      "capsuleKappa": "5d3995037553d38f634a0841c7664bf6498687f3d96afe755083f4dc591cdd43",
+      "capsuleKappa": "900b74f2255fd8c02e83ffb0c8044988288a450685c2bbdc29e8701b660884d2",
       "visibility": "shared"
     },
     {
