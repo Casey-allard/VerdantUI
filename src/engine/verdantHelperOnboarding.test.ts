@@ -183,6 +183,72 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
     assert.equal(vRev.ok, true, vRev.ok ? undefined : vRev.reason);
   });
 
+  it('publishes helper-authorization and helper-revocation to the owner IPNS mailbox via publishToTransports', async () => {
+    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const ownerMb = await createEd25519IpnsKeypair();
+    const helper = await createPrismIdentity({ slug: 'claude-2', carrier: 'local' });
+    const helperMb = await createEd25519IpnsKeypair();
+
+    const created = await createHelperInviteLink({
+      ownerIdentity: owner,
+      ownerIpnsMailbox: ownerMb.ipnsName,
+      label: 'claude-2',
+      scopes: ['chat'],
+      releaseSourceUrl: 'https://afflom.github.io/VerdantUI/',
+      baseUrl: 'https://afflom.github.io/VerdantUI/',
+    });
+    const parsed = await parseAndVerifyHelperInviteUrl(created.url);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) throw new Error('expected valid invite');
+
+    const joinReq = await createSignedHelperJoinRequest({
+      invite: parsed.payload.card,
+      helperIdentity: helper,
+      helperIpnsMailbox: helperMb.ipnsName,
+      helperHpkePublicKey: 'hpke-pub-x',
+    });
+    const authz = await createSignedHelperAuthorization({
+      ownerIdentity: owner,
+      joinRequest: joinReq,
+      revokedPrismIds: new Set(),
+    });
+    const revocation = await createSignedHelperRevocation({
+      ownerIdentity: owner,
+      targetPrismId: helper.prismId,
+      targetIpnsMailbox: helperMb.ipnsName,
+      reason: 'Revoked by test',
+    });
+
+    const publishedCalls: Array<{ destinationKeyId: string; payloadKind?: string; type?: string }> = [];
+    const client = new VerdantStitchSyncClient();
+    (client as unknown as { ipnsMailbox: unknown }).ipnsMailbox = {
+      publishEnvelope: async (
+        _id: unknown,
+        params: { destinationKeyId: string; payloadKind?: string; payload: { relayPayload?: { type?: string } } },
+      ) => {
+        publishedCalls.push({
+          destinationKeyId: params.destinationKeyId,
+          payloadKind: params.payloadKind,
+          type: params.payload.relayPayload?.type,
+        });
+        return { ipnsName: ownerMb.ipnsName, seq: publishedCalls.length, envelope: {} };
+      },
+    };
+
+    const pub = (client as unknown as {
+      publishToTransports: (cfg: null, id: typeof owner, payload: unknown) => Promise<{ ok: boolean }>;
+    }).publishToTransports.bind(client);
+
+    const rAuthz = await pub(null, owner, { type: HELPER_AUTHORIZATION_SCHEMA, helperAuthorization: authz });
+    const rRev = await pub(null, owner, { type: HELPER_REVOCATION_SCHEMA, helperRevocation: revocation });
+    assert.equal(rAuthz.ok, true);
+    assert.equal(rRev.ok, true);
+    assert.deepEqual(publishedCalls, [
+      { destinationKeyId: helper.prismId, payloadKind: 'catalog-pin', type: HELPER_AUTHORIZATION_SCHEMA },
+      { destinationKeyId: helper.prismId, payloadKind: 'catalog-pin', type: HELPER_REVOCATION_SCHEMA },
+    ]);
+  });
+
   it('enforces cryptographic revocation dominance across grants, joins, roster updates, and StitchSync ingest', async () => {
     const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
     const ownerMb = await createEd25519IpnsKeypair();

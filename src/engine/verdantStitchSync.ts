@@ -525,6 +525,7 @@ export class VerdantStitchSyncClient {
   private peerProfilesMap = new Map<string, SubstrateProfileRecord>();
   private archiveLoaded = false;
   private profilePublished = false;
+  private helperGrantsFlushed = false;
   private pinnedKeys = new Map<string, string>();
   private humanHandleAliases = new Map<string, Set<string>>();
   private threadsMap = new Map<string, StitchThread>();
@@ -1069,6 +1070,11 @@ export class VerdantStitchSyncClient {
     if (!this.profilePublished && this.bootedRoot?.keys.hpke?.x && anyOk) {
       void this.publishOwnProfile().catch(() => {});
     }
+    // Automatically flush any locally signed helper authorizations that were previously blocked from IPNS.
+    if (!this.helperGrantsFlushed && anyOk && this.helperAuthorizationsMap.size > 0) {
+      this.helperGrantsFlushed = true;
+      void this.flushUnpublishedHelperGrants().catch(() => {});
+    }
     return ingested;
   }
 
@@ -1478,11 +1484,14 @@ export class VerdantStitchSyncClient {
     }
 
     // 1. PRIMARY: Public-IPFS IPNS V2 mailbox publish (ciphertext-only when HPKE keys are held!)
-    if (
+    const isThreadTraffic =
       payload.type === 'verdant/thread-event/1' ||
       payload.type === 'verdant/thread-created/1' ||
-      payload.type === 'verdant/thread-updated/1'
-    ) {
+      payload.type === 'verdant/thread-updated/1';
+    const isHelperControl =
+      payload.type === HELPER_AUTHORIZATION_SCHEMA ||
+      payload.type === HELPER_REVOCATION_SCHEMA;
+    if (isThreadTraffic || isHelperControl) {
       if (!this.ipnsMailbox) {
         this.ipnsMailbox = new VerdantIpnsMailboxClient({
           routingUrl: cfg?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
@@ -1491,13 +1500,19 @@ export class VerdantStitchSyncClient {
       }
       // SECURITY: Never write the private syncTopic into a public IPNS record!
       const publicDestinationId =
-        (payload.type === 'verdant/thread-event/1' ? payload.event?.threadId : payload.thread?.id) ??
-        'verdant-public';
+        (payload.type === 'verdant/thread-event/1'
+          ? payload.event?.threadId
+          : payload.type === HELPER_AUTHORIZATION_SCHEMA
+            ? payload.helperAuthorization?.helperPrismId
+            : payload.type === HELPER_REVOCATION_SCHEMA
+              ? payload.helperRevocation?.targetPrismId
+              : payload.thread?.id) ?? 'verdant-public';
+      const envelopeKind = isHelperControl ? 'catalog-pin' : wirePayloadKind;
       tasks.push(
         this.ipnsMailbox
           .publishEnvelope(id, {
             destinationKeyId: publicDestinationId,
-            payloadKind: wirePayloadKind,
+            payloadKind: envelopeKind,
             payload: { relayPayload: wirePayload },
           })
           .then(() => ({ ok: true }))
@@ -2161,6 +2176,8 @@ export class VerdantStitchSyncClient {
     this.helperAuthorizationsMap.set(authorization.helperPrismId, authorization);
     saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
     rememberMailbox(authorization.helperPrismId, authorization.helperIpnsMailbox);
+    // Immediately update UI so the Join banner dismisses and Authorized Helpers updates right away.
+    this.emit();
     const pub = await this.publishToTransports(cfg, ownerIdentity, {
       type: HELPER_AUTHORIZATION_SCHEMA,
       helperAuthorization: authorization,
@@ -2168,9 +2185,48 @@ export class VerdantStitchSyncClient {
     if (!pub.ok) {
       return { ok: false, error: pub.error ?? 'Could not publish helper authorization.' };
     }
-    this.emit();
+    this.markHelperGrantPublished(authorization.grantId);
     void this.pollIpnsMailboxesNow().catch(() => {});
     return { ok: true, authorization };
+  }
+
+  private publishedHelperGrants(): Set<string> {
+    if (typeof window === 'undefined' || !window.localStorage) return new Set();
+    try {
+      const raw = JSON.parse(window.localStorage.getItem('verdant-ui:published-helper-grants:v1') || '[]');
+      return Array.isArray(raw) ? new Set(raw.filter((x): x is string => typeof x === 'string')) : new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  private markHelperGrantPublished(grantId: string): void {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      const s = this.publishedHelperGrants();
+      s.add(grantId);
+      window.localStorage.setItem('verdant-ui:published-helper-grants:v1', JSON.stringify([...s]));
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private async flushUnpublishedHelperGrants(): Promise<void> {
+    const cfg = this.snapshot.config;
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const published = this.publishedHelperGrants();
+    const revoked = this.getRevokedPrismIds();
+    for (const authz of this.helperAuthorizationsMap.values()) {
+      if (revoked.has(authz.helperPrismId)) continue;
+      if (published.has(authz.grantId)) continue;
+      const pub = await this.publishToTransports(cfg, ownerIdentity, {
+        type: HELPER_AUTHORIZATION_SCHEMA,
+        helperAuthorization: authz,
+      });
+      if (pub.ok) {
+        this.markHelperGrantPublished(authz.grantId);
+      }
+    }
   }
 
   /** Reject a pending helper join request and consume its invite so it cannot be replayed. */
