@@ -983,7 +983,7 @@ export const DeviceSyncSection: React.FC = () => {
                       {req.label} <span className="font-mono text-[10px] text-slate-500">({req.helperPrismId})</span>
                     </div>
                     <div className="truncate font-mono text-[10px] text-slate-500">
-                      Scopes: {req.requestedScopes.join(', ')} · Mailbox: {req.helperIpnsMailbox}
+                      Scopes: {req.scopes.join(', ')} · Mailbox: {req.helperIpnsMailbox}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">

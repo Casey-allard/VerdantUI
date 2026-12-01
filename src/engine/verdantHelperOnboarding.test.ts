@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createPrismIdentity } from './stitchKernelCustody';
+import { createSignedEnvelopeV2, verifyEnvelopeV2 } from './verdantEnvelopeV2';
 import { createEd25519IpnsKeypair } from './verdantOpenTransport';
 import {
+  HELPER_AUTHORIZATION_SCHEMA,
+  HELPER_JOIN_REQUEST_SCHEMA,
   HELPER_REVOCATION_SCHEMA,
   createHelperInviteLink,
   createSignedHelperAuthorization,
@@ -104,6 +107,80 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
       revokedPrismIds: revocations,
     });
     assert.equal(fakeOwnerCheck.ok, false);
+  });
+
+  it('wraps join request, authorization, and revocation in verdant/envelope/2 without ERR_KEY_ORDER', async () => {
+    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const ownerMb = await createEd25519IpnsKeypair();
+    const helper = await createPrismIdentity({ slug: 'claude-1', carrier: 'local' });
+    const helperMb = await createEd25519IpnsKeypair();
+
+    const created = await createHelperInviteLink({
+      ownerIdentity: owner,
+      ownerIpnsMailbox: ownerMb.ipnsName,
+      label: 'claude-1',
+      scopes: ['chat', 'propose-branch'],
+      releaseSourceUrl: 'https://afflom.github.io/VerdantUI/',
+      baseUrl: 'https://afflom.github.io/VerdantUI/',
+    });
+    const parsed = await parseAndVerifyHelperInviteUrl(created.url);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) throw new Error('expected valid invite');
+
+    const joinReq = await createSignedHelperJoinRequest({
+      invite: parsed.payload.card,
+      helperIdentity: helper,
+      helperIpnsMailbox: helperMb.ipnsName,
+      helperHpkePublicKey: 'helper-hpke-pub-x',
+    });
+    const authz = await createSignedHelperAuthorization({
+      ownerIdentity: owner,
+      joinRequest: joinReq,
+      revokedPrismIds: new Set(),
+    });
+    const revocation = await createSignedHelperRevocation({
+      ownerIdentity: owner,
+      targetPrismId: helper.prismId,
+      targetIpnsMailbox: helperMb.ipnsName,
+      reason: 'Rotated',
+    });
+
+    const joinEnv = await createSignedEnvelopeV2(helper, {
+      deliveryClass: 'persistent',
+      payloadKind: 'catalog-pin',
+      destinationKeyId: owner.prismId,
+      payload: {
+        ipnsMailbox: helperMb.ipnsName,
+        relayPayload: { type: HELPER_JOIN_REQUEST_SCHEMA, helperJoinRequest: joinReq },
+      },
+    });
+    const authzEnv = await createSignedEnvelopeV2(owner, {
+      deliveryClass: 'persistent',
+      payloadKind: 'catalog-pin',
+      destinationKeyId: helper.prismId,
+      payload: {
+        ipnsMailbox: ownerMb.ipnsName,
+        relayPayload: { type: HELPER_AUTHORIZATION_SCHEMA, helperAuthorization: authz },
+      },
+    });
+    const revEnv = await createSignedEnvelopeV2(owner, {
+      deliveryClass: 'persistent',
+      payloadKind: 'catalog-pin',
+      destinationKeyId: helper.prismId,
+      payload: {
+        ipnsMailbox: ownerMb.ipnsName,
+        relayPayload: { type: HELPER_REVOCATION_SCHEMA, helperRevocation: revocation },
+      },
+    });
+
+    const [vJoin, vAuthz, vRev] = await Promise.all([
+      verifyEnvelopeV2(joinEnv),
+      verifyEnvelopeV2(authzEnv),
+      verifyEnvelopeV2(revEnv),
+    ]);
+    assert.equal(vJoin.ok, true, vJoin.ok ? undefined : vJoin.reason);
+    assert.equal(vAuthz.ok, true, vAuthz.ok ? undefined : vAuthz.reason);
+    assert.equal(vRev.ok, true, vRev.ok ? undefined : vRev.reason);
   });
 
   it('enforces cryptographic revocation dominance across grants, joins, roster updates, and StitchSync ingest', async () => {

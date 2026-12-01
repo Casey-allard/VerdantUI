@@ -1069,7 +1069,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 <div className="min-w-0 flex-1">
                   <span className="font-semibold">{req.label}</span>{' '}
                   <span className="font-mono text-[11px] opacity-80">({req.helperPrismId})</span>{' '}
-                  accepted your helper invite and is requesting approval ({req.requestedScopes.join(', ')}).
+                  accepted your helper invite and is requesting approval ({req.scopes.join(', ')}).
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button

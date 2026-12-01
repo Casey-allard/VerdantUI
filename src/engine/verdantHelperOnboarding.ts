@@ -77,7 +77,7 @@ export interface SignedHelperJoinRequest {
   readonly helperPublicKeyJwk: JsonWebKey;
   readonly helperHpkePublicKey: string;
   readonly label: string;
-  readonly requestedScopes: readonly AgentGrantScope[];
+  readonly scopes: readonly AgentGrantScope[];
   readonly submittedAt: string;
   readonly digest: string;
   readonly signatureHex: string;
@@ -387,7 +387,7 @@ export async function createSignedHelperJoinRequest(params: {
     helperPublicKeyJwk: params.helperIdentity.publicKeyJwk,
     helperHpkePublicKey: params.helperHpkePublicKey,
     label: params.label?.trim() || params.invite.label,
-    requestedScopes: normalizeScopes(params.invite.scopes),
+    scopes: normalizeScopes(params.invite.scopes),
     submittedAt: new Date().toISOString(),
   };
   const digest = blake3Digest(canonicalJson(unsigned));
@@ -435,7 +435,7 @@ export async function verifyHelperJoinRequest(params: {
     helperPublicKeyJwk: req.helperPublicKeyJwk,
     helperHpkePublicKey: req.helperHpkePublicKey,
     label: req.label,
-    requestedScopes: req.requestedScopes,
+    scopes: req.scopes,
     submittedAt: req.submittedAt,
   };
   const expectedDigest = blake3Digest(canonicalJson(unsigned));
@@ -473,7 +473,7 @@ export async function createSignedHelperAuthorization(params: {
     helperPublicKeyJwk: params.joinRequest.helperPublicKeyJwk,
     helperHpkePublicKey: params.joinRequest.helperHpkePublicKey,
     label: params.joinRequest.label,
-    scopes: normalizeScopes(params.scopes ?? params.joinRequest.requestedScopes),
+    scopes: normalizeScopes(params.scopes ?? params.joinRequest.scopes),
     issuedAt: new Date().toISOString(),
   };
   const digest = blake3Digest(canonicalJson(unsigned));

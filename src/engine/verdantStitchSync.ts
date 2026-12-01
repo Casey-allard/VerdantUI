@@ -2145,7 +2145,7 @@ export class VerdantStitchSyncClient {
     const authorization = await createSignedHelperAuthorization({
       ownerIdentity,
       joinRequest: req,
-      scopes: scopes ?? req.requestedScopes,
+      scopes: scopes ?? req.scopes,
       revokedPrismIds: revokedIds,
     });
     const now = new Date().toISOString();
