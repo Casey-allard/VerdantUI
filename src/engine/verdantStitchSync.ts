@@ -234,6 +234,7 @@ function sameAudience(a: readonly string[], b: readonly string[]): boolean {
 }
 
 const IPNS_NAME_RE = /^k51[0-9a-z]{50,70}$/;
+const PUBLISHED_HELPER_REVOCATIONS_KEY = 'verdant-ui:published-helper-revocations:v1';
 const REMEMBERED_MAILBOXES_KEY = 'verdant_member_mailboxes_v1';
 
 /** Mailboxes this device has followed, by Prism ID. Kept apart from profiles so they survive a lost profile. */
@@ -526,6 +527,7 @@ export class VerdantStitchSyncClient {
   private archiveLoaded = false;
   private profilePublished = false;
   private helperGrantsFlushed = false;
+  private helperRevocationsFlushed = false;
   private pinnedKeys = new Map<string, string>();
   private humanHandleAliases = new Map<string, Set<string>>();
   private threadsMap = new Map<string, StitchThread>();
@@ -1080,10 +1082,13 @@ export class VerdantStitchSyncClient {
     const shouldPublishProfile = !this.profilePublished && Boolean(this.bootedRoot?.keys.hpke?.x) && anyOk;
     const shouldFlushGrants = !this.helperGrantsFlushed && anyOk && this.helperAuthorizationsMap.size > 0;
     if (shouldFlushGrants) this.helperGrantsFlushed = true;
-    if (shouldPublishProfile || shouldFlushGrants) {
+    const shouldFlushRevocations = !this.helperRevocationsFlushed && anyOk && this.revokedHelpersMap.size > 0;
+    if (shouldFlushRevocations) this.helperRevocationsFlushed = true;
+    if (shouldPublishProfile || shouldFlushGrants || shouldFlushRevocations) {
       void (async () => {
         if (shouldPublishProfile) await this.publishOwnProfile().catch(() => {});
         if (shouldFlushGrants) await this.flushUnpublishedHelperGrants().catch(() => {});
+        if (shouldFlushRevocations) await this.flushUnpublishedHelperRevocations().catch(() => {});
       })();
     }
     return ingested;
@@ -2274,6 +2279,48 @@ export class VerdantStitchSyncClient {
     }
   }
 
+  private publishedHelperRevocations(): Set<string> {
+    if (typeof window === 'undefined' || !window.localStorage) return new Set();
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(PUBLISHED_HELPER_REVOCATIONS_KEY) || '[]');
+      return Array.isArray(raw) ? new Set(raw.filter((x): x is string => typeof x === 'string')) : new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  private markHelperRevocationPublished(revocationId: string): void {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      const s = this.publishedHelperRevocations();
+      s.add(revocationId);
+      window.localStorage.setItem(PUBLISHED_HELPER_REVOCATIONS_KEY, JSON.stringify([...s]));
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  /**
+   * Re-publish owner-signed revocations that never reached the owner's mailbox (e.g. signed while
+   * v0.18.26 dropped `verdant/helper-revocation/1` from IPNS). Only revocations this owner signed
+   * are re-published; ones merely received from another owner are never re-broadcast as ours.
+   */
+  private async flushUnpublishedHelperRevocations(): Promise<void> {
+    const cfg = this.snapshot.config;
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const me = new Set([ownerIdentity.prismId, ...(this.bootedRoot?.linked ?? [])]);
+    const published = this.publishedHelperRevocations();
+    for (const rev of this.revokedHelpersMap.values()) {
+      if (!me.has(rev.ownerPrismId)) continue;
+      if (published.has(rev.revocationId)) continue;
+      const pub = await this.publishToTransports(cfg, ownerIdentity, {
+        type: HELPER_REVOCATION_SCHEMA,
+        helperRevocation: rev,
+      });
+      if (pub.ok) this.markHelperRevocationPublished(rev.revocationId);
+    }
+  }
+
   /** Reject a pending helper join request and consume its invite so it cannot be replayed. */
   rejectHelperJoinRequest(requestId: string): void {
     const req = this.pendingJoinRequestsMap.get(requestId);
@@ -2348,10 +2395,11 @@ export class VerdantStitchSyncClient {
     savePendingJoinRequests(Array.from(this.pendingJoinRequestsMap.values()));
 
     // Publish signed revocation to Owner's IPNS mailbox so every peer & MCP enforces it
-    await this.publishToTransports(cfg, ownerIdentity, {
+    const revPub = await this.publishToTransports(cfg, ownerIdentity, {
       type: HELPER_REVOCATION_SCHEMA,
       helperRevocation: revocation,
     });
+    if (revPub.ok) this.markHelperRevocationPublished(revocation.revocationId);
 
     // Evict revoked helper from every thread where owner is a participant (MLS epoch++ for forward secrecy)
     const me = new Set([ownerIdentity.prismId, ...(this.bootedRoot?.linked ?? [])]);

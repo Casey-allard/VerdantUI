@@ -142,17 +142,28 @@ export function actionableFor(proposals: readonly SpaceProposal[], viewer: strin
   );
 }
 
-/** The Space a thread belongs to, from its own signed events: any Space proposal or stewardship
- * event sent by a member places the thread in the VerdantUI Space. */
+/** The Space a thread belongs to, from its own signed events: a thread is a VerdantUI Space thread
+ * when it was founded as one, i.e. its first content event is a Space proposal or stewardship event.
+ *
+ * A Space event posted later into an existing conversation never moves that conversation out of
+ * the thread list: only the owner places an existing thread in a Space (explicit `threadSpaceMap`).
+ * Roster notices (frame-updates without a Space schema) are not content and are skipped. The
+ * founding event needs no current-membership check: ingest already refused events from non-members,
+ * and a founder later removed from the roster must not drop the Space's own thread out of the Space. */
 export const VERDANT_UI_SPACE = 'verdant-space:verdantui' as const;
 const SPACE_SCHEMA_PREFIXES = ['verdant-ui/space-proposal', 'verdant-ui/steward-'];
-export function spaceOfThreadEvents(events: readonly SpaceEvent[], members: readonly string[]): string | undefined {
-  return events.some((e) => {
-    const schema = (e.data as { schema?: unknown } | undefined)?.schema;
-    return typeof schema === 'string' && SPACE_SCHEMA_PREFIXES.some((p) => schema.startsWith(p)) && members.includes(e.senderPrismId);
-  })
-    ? VERDANT_UI_SPACE
-    : undefined;
+const spaceSchemaOf = (e: SpaceEvent): string | undefined => {
+  const schema = (e.data as { schema?: unknown } | undefined)?.schema;
+  return typeof schema === 'string' && SPACE_SCHEMA_PREFIXES.some((p) => schema.startsWith(p)) ? schema : undefined;
+};
+export function spaceOfThreadEvents(
+  events: readonly (SpaceEvent & { readonly kind?: string })[],
+  _members?: readonly string[],
+): string | undefined {
+  const founding = [...events]
+    .filter((e) => e.kind !== 'frame-update' || spaceSchemaOf(e) !== undefined)
+    .sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1))[0];
+  return founding && spaceSchemaOf(founding) ? VERDANT_UI_SPACE : undefined;
 }
 
 /** The VerdantUI Space appears in a viewer's Spaces list when they pinned it or belong to any of

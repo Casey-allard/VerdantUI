@@ -87,13 +87,50 @@ describe('VerdantUI Space proposals', () => {
 });
 
 describe('Space thread placement', () => {
-  it('a member-sent Space event places a thread in the VerdantUI Space; outsiders and plain chat do not', async () => {
+  const e = (id: string, at: string, sender: string, schema?: string, kind?: string) => ({
+    id,
+    senderPrismId: sender,
+    at: `2026-11-30T${at}Z`,
+    ...(kind ? { kind } : {}),
+    ...(schema ? { data: { schema } } : {}),
+  });
+
+  it('a thread founded with a Space event is a VerdantUI Space thread; plain chat is not', async () => {
     const { spaceOfThreadEvents, VERDANT_UI_SPACE } = await import('./verdantSpaceProposals');
-    const e = (sender: string, schema?: string) => ({ id: 'e', senderPrismId: sender, at: '2026-11-30T20:00:00Z', ...(schema ? { data: { schema } } : {}) });
-    assert.equal(spaceOfThreadEvents([e(C, SPACE_PROPOSAL_SCHEMA)], [C, G]), VERDANT_UI_SPACE);
-    assert.equal(spaceOfThreadEvents([e(C, 'verdant-ui/steward-bootstrap/1')], [C]), VERDANT_UI_SPACE);
-    assert.equal(spaceOfThreadEvents([e(M, SPACE_PROPOSAL_SCHEMA)], [C, G]), undefined);
-    assert.equal(spaceOfThreadEvents([e(C)], [C]), undefined);
+    assert.equal(spaceOfThreadEvents([e('a', '20:00:00', C, SPACE_PROPOSAL_SCHEMA)], [C, G]), VERDANT_UI_SPACE);
+    assert.equal(spaceOfThreadEvents([e('a', '20:00:00', C, 'verdant-ui/steward-bootstrap/1')], [C]), VERDANT_UI_SPACE);
+    assert.equal(spaceOfThreadEvents([e('a', '20:00:00', C)], [C]), undefined);
+    assert.equal(spaceOfThreadEvents([], [C]), undefined);
+  });
+
+  it('a Space proposal posted later into an existing conversation does not move it out of the thread list', async () => {
+    // Regression: claude-2 posted sp-declarative-admission-v3 into "Provisioning and Bootstrapping",
+    // and the whole thread vanished from Alex's Messages list into the VerdantUI Space.
+    const { spaceOfThreadEvents } = await import('./verdantSpaceProposals');
+    const chat = [
+      e('m1', '11:55:30', C, undefined, 'message'),
+      e('m2', '12:00:00', G, undefined, 'message'),
+      e('sp', '23:03:07', G, SPACE_PROPOSAL_SCHEMA, 'frame-update'),
+    ];
+    assert.equal(spaceOfThreadEvents(chat, [C, G]), undefined);
+    // Order of arrival must not matter: placement is by signed time.
+    assert.equal(spaceOfThreadEvents([...chat].reverse(), [C, G]), undefined);
+  });
+
+  it('roster notices before the first content event are skipped', async () => {
+    const { spaceOfThreadEvents, VERDANT_UI_SPACE } = await import('./verdantSpaceProposals');
+    const founded = [
+      e('j', '19:44:59', C, undefined, 'frame-update'),
+      e('sp', '19:45:18', C, SPACE_PROPOSAL_SCHEMA, 'frame-update'),
+      e('m', '20:09:21', G, undefined, 'message'),
+    ];
+    assert.equal(spaceOfThreadEvents(founded, [C, G]), VERDANT_UI_SPACE);
+  });
+
+  it('the Space thread stays in the Space after its founder is removed from the roster', async () => {
+    const { spaceOfThreadEvents, VERDANT_UI_SPACE } = await import('./verdantSpaceProposals');
+    const founded = [e('sp', '19:45:18', C, SPACE_PROPOSAL_SCHEMA, 'frame-update'), e('m', '20:09:21', G, undefined, 'message')];
+    assert.equal(spaceOfThreadEvents(founded, [G, X]), VERDANT_UI_SPACE);
   });
 });
 

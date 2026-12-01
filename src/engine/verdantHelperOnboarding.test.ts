@@ -251,6 +251,61 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
     ]);
   });
 
+  it('re-publishes an owner-signed revocation that never reached the mailbox, once, and never re-broadcasts a foreign one', async () => {
+    // Regression: Claude-1's revocation (hrev-bde190877eaa3f46) was signed while v0.18.26 dropped
+    // revocations from IPNS; it stayed on the owner's device and no other node enforced it.
+    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const otherOwner = await createPrismIdentity({ slug: 'someone-else', carrier: 'browser' });
+    const ownRev = await createSignedHelperRevocation({ ownerIdentity: owner, targetPrismId: 'prism:claude-1-4eb87d7d', reason: 'Revoked by owner from Settings' });
+    const foreignRev = await createSignedHelperRevocation({ ownerIdentity: otherOwner, targetPrismId: 'prism:x-1', reason: 'not ours' });
+
+    const store = new Map<string, string>();
+    const g = globalThis as { window?: unknown };
+    const prevWindow = g.window;
+    g.window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, String(v)),
+        removeItem: (k: string) => void store.delete(k),
+      },
+    };
+    try {
+      const sent: string[] = [];
+      let fail = true;
+      const client = new VerdantStitchSyncClient();
+      const c = client as unknown as {
+        revokedHelpersMap: Map<string, unknown>;
+        ensureIdentity: () => Promise<typeof owner>;
+        publishToTransports: (cfg: unknown, id: unknown, payload: { helperRevocation?: { revocationId: string } }) => Promise<{ ok: boolean }>;
+        flushUnpublishedHelperRevocations: () => Promise<void>;
+      };
+      c.revokedHelpersMap.set(ownRev.targetPrismId, ownRev);
+      c.revokedHelpersMap.set(foreignRev.targetPrismId, foreignRev);
+      c.ensureIdentity = async () => owner;
+      c.publishToTransports = async (_cfg, _id, payload) => {
+        sent.push(payload.helperRevocation!.revocationId);
+        return { ok: !fail };
+      };
+
+      // A failed publish is not marked, so the next flush retries it.
+      await c.flushUnpublishedHelperRevocations();
+      fail = false;
+      await c.flushUnpublishedHelperRevocations();
+      // Once published, it is never sent again (even after a reload of the same device storage).
+      await c.flushUnpublishedHelperRevocations();
+      const reloaded = new VerdantStitchSyncClient() as unknown as typeof c;
+      reloaded.revokedHelpersMap.set(ownRev.targetPrismId, ownRev);
+      reloaded.ensureIdentity = async () => owner;
+      reloaded.publishToTransports = c.publishToTransports;
+      await reloaded.flushUnpublishedHelperRevocations();
+
+      assert.deepEqual(sent, [ownRev.revocationId, ownRev.revocationId]);
+      assert.ok(!sent.includes(foreignRev.revocationId));
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+
   it('enforces cryptographic revocation dominance across grants, joins, roster updates, and StitchSync ingest', async () => {
     const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
     const ownerMb = await createEd25519IpnsKeypair();
