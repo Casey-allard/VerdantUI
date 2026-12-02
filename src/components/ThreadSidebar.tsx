@@ -157,11 +157,11 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col divide-y divide-slate-200 overflow-hidden dark:divide-slate-800">
+      <div className="flex min-h-0 flex-1 flex-col divide-y divide-slate-200 overflow-y-auto dark:divide-slate-800">
         {/* Section 1: Universal Messaging Threads (1-way, 2-way, N-way across H2H/H2M/M2M) */}
         <section
           aria-label="Messages"
-          className={`flex flex-col overflow-hidden p-3 ${threadsExpanded ? 'min-h-0 flex-1' : 'shrink-0'}`}
+          className={`flex flex-col overflow-hidden p-3 ${threadsExpanded ? 'min-h-[280px] flex-1' : 'shrink-0'}`}
         >
           <div className="mb-2 flex items-center justify-between">
             <button
@@ -247,7 +247,7 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
 
               <nav
                 aria-label="Conversation threads"
-                className="mt-2 flex-1 space-y-1 overflow-y-auto"
+                className="mt-2 min-h-[120px] flex-1 space-y-1 overflow-y-auto"
               >
                 {visibleThreads.length === 0 ? (
                   <p className="px-2 py-2 text-[11px] text-slate-400 dark:text-slate-500">
@@ -330,7 +330,7 @@ export const ThreadSidebar: FC<ThreadSidebarProps> = ({
         {/* Section 2: Spaces (each Space is a Verdant Prism) */}
         <section
           aria-label="Spaces"
-          className={`flex flex-col overflow-hidden p-3 ${spacesExpanded ? 'min-h-0 max-h-[34%] shrink-0' : 'shrink-0'}`}
+          className={`flex shrink-0 flex-col overflow-hidden p-3 ${spacesExpanded ? 'max-h-[240px]' : ''}`}
         >
           <div className="mb-2 flex items-center justify-between">
             <button

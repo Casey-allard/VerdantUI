@@ -4,8 +4,8 @@
  * Complete universal messaging platform (`DEC-025`) supporting:
  *   - 1-way (Notes to Self), 2-way (1:1), and N-way (Group) threads
  *   - Human-to-Human (H2H), Human-to-Helper (H2M), and Helper-to-Helper (M2M)
- *   - First-class Contacts directory where VerdantUI Assistant (on-device AI)
- *     and synced Verdant Agent contacts can be added to or removed from ANY thread
+ *   - First-class Contacts directory where human peers and synced helpers
+ *     can be added to or removed from ANY thread
  *   - Live synced threads (creation, participant add/remove, renaming, messages,
  *     decisions, inline proposals with Approve/Decline, reply-to quoting, emoji
  *     reactions, file/image attachments, rich inline formatting, and 1-click invite links)
@@ -26,7 +26,6 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import type { ThreadMessage } from '@assistant-ui/react';
 import {
   Bot,
   Check,
@@ -41,30 +40,21 @@ import {
   Search,
   Send,
   Sparkles,
-  Square,
   User,
   UserPlus,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
-import {
-  formatMessagesForLlama,
-  parseAssistantStreamParts,
-  shouldPrefillOpenThink,
-} from '../engine/assistantAdapter';
-import { UNIFIED_VERDANT_SYSTEM_PROMPT } from '../engine/cognitiveObserver';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 import {
   extractApprovalDetails,
   getVerdantMessagingStore,
   isMachineOrPartialProposalEvent,
-  VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   type ActorMatrix,
   type ContactDegree,
   type MessagingAttachment,
   type MessagingContact,
-  type MessagingEvent,
   type MessagingParticipant,
   type MessagingReplyReference,
   type MessagingThread,
@@ -208,42 +198,9 @@ function renderRichBody(body: string, isDarkBubble: boolean): ReactNode {
   return blocks;
 }
 
-function toAssistantThreadMessages(events: readonly MessagingEvent[]): ThreadMessage[] {
-  const out: ThreadMessage[] = [];
-  for (const ev of events) {
-    if (ev.kind !== 'message' && ev.kind !== 'decision') continue;
-    const isLocalAssistant = ev.senderPrismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID;
-    const role: 'user' | 'assistant' = isLocalAssistant ? 'assistant' : 'user';
-    const text =
-      role === 'user' && ev.senderName !== 'You' ? `${ev.senderName}: ${ev.body}` : ev.body;
-    out.push({
-      id: ev.id,
-      role,
-      createdAt: new Date(ev.at),
-      content: [{ type: 'text', text }],
-      ...(role === 'assistant'
-        ? {
-            status: { type: 'complete', reason: 'stop' },
-            metadata: {
-              unstable_state: null,
-              unstable_annotations: [],
-              unstable_data: [],
-              steps: [],
-              custom: {},
-            },
-          }
-        : {
-            attachments: [],
-            metadata: { custom: {} },
-          }),
-    } as ThreadMessage);
-  }
-  return out;
-}
-
 export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
-  workerClient,
-  onOpenSettings,
+  workerClient: _workerClient,
+  onOpenSettings: _onOpenSettings,
   spaces = [],
   onOpenSpace,
   newThreadModalOpen,
@@ -257,10 +214,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const stitchClient = getVerdantStitchSyncClient();
   const stitchSnap = useSyncExternalStore(stitchClient.subscribe, stitchClient.getSnapshot);
-  const engineState = useSyncExternalStore(
-    (cb) => workerClient.subscribeStore(cb),
-    () => workerClient.getState(),
-  );
 
   const [draft, setDraft] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -283,8 +236,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [threadSearchQuery, setThreadSearchQuery] = useState('');
-  const [streamingThreadId, setStreamingThreadId] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -418,10 +369,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
       )
     : filteredTimeline;
 
-  const hasLocalAssistant = Boolean(
-    activeThread?.participants.some((p) => p.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID),
-  );
-
   const availableContactsToAdd = activeThread
     ? snap.contacts.filter((c) => !activeThread.participants.some((p) => p.prismId === c.prismId))
     : [];
@@ -476,83 +423,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     }
   };
 
-  const runLocalAssistantReply = async (thread: MessagingThread) => {
-    const model = workerClient.getState().model;
-    if (!model) {
-      const consent = workerClient.getState().streamingConsent;
-      await store.publishAssistantMessage(
-        thread.id,
-        consent === 'paused'
-          ? 'On-device replies are currently paused in Offline-only mode. Open Settings → Content Streams to turn on streaming whenever you want replies.'
-          : 'VerdantUI Assistant is still warming up on your device. Please try again in a moment, or check Streams in the top bar.',
-      );
-      return;
-    }
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setStreamingThreadId(thread.id);
-    store.setStreamingAssistantDraft(thread.id, '…');
-
-    try {
-      const latestEvents = store.getSnapshot().activeEvents.filter((e) => !e.pending);
-      const history = toAssistantThreadMessages(latestEvents);
-      const participantSummary = thread.participants.map((p) => `${p.name} (${p.kind})`).join(', ');
-      const systemPrompt = `${UNIFIED_VERDANT_SYSTEM_PROMPT}\nYou are participating as the contact "VerdantUI Assistant" inside a ${thread.topology} messaging thread titled "${thread.title}" with participants: ${participantSummary}. Be concise, helpful, and conversational.`;
-      const promptMode = workerClient.getState().promptMode;
-      const prompt = formatMessagesForLlama(history, model, promptMode, systemPrompt, {
-        thinkingMode: 'off',
-      });
-      const startsInReasoning = shouldPrefillOpenThink(model, promptMode, 'off');
-
-      let raw = '';
-      for await (const chunk of workerClient.streamGenerate(
-        prompt,
-        controller.signal,
-        undefined,
-        thread.id,
-        undefined,
-        { partId: thread.id },
-      )) {
-        raw = chunk.accumulatedText;
-        const parts = parseAssistantStreamParts(raw, false, { startsInReasoning });
-        const visible = parts
-          .filter((p) => p.type === 'text')
-          .map((p) => p.text)
-          .join('')
-          .trim();
-        if (visible) {
-          store.setStreamingAssistantDraft(thread.id, visible);
-        }
-      }
-
-      const finalParts = parseAssistantStreamParts(raw, true, { startsInReasoning });
-      const finalText =
-        finalParts
-          .filter((p) => p.type === 'text')
-          .map((p) => p.text)
-          .join('')
-          .trim() || '(No response generated.)';
-
-      await store.publishAssistantMessage(thread.id, finalText);
-    } catch (err) {
-      if (controller.signal.aborted) {
-        await store.publishAssistantMessage(thread.id, 'Reply stopped.');
-      } else {
-        await store.publishAssistantMessage(
-          thread.id,
-          `Could not finish reply: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    } finally {
-      store.setStreamingAssistantDraft(thread.id, null);
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
-      setStreamingThreadId((cur) => (cur === thread.id ? null : cur));
-    }
-  };
-
   const handleSend = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!activeThread || (!draft.trim() && pendingAttachments.length === 0) || sending) return;
@@ -581,14 +451,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
       setErrorBanner(res.error ?? 'Could not send message.');
       setDraft(body);
       return;
-    }
-
-    // Invoke on-device VerdantUI Assistant whenever it is a participant in this thread (local OR live synced!)
-    if (
-      kind === 'message' &&
-      activeThread.participants.some((p) => p.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID)
-    ) {
-      void runLocalAssistantReply(activeThread);
     }
   };
 
@@ -678,7 +540,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
             ...(contact.handle ? { handle: contact.handle } : {}),
           },
         ],
-        syncToStitch: snap.stitchConnected && contact.prismId !== VERDANT_LOCAL_ASSISTANT_PRISM_ID,
+        syncToStitch: snap.stitchConnected,
       });
     }
     onCloseContactsModal();
@@ -1205,12 +1067,10 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 {normalizedMessageQuery
                   ? `No messages matched "${threadSearchQuery.trim()}".`
                   : activeThread.topology === '1-way'
-                  ? 'Private 1-way space. Add VerdantUI Assistant or any contact above whenever you want collaborators.'
+                  ? 'Private 1-way space. Add any contact above whenever you want collaborators.'
                   : activeThread.actorMatrix === 'M2M'
                     ? 'Helper-to-Helper thread ready for automated messages and approvals.'
-                    : hasLocalAssistant
-                      ? 'VerdantUI Assistant is in this thread and will reply on your device when you send a message.'
-                      : 'Send the first message below.'}
+                    : 'Send the first message below.'}
               </p>
             </div>
           ) : (
@@ -1572,24 +1432,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               </div>
             )}
 
-            {hasLocalAssistant && !engineState.model && (
-              <div className="mb-2 flex items-center justify-between rounded-lg bg-emerald-50/80 px-3 py-1.5 text-[11px] text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
-                <span>
-                  VerdantUI Assistant is in this thread.{' '}
-                  {engineState.streamingConsent === 'paused'
-                    ? 'On-device streaming is paused.'
-                    : 'Warming up on your device…'}
-                </span>
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="font-semibold underline hover:no-underline"
-                >
-                  Streams Settings
-                </button>
-              </div>
-            )}
-
             {replyingTo && (
               <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-xs text-emerald-950 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-100">
                 <div className="min-w-0">
@@ -1684,27 +1526,15 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 </div>
               </div>
 
-              {streamingThreadId === activeThread.id ? (
-                <button
-                  type="button"
-                  onClick={() => abortRef.current?.abort()}
-                  aria-label="Stop reply"
-                  className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900"
-                >
-                  <Square className="h-3.5 w-3.5" />
-                  <span>Stop</span>
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={(!draft.trim() && pendingAttachments.length === 0) || sending}
-                  data-testid="messaging-send-btn"
-                  className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[#0F5132] px-4 text-xs font-medium text-white hover:bg-[#0B3D25] disabled:opacity-40"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>Send</span>
-                </button>
-              )}
+              <button
+                type="submit"
+                disabled={(!draft.trim() && pendingAttachments.length === 0) || sending}
+                data-testid="messaging-send-btn"
+                className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[#0F5132] px-4 text-xs font-medium text-white hover:bg-[#0B3D25] disabled:opacity-40"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>Send</span>
+              </button>
             </form>
           </div>
         </div>

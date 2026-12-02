@@ -7,7 +7,7 @@
  *       * `2-way` (dyadic 1:1 — human-to-human, human-to-machine, machine-to-machine)
  *       * `n-way` (multi-party 3+ — RFC 9420 MLS epoch group threads)
  *   - Every actor matrix: `Self`, `H2H`, `H2M`, `M2M`.
- *   - First-class Contacts: VerdantUI Assistant (on-device AI) and synced Stitch/MCP
+ *   - First-class Contacts: human peers and synced Stitch/MCP helpers
  *     agents can be added to or removed from ANY thread (local or synced) at any time.
  *   - Full messaging capabilities: live Stitch sync for thread creation & membership
  *     changes, inline thread renaming, unread counters, reply-to quoting, emoji
@@ -170,8 +170,6 @@ export interface MessagingSnapshot {
   readonly totalPendingApprovals: number;
   readonly spaceUnreadBySpaceId: Readonly<Record<string, number>>;
 }
-
-export const VERDANT_LOCAL_ASSISTANT_PRISM_ID = 'prism:verdant-assistant';
 
 export interface ParticipantInboxThreadInput {
   readonly id: string;
@@ -408,7 +406,7 @@ function defaultPersistedState(localUser: MessagingParticipant): PersistedState 
           senderPrismId: localUser.prismId,
           senderName: localUser.name,
           senderKind: 'human',
-          body: 'Private 1-way space for notes to yourself. Use "+ Add contact" above to invite people or VerdantUI Assistant into any thread.',
+          body: 'Private 1-way space for notes to yourself. Use "+ Add contact" above to invite people or helpers into any thread.',
         },
       ],
     },
@@ -655,7 +653,6 @@ export class VerdantMessagingStore {
   ): MessagingEvent[] {
     const nameMap = new Map<string, string>();
     nameMap.set(localUser.prismId, localUser.name);
-    nameMap.set(VERDANT_LOCAL_ASSISTANT_PRISM_ID, 'VerdantUI Assistant');
     for (const p of thread.participants) {
       nameMap.set(p.prismId, this.displayName(p.prismId, p.label, p.kind));
     }
@@ -1520,54 +1517,6 @@ export class VerdantMessagingStore {
     };
     this.savePersisted();
     this.recompute();
-  }
-
-  setStreamingAssistantDraft(threadId: string, body: string | null): void {
-    if (body === null) {
-      if (this.transientAssistantDrafts.delete(threadId)) {
-        this.recompute();
-      }
-      return;
-    }
-    this.transientAssistantDrafts.set(threadId, {
-      id: `streaming-assistant-${threadId}`,
-      threadId,
-      kind: 'message',
-      at: new Date().toISOString(),
-      senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-      senderName: 'VerdantUI Assistant',
-      senderKind: 'agent',
-      body,
-      pending: true,
-    });
-    this.recompute();
-  }
-
-  async publishAssistantMessage(threadId: string, body: string): Promise<void> {
-    this.transientAssistantDrafts.delete(threadId);
-    const thread = this.snapshot.threads.find((t) => t.id === threadId);
-    if (!thread) return;
-    if (thread.source === 'stitch') {
-      await getVerdantStitchSyncClient().sendEvent({
-        threadId,
-        kind: 'message',
-        body,
-        senderOverride: {
-          prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-          kind: 'agent',
-        },
-      });
-      this.recompute();
-      return;
-    }
-    this.appendLocalEvent(threadId, {
-      kind: 'message',
-      senderPrismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-      senderName: 'VerdantUI Assistant',
-      senderKind: 'agent',
-      body,
-      pending: false,
-    });
   }
 
   appendLocalEvent(

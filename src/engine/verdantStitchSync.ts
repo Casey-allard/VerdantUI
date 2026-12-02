@@ -363,34 +363,12 @@ export async function verifyStitchThreadEvent(params: {
   }
 
   // 2. Pinned key binding check (prevents spoofing a known Prism ID with another P-256 key)
-  if (ev.senderPrismId === 'prism:verdant-assistant') {
-    // Attributed browser-local assistant must be signed by a human member's pinned key if known
-    const humanMemberKeys = new Set<string>();
-    for (const p of thread.participants) {
-      if (p.kind !== 'human') continue;
-      const direct = pinnedKeys.get(p.prismId);
-      if (direct) humanMemberKeys.add(direct);
-      if (p.githubHandle) {
-        for (const alias of humanHandleAliases?.get(p.githubHandle) ?? []) {
-          const aliasKey = pinnedKeys.get(alias);
-          if (aliasKey) humanMemberKeys.add(aliasKey);
-        }
-      }
-    }
-    if (humanMemberKeys.size > 0 && !humanMemberKeys.has(thumb)) {
-      return {
-        ok: false,
-        reason: 'refused: prism:verdant-assistant event not signed by a human thread member',
-      };
-    }
-  } else {
-    const pinned = pinnedKeys.get(ev.senderPrismId);
-    if (pinned && pinned !== thumb) {
-      return {
-        ok: false,
-        reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`,
-      };
-    }
+  const pinned = pinnedKeys.get(ev.senderPrismId);
+  if (pinned && pinned !== thumb) {
+    return {
+      ok: false,
+      reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`,
+    };
   }
 
   // 3. BLAKE3 digest & deterministic ID verification (Studio RFC 8785 JCS)
@@ -1503,7 +1481,7 @@ export class VerdantStitchSyncClient {
       const missingKeys = targetThread
         ? targetThread.participants
             .map((p) => p.prismId)
-            .filter((pid) => pid !== id.prismId && pid !== 'prism:verdant-assistant' && !this.peerProfilesMap.get(pid)?.hpkePublicKey)
+            .filter((pid) => pid !== id.prismId && !this.peerProfilesMap.get(pid)?.hpkePublicKey)
         : [];
       // An earlier partial send already reached everyone whose key was held: it goes out again
       // (receivers deduplicate by event digest) only once every remaining key has arrived.
@@ -1515,7 +1493,7 @@ export class VerdantStitchSyncClient {
       const recipientKeys: Record<string, string> = myHpkePub ? { [id.prismId]: myHpkePub } : {};
       if (targetThread) {
         for (const p of targetThread.participants) {
-          if (p.prismId === id.prismId || p.prismId === 'prism:verdant-assistant') continue;
+          if (p.prismId === id.prismId) continue;
           const pk = this.peerProfilesMap.get(p.prismId)?.hpkePublicKey;
           if (pk) recipientKeys[p.prismId] = pk;
         }
@@ -2057,7 +2035,7 @@ export class VerdantStitchSyncClient {
         this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
         return { accepted: false, reason };
       }
-      if (verdict.keyThumbprint && ev.senderPrismId !== 'prism:verdant-assistant' && !this.pinnedKeys.has(ev.senderPrismId)) {
+      if (verdict.keyThumbprint && !this.pinnedKeys.has(ev.senderPrismId)) {
         this.pinnedKeys.set(ev.senderPrismId, verdict.keyThumbprint);
       }
 

@@ -20,7 +20,7 @@ test('ObserverPossessionStore establishes Observer ⊇ User ⊇ {Threads, Prisms
   store.bindPrismToCompartment('prism-habits', 'personal', ['Healthy Habits', 'evening cardio']);
 
   const user = store.getUser();
-  assert.equal(user.userId, 'owner');
+  assert.equal(user.userId, 'local');
   assert.ok(user.ownedThreadIds.includes('thread-work-1'));
   assert.ok(user.ownedPrismIds.includes('prism-habits'));
   assert.ok(user.compartments.work.ownedThreadIds.includes('thread-work-1'));

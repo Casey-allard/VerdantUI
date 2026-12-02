@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   VerdantMessagingStore,
-  VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   deriveActorMatrix,
   deriveTopology,
 } from './verdantMessagingStore';
@@ -14,25 +13,25 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     assert.equal(deriveTopology(3), 'n-way');
     assert.equal(deriveTopology(5), 'n-way');
 
-    assert.equal(deriveActorMatrix([{ prismId: 'prism:alex', name: 'Alex', kind: 'human' }]), 'Self');
+    assert.equal(deriveActorMatrix([{ prismId: 'prism:peer-a', name: 'Peer A', kind: 'human' }]), 'Self');
     assert.equal(
       deriveActorMatrix([
-        { prismId: 'prism:alex', name: 'Alex', kind: 'human' },
-        { prismId: 'prism:maya', name: 'Maya', kind: 'human' },
+        { prismId: 'prism:peer-a', name: 'Peer A', kind: 'human' },
+        { prismId: 'prism:peer-b', name: 'Peer B', kind: 'human' },
       ]),
       'H2H',
     );
     assert.equal(
       deriveActorMatrix([
-        { prismId: 'prism:alex', name: 'Alex', kind: 'human' },
-        { prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID, name: 'VerdantUI Assistant', kind: 'agent' },
+        { prismId: 'prism:peer-a', name: 'Peer A', kind: 'human' },
+        { prismId: 'prism:helper-a', name: 'Helper A', kind: 'agent' },
       ]),
       'H2M',
     );
     assert.equal(
       deriveActorMatrix([
-        { prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID, name: 'VerdantUI Assistant', kind: 'agent' },
-        { prismId: 'prism:agent-28d9a2eb', name: 'Verdant Agent', kind: 'agent' },
+        { prismId: 'prism:helper-a', name: 'Helper A', kind: 'agent' },
+        { prismId: 'prism:helper-b', name: 'Helper B', kind: 'agent' },
       ]),
       'M2M',
     );
@@ -50,7 +49,7 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     const helper = store.addContact({
       name: 'Local Helper',
       kind: 'agent',
-      prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
+      prismId: 'prism:helper-a',
       tagline: 'On-device helper',
     });
 
