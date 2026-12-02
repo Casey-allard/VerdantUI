@@ -9,14 +9,24 @@
     <packagedElement xmi:type="uml:Component" xmi:id="Accept" name="VerdantMessagingStore.acceptPendingContactInvite"><ownedComment xmi:id="Accept-c" body="Adds the inviter with its key and handshake awaiting-return (connected when the card is a return card); never names a remote contact &quot;You&quot;."/></packagedElement>
     <packagedElement xmi:type="uml:Component" xmi:id="Return" name="VerdantMessagingStore.createReturnInviteUrl"><ownedComment xmi:id="Return-c" body="Builds the signed return card answering the accepted invite, for the person to send back."/></packagedElement>
     <packagedElement xmi:type="uml:Component" xmi:id="Form" name="MessagingWorkspace.handleCreateContact"><ownedComment xmi:id="Form-c" body="The typed add-contact form no longer creates people; it points to the invite link. Agents can still be added by name."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="CreateThread" name="VerdantMessagingStore.createThread"><ownedComment xmi:id="CreateThread-c" body="Refuses creating a thread with any remote human participant lacking a bound key (p256 or HPKE profile)."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="RemoveContact" name="VerdantMessagingStore.removeContact"><ownedComment xmi:id="RemoveContact-c" body="Removes an unverified or unwanted contact from customContacts and calls forgetMailbox so its IPNS mailbox is no longer polled."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="MailboxPoll" name="verdantStitchSync.pollIpnsMailboxesNow"><ownedComment xmi:id="MailboxPoll-c" body="Polls non-revoked remembered contact mailboxes before a thread exists, and forgets mailboxes removed via forgetMailbox."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="SpaceFounding" name="verdantSpaceProposals.spaceOfThreadEvents"><ownedComment xmi:id="SpaceFounding-c" body="Places a thread in a Space only when founded as a Space thread, preventing ordinary Messages threads from disappearing into Spaces."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="StewardTime" name="verdantStewardship.stewardsOf"><ownedComment xmi:id="StewardTime-c" body="Evaluates steward membership at the signed vote effective time (Date.parse(g.at) &lt;= at), per steward-signed sp-steward-membership-effective-time-v2 (evt-d3c263911afc)."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="RevocationFlush" name="verdantStitchSync.flushUnpublishedHelperRevocations"><ownedComment xmi:id="RevocationFlush-c" body="Re-publishes owner-signed helper revocations that were not yet confirmed on the mailbox so revoked helpers cannot linger."/></packagedElement>
     <packagedElement xmi:type="uml:Actor" xmi:id="Person" name="Person"><ownedComment xmi:id="Person-c" body="A human steward or member using VerdantUI."/></packagedElement>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Person-Accept" client="Person" supplier="Accept"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Person-Form" client="Person" supplier="Form"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Person-Remove" client="Person" supplier="RemoveContact"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-AddContact" client="Accept" supplier="AddContact"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-Return" client="Accept" supplier="Return"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Return-Card" client="Return" supplier="Card"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Verify-Bind" client="Verify" supplier="Bind"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Admit-Bind" client="Admit" supplier="Bind"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-CreateThread-Bind" client="CreateThread" supplier="Bind"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-RemoveContact-MailboxPoll" client="RemoveContact" supplier="MailboxPoll"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-Verify" client="Accept" supplier="Verify"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-MailboxPoll" client="Accept" supplier="MailboxPoll"/>
   </uml:Model>
 </xmi:XMI>

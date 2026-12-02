@@ -73,6 +73,28 @@
                     "value": "verdantH2hHandshake.test.ts T4 (return card)"
                   }
                 ]
+              },
+              {
+                "uuid": "9f2a1d40-7c18-5b3e-9a44-82e7c3a10d12",
+                "control-id": "iso27002-2022-5.18",
+                "description": "Access rights lifecycle: stewardsOf evaluates steward grants at signed vote effective time (sp-steward-membership-effective-time-v2 evt-d3c263911afc), flushUnpublishedHelperRevocations ensures owner-signed revocations reach the mailbox, and removeContact forgets the removed contact's mailbox.",
+                "props": [
+                  {
+                    "name": "evidence",
+                    "value": "verdantStewardship.test.ts; verdantHelperOnboarding.test.ts; verdantMessagingStore.test.ts"
+                  }
+                ]
+              },
+              {
+                "uuid": "c481e7b2-3a94-5d01-b62f-4e90a1c7f508",
+                "control-id": "iso27002-2022-5.15",
+                "description": "Scope isolation and availability: spaceOfThreadEvents places a thread in a Space only when founded as a Space thread, and pollIpnsMailboxesNow polls non-revoked remembered contact mailboxes before a thread exists.",
+                "props": [
+                  {
+                    "name": "evidence",
+                    "value": "verdantSpaceProposals.test.ts; verdantSendLiveness.test.ts"
+                  }
+                ]
               }
             ]
           }

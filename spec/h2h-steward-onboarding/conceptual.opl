@@ -31,3 +31,22 @@ Return Accepting changes Address Book Entry from awaiting-return to connected.
 Participant Admitting is informatical.
 Participant Admitting requires bound Contact Card.
 Participant Admitting yields Thread Participant.
+Thread Creating is informatical.
+Thread Creating requires bound Contact Card.
+Thread Creating yields Thread Participant.
+Contact Removing is informatical.
+Person handles Contact Removing.
+Contact Removing affects Address Book Entry.
+Contact Removing affects Remembered Mailbox.
+Remembered Mailbox is informatical.
+Mailbox Polling is informatical.
+Mailbox Polling requires Remembered Mailbox.
+Space Founding Checking is informatical.
+Space Founding Checking affects Thread Scope.
+Thread Scope is informatical.
+Steward Effective-Time Checking is informatical.
+Steward Effective-Time Checking requires Signed Grant.
+Signed Grant is informatical.
+Helper Revocation Flushing is informatical.
+Helper Revocation Flushing affects Revocation Record.
+Revocation Record is informatical.

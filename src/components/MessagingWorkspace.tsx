@@ -1140,7 +1140,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 }}
                 className="rounded-lg bg-[#0F5132] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
               >
-                {returnInviteCopied ? 'Copied' : 'Copy return link'}
+                {returnInviteCopied ? 'Copied' : 'Copy return card'}
               </button>
               <button
                 type="button"
@@ -1941,6 +1941,16 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                           <span className="rounded-full bg-emerald-50 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
                             {c.degree === 2 ? '2nd-degree' : '1st-degree'}
                           </span>
+                          {(c.handshake === 'connected' || c.mutual) && (
+                            <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                              Connected
+                            </span>
+                          )}
+                          {c.verified === false && (
+                            <span className="rounded-full bg-amber-100 px-1.5 py-0.2 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              Unverified
+                            </span>
+                          )}
                         </div>
                         <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                           {c.tagline}
@@ -1948,6 +1958,16 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {c.verified === false && (
+                        <button
+                          type="button"
+                          data-testid={`remove-contact-btn-${c.prismId}`}
+                          onClick={() => store.removeContact(c.prismId)}
+                          className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+                        >
+                          Remove
+                        </button>
+                      )}
                       {isHelper && (
                         <button
                           type="button"

@@ -83,6 +83,60 @@
       "mitigation": "n/a",
       "evidence": "n/a",
       "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-10",
+      "element": "CreateThread",
+      "stride": "Tampering",
+      "threat": "A legacy unverified human phantom contact enters a new thread via createThread bypassing addParticipantToThread.",
+      "mitigation": "createThread enforces the same bound-key check (ERR_UNVERIFIED_CONTACT) for every remote human participant.",
+      "evidence": "verdantMessagingStore.test.ts (createThread T3)",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-11",
+      "element": "Accept",
+      "stride": "Denial of Service",
+      "threat": "Re-opening a previously accepted return card downgrades a connected contact back to awaiting-return or leaves unused auto-accept invite slots.",
+      "mitigation": "issuedContactInvites records only initial invites (when inReplyTo is absent), and repeating a card for an already-connected uid with matching p256 is idempotent.",
+      "evidence": "verdantMessagingStore.test.ts (idempotent replay)",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:L/VA:L/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-12",
+      "element": "RemoveContact",
+      "stride": "Information Disclosure",
+      "threat": "Removing an unverified contact leaves its IPNS mailbox remembered and polled in the background.",
+      "mitigation": "removeContact invokes forgetMailbox(prismId) to stop polling the removed contact's mailbox, and MessagingWorkspace exposes a Remove button for unverified contacts.",
+      "evidence": "verdantMessagingStore.test.ts (removeContact + forgetMailbox)",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-13",
+      "element": "SpaceFounding",
+      "stride": "Denial of Service",
+      "threat": "An ordinary Messages thread disappears into a Space because a later proposal event mentions a Space context.",
+      "mitigation": "spaceOfThreadEvents places a thread in a Space only when founded as a Space thread.",
+      "evidence": "verdantSpaceProposals.test.ts",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:L/VA:L/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-14",
+      "element": "StewardTime",
+      "stride": "Elevation of Privilege",
+      "threat": "A steward grant issued after a vote is counted retroactively as valid at the earlier vote timestamp.",
+      "mitigation": "stewardsOf enforces Date.parse(g.at) <= at per steward-signed sp-steward-membership-effective-time-v2 (evt-d3c263911afc).",
+      "evidence": "verdantStewardship.test.ts",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:N/VI:H/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-15",
+      "element": "RevocationFlush",
+      "stride": "Elevation of Privilege",
+      "threat": "An owner-signed helper revocation that failed initial network publication never reaches peers, leaving the revoked helper active.",
+      "mitigation": "flushUnpublishedHelperRevocations re-publishes unconfirmed owner-signed revocations once connectivity resumes.",
+      "evidence": "verdantHelperOnboarding.test.ts",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:L/VI:H/VA:N/SC:N/SI:N/SA:N"
     }
   ]
 }

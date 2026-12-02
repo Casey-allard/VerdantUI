@@ -635,7 +635,7 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
         'verified contact with matching handle replaces unverified phantom duplicate (T2)',
       );
 
-      // Unverified legacy phantom contacts can also be explicitly removed
+      // Unverified legacy phantom contacts can also be explicitly removed, and createThread refuses them (T3)
       const orphanPrismId = 'prism:other-a1b2c3';
       aliceInternal.state.customContacts = [
         ...aliceInternal.state.customContacts,
@@ -651,9 +651,33 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
         },
       ];
       aliceInternal.recompute();
+      assert.throws(
+        () =>
+          aliceStore.createThread({
+            title: 'Phantom Room',
+            participants: [{ prismId: orphanPrismId, name: 'Other', kind: 'human' }],
+          }),
+        /ERR_UNVERIFIED_CONTACT/,
+      );
       assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPrismId), true);
       aliceStore.removeContact(orphanPrismId);
       assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPrismId), false);
+
+      // Idempotent return-card replay: re-opening Bob's return card does not downgrade connected -> awaiting-return
+      const replayed = await aliceStore.inspectIncomingContactInviteHash(
+        returnInvite.url.slice(returnInvite.url.indexOf('#')),
+      );
+      assert.equal(replayed, true);
+      assert.equal(aliceStore.getSnapshot().pendingContactInvite, null);
+      const bobAfterReplay = aliceStore.getSnapshot().contacts.find((c) => c.prismId === bobId.prismId)!;
+      assert.equal(bobAfterReplay.mutual, true);
+      assert.equal(bobAfterReplay.handshake, 'connected');
+      assert.equal(
+        ((bobStore as unknown as { state: { issuedContactInvites?: unknown[] } }).state.issuedContactInvites ?? [])
+          .length,
+        0,
+        'return cards (with inReplyTo) must not record unused auto-accept slots in issuedContactInvites',
+      );
     } finally {
       stitch.ensureIdentity = origEnsure;
     }

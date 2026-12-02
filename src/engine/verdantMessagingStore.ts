@@ -31,6 +31,7 @@ import {
   type SignedPermissionGrant,
 } from './verdantAccessControl';
 import {
+  forgetMailbox,
   getVerdantStitchSyncClient,
   rememberMailbox,
   type StitchEventKind,
@@ -998,6 +999,7 @@ export class VerdantMessagingStore {
   }
 
   removeContact(prismId: string): void {
+    forgetMailbox(prismId);
     const next = this.state.customContacts.filter((c) => c.prismId !== prismId);
     if (next.length === this.state.customContacts.length) return;
     this.state = { ...this.state, customContacts: next };
@@ -1151,6 +1153,20 @@ export class VerdantMessagingStore {
     }
     if (list.length === 0) {
       list.push(localUser);
+    }
+
+    // T3: refuse any remote human participant without a bound key at thread creation
+    for (const p of list) {
+      if (p.kind !== 'human' || p.prismId === localUser.prismId) continue;
+      const stored = this.state.customContacts.find((c) => c.prismId === p.prismId);
+      const hasBoundKey =
+        Boolean(stored?.p256 && !isUnverifiedPhantomPrismId(p.prismId)) ||
+        Boolean(this.stitchSnap?.peerProfiles?.[p.prismId]?.hpkePublicKey);
+      if (!hasBoundKey) {
+        throw new Error(
+          'refused ERR_UNVERIFIED_CONTACT: human participant has no bound key. Ask them for a signed Contact Invite link first.',
+        );
+      }
     }
 
     const topology = deriveTopology(list.length);
@@ -1604,15 +1620,17 @@ export class VerdantMessagingStore {
       ipnsMailbox: client.getSnapshot().localIpnsName ?? undefined,
       ...(inReplyTo ? { inReplyTo } : {}),
     });
-    const nowMs = Date.now();
-    const activeIssued = (this.state.issuedContactInvites ?? []).filter(
-      (item) => Number.isFinite(Date.parse(item.expiresAt)) && Date.parse(item.expiresAt) > nowMs,
-    );
-    this.state = {
-      ...this.state,
-      issuedContactInvites: [...activeIssued, { inviteId: card.inviteId, expiresAt: card.expiresAt }],
-    };
-    this.savePersisted();
+    if (!inReplyTo) {
+      const nowMs = Date.now();
+      const activeIssued = (this.state.issuedContactInvites ?? []).filter(
+        (item) => Number.isFinite(Date.parse(item.expiresAt)) && Date.parse(item.expiresAt) > nowMs,
+      );
+      this.state = {
+        ...this.state,
+        issuedContactInvites: [...activeIssued, { inviteId: card.inviteId, expiresAt: card.expiresAt }],
+      };
+      this.savePersisted();
+    }
     const baseUrl =
       typeof window !== 'undefined'
         ? `${window.location.origin}${window.location.pathname}`
@@ -1626,6 +1644,27 @@ export class VerdantMessagingStore {
     const localUser = this.resolveLocalUser();
     if (parsed.card.uid === localUser.prismId) return false;
     if (getVerdantStitchSyncClient().isHelperRevoked(parsed.card.uid)) return false;
+
+    // Idempotent replay: an already-connected contact with the same P-256 key is never downgraded
+    const existingConnected = this.state.customContacts.find(
+      (c) =>
+        c.prismId === parsed.card.uid &&
+        (c.mutual || c.handshake === 'connected') &&
+        c.p256?.x === parsed.card.cryptoKeys.p256.x &&
+        c.p256?.y === parsed.card.cryptoKeys.p256.y,
+    );
+    if (existingConnected) {
+      if (parsed.card.ipnsMailbox) {
+        rememberMailbox(parsed.card.uid, parsed.card.ipnsMailbox);
+        void getVerdantStitchSyncClient().pollIpnsMailboxesNow().catch(() => undefined);
+      }
+      this.pendingContactInvite = null;
+      if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      }
+      this.recompute();
+      return true;
+    }
 
     const nowMs = Date.now();
     const replyToId = parsed.card.inReplyTo;
@@ -1689,6 +1728,14 @@ export class VerdantMessagingStore {
       this.recompute();
       return null;
     }
+    const existingSameKey = this.state.customContacts.find(
+      (c) =>
+        c.prismId === card.uid &&
+        (c.mutual || c.handshake === 'connected') &&
+        c.p256?.x === card.cryptoKeys.p256.x &&
+        c.p256?.y === card.cryptoKeys.p256.y,
+    );
+    const preserveConnected = Boolean(existingSameKey);
     const contact = this.addContact({
       name: sanitizeRemoteName(card.name.full, card.handle, card.uid),
       kind: card.kind,
@@ -1697,10 +1744,12 @@ export class VerdantMessagingStore {
       prismId: card.uid,
       p256: card.cryptoKeys.p256,
       verified: true,
-      mutual: false,
-      handshake: 'awaiting-return',
+      mutual: preserveConnected,
+      handshake: preserveConnected ? 'connected' : 'awaiting-return',
       acceptedInviteId: card.inviteId,
-      tagline: card.note || 'Waiting for them to add you back — send your return link.',
+      tagline: preserveConnected
+        ? existingSameKey!.tagline
+        : card.note || 'Waiting to be added back — send your return card.',
     });
     this.lastAcceptedInviteId = card.inviteId;
     // Follow the signed sender's mailbox: their own signed profile there supplies their key.
