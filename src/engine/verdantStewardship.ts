@@ -65,9 +65,9 @@ export interface StewardshipPolicy {
 
 const live = (g: StewardGrant, at: number) => !g.revokedAt || Date.parse(g.revokedAt) > at;
 
-/** The current stewards of a context: live grants for that context only. */
+/** The current stewards of a context: live grants whose effective time has begun. */
 export function stewardsOf(grants: readonly StewardGrant[], context: string, at: number): string[] {
-  return [...new Set(grants.filter((g) => g.context === context && live(g, at)).map((g) => g.subject))];
+  return [...new Set(grants.filter((g) => g.context === context && Date.parse(g.at) <= at && live(g, at)).map((g) => g.subject))];
 }
 
 export type Decision = { readonly ok: true } | { readonly ok: false; readonly reason: string };

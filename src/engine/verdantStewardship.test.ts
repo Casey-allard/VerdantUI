@@ -17,6 +17,13 @@ import {
   type StewardGrant,
   type StewardshipPolicy,
 } from './verdantStewardship';
+import {
+  SPACE_AGREEMENT_SCHEMA,
+  SPACE_PROMOTION_SCHEMA,
+  SPACE_PROPOSAL_SCHEMA,
+  SPACE_STEWARD_SIGNATURE_SCHEMA,
+  foldSpaceProposals,
+} from './verdantSpaceProposals';
 
 const T = (m: number) => new Date(Date.parse('2026-11-30T19:00:00.000Z') + m * 60_000).toISOString();
 const ms = (m: number) => Date.parse(T(m));
@@ -120,5 +127,52 @@ describe('stewardship from signed Space events', () => {
     assert.equal(mayAct(st.grants, 'prism:new', 'releases', 'curate', ms(5)).ok, false, 'one steward signing twice is still one');
     const forged = foldStewardship([...base, e('t', 'prism:root', 1, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 }), e('x', 'prism:new', 3, { schema: STEWARD_GRANT_SCHEMA, enrollment: 'n', actions: ['curate'], cosigners: ['prism:root'] })], ROOT);
     assert.equal(mayAct(forged.grants, 'prism:new', 'releases', 'curate', ms(4)).ok, false, 'a claimed cosigner is not a signature');
+  });
+
+  it('stewardsOf evaluates membership at the signed time: effective start, revocation cutover, reissue, invalid timestamps, and matches mayAct', () => {
+    const g1 = revokeGrant(bootstrapGrant(POLICY, 'releases', 'prism:first', ['maintain'], T(10), 'g1'), T(20));
+    const g2 = bootstrapGrant(POLICY, 'releases', 'prism:first', ['maintain'], T(30), 'g2');
+    const badAt = bootstrapGrant(POLICY, 'releases', 'prism:first', ['maintain'], 'not-a-timestamp', 'g3');
+    const grants: StewardGrant[] = [g1, g2, badAt];
+
+    for (const m of [0, 9, 10, 11, 19, 20, 25, 30, 31]) {
+      const at = ms(m);
+      const present = stewardsOf(grants, 'releases', at).includes('prism:first');
+      const expected = m >= 10 && m < 20 || m >= 30;
+      assert.equal(present, expected, `minute ${m}: stewardsOf mismatch`);
+      assert.equal(present, mayAct(grants, 'prism:first', 'releases', 'maintain', at).ok, `minute ${m}: stewardsOf disagrees with mayAct`);
+    }
+    assert.deepEqual(stewardsOf([badAt], 'releases', ms(100)), []);
+  });
+
+  it('foldSpaceProposals refuses a steward signature signed before the steward grant effective time and accepts at/after', () => {
+    const boot = e('b', 'prism:root', 10, { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] });
+    const st = foldStewardship([
+      boot,
+      e('t', 'prism:root', 10, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 }),
+    ], ROOT);
+    const opts = {
+      stewardsOf: (ctx: string, at: number) => stewardsOf(st.grants, ctx, at),
+      threshold: (ctx: string) => st.thresholds[ctx],
+    };
+    const base = [
+      e('p', 'prism:r', 1, { schema: SPACE_PROPOSAL_SCHEMA, proposalId: 'p1', context: 'releases', refiners: ['prism:r'], digest: 'd1', title: 'T', summary: 'S', body: {} }),
+      e('a', 'prism:r', 2, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' }),
+      e('m', 'prism:r', 3, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' }),
+    ];
+    const early = foldSpaceProposals([
+      ...base,
+      e('s1', 'prism:root', 9, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' }),
+    ], opts)[0]!;
+    assert.equal(early.status, 'promoted');
+    assert.deepEqual(early.signedBy ?? [], []);
+    assert.ok(early.refusals.some((r) => /not a steward of releases/.test(r)));
+
+    const timely = foldSpaceProposals([
+      ...base,
+      e('s2', 'prism:root', 10, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'p1', revisionDigest: 'd1' }),
+    ], opts)[0]!;
+    assert.equal(timely.status, 'signed');
+    assert.deepEqual(timely.signedBy, ['prism:root']);
   });
 });
