@@ -140,12 +140,30 @@
     },
     {
       "id": "TH-16",
-      "element": "ReturnAck",
+      "element": "VerifyExchange",
       "stride": "Spoofing",
       "threat": "An awaiting-return contact is prematurely shown as Connected merely because the inviter published an HPKE profile, or from a forged return acknowledgment.",
-      "mitigation": "buildContacts keeps HPKE transport keys independent of mutual handshake state and promotes awaiting-return to connected only on a P-256 verified verdant/contact-return-ack/1 matching (inviterPrismId, acceptedInviteId, localPrismId).",
+      "mitigation": "Require a Stitch-verified receipt matching the pending original and returned invite IDs, both profile identities and the stored inviter public-key coordinates. Persist the matched receipt digest with completion. HPKE readiness alone does not complete the exchange.",
       "evidence": "verdantAccessControl.test.ts; verdantMessagingStore.test.ts",
       "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-17",
+      "element": "CommitDecision",
+      "stride": "Repudiation",
+      "threat": "An acknowledgment is published after the contact was refused or its local decision failed to persist.",
+      "mitigation": "Publish only if the contact decision contains the staged signed receipt digest and consumed invite. A staged receipt alone cannot be sent.",
+      "evidence": "Ordinary same-handle refusal and contact-state write failure followed by cold restart and poll: zero deliveries.",
+      "cvss": "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-18",
+      "element": "RetryOutbox",
+      "stride": "Denial of Service",
+      "threat": "A transient failure publishing a return acknowledgment leaves the acceptor awaiting return.",
+      "mitigation": "Keep committed receipts pending across persistent-profile restart and retry on normal mailbox polling or replay. Remove a queued copy after its publication succeeds. Dropped replies may cause the same signed receipt to be sent again.",
+      "evidence": "Normal offline, committed restart and recovered poll: one delivery; the following poll made zero extra deliveries.",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
     }
   ]
 }

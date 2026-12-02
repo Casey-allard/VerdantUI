@@ -31,5 +31,13 @@
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-MailboxPoll" client="Accept" supplier="MailboxPoll"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-ReturnAck-Bind" client="ReturnAck" supplier="Bind"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-ReturnAck" client="Accept" supplier="ReturnAck"/>
+    <packagedElement xmi:type="uml:Component" xmi:id="PendingExchange" name="Pending contact return"><ownedComment xmi:id="PendingExchange-c" body="The first acceptor records the locally issued return URL, local profile, original invite ID, return invite ID, expiry and banner visibility with its awaiting contact."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="CommitDecision" name="Commit return acceptance"><ownedComment xmi:id="CommitDecision-c" body="The inviter stages the signed receipt scoped to both profiles and both invite IDs. For persistent stores, one messaging-state write records the accepted contact, its exact outgoing receipt digest and consumption of the original invite."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="RetryOutbox" name="ContactReturnAckOutbox"><ownedComment xmi:id="RetryOutbox-c" body="The issuer drains only committed records for its own profile, validating the signed receipt before publication. A refusal or failed state write gives the staged record no eligibility. A failed mailbox write leaves the exact bytes pending. A normal poll or matching replay retries publication."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="VerifyExchange" name="matchingReturnAck and completeReturn"><ownedComment xmi:id="VerifyExchange-c" body="The first acceptor correlates the verified receipt with the stored inviter coordinates, local identity and both stored invite IDs. It records the return ID, receipt digest and connected state and clears the pending return."/></packagedElement>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-RetryOutbox-CommitDecision" client="RetryOutbox" supplier="CommitDecision"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-RetryOutbox-MailboxPoll" client="RetryOutbox" supplier="MailboxPoll"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-VerifyExchange-ReturnAck" client="VerifyExchange" supplier="ReturnAck"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-VerifyExchange-PendingExchange" client="VerifyExchange" supplier="PendingExchange"/>
   </uml:Model>
 </xmi:XMI>

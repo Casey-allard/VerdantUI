@@ -55,4 +55,31 @@ Return Acknowledgment consists of Prism ID, Public Key and Invite ID.
 Return Accepting yields Return Acknowledgment.
 Return Ack Verifying is informatical.
 Return Ack Verifying requires Return Acknowledgment.
-Return Ack Verifying changes Address Book Entry from awaiting-return to connected.
+Return Ack Verifying requires Public Key.
+
+// Durable receipt exchange. The two invite IDs identify one return between two local profiles.
+Pending Return Exchange is informatical.
+Committed Contact Decision is informatical.
+Eligible Receipt is informatical.
+Published Receipt is informatical.
+Verified Return Exchange is informatical.
+Return Exchange Recording is informatical.
+Return Exchange Recording requires Return Card.
+Return Exchange Recording yields Pending Return Exchange.
+Contact Decision Committing is informatical.
+Contact Decision Committing requires Return Acknowledgment.
+Contact Decision Committing yields Committed Contact Decision.
+Receipt Qualifying is informatical.
+Receipt Qualifying requires Return Acknowledgment.
+Receipt Qualifying requires Committed Contact Decision.
+Receipt Qualifying yields Eligible Receipt.
+Receipt Publishing is informatical.
+Receipt Publishing requires Eligible Receipt.
+Receipt Publishing yields Published Receipt.
+Return Matching is informatical.
+Return Matching requires Pending Return Exchange.
+Return Matching requires Published Receipt.
+Return Matching yields Verified Return Exchange.
+Contact Completion is informatical.
+Contact Completion requires Verified Return Exchange.
+Contact Completion changes Address Book Entry from awaiting-return to connected.

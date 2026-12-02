@@ -464,13 +464,36 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       assert.equal(awaitingContact.mutual, false);
       assert.notEqual(awaitingContact.tagline, 'Encrypted messaging ready.');
 
-      // Only once a verified signed return-ack matching (inviterPrismId, acceptedInviteId, localPrismId) arrives
-      // does awaiting-return promote to connected + Encrypted messaging ready.
+      // Wait for the issued return card so we can test strict returnInviteId binding
+      for (let i = 0; i < 20 && !store.getSnapshot().pendingReturnInvite; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const pendingReturn = store.getSnapshot().pendingReturnInvite;
+      assert.ok(pendingReturn, 'accepting invite must issue a return card');
       const { createContactReturnAck } = await import('./verdantAccessControl');
-      const ack = await createContactReturnAck(remoteId, {
+      const parsedReturn = await parseContactInviteFromHash(pendingReturn.url.slice(pendingReturn.url.indexOf('#')));
+      assert.ok(parsedReturn && parsedReturn.ok, 'issued return card must parse');
+      const returnCard = parsedReturn.card;
+
+      // A mismatched returnInviteId must NOT promote awaiting-return
+      const wrongAck = await createContactReturnAck(remoteId, {
         peerPrismId: localId.prismId,
         inviteId: cardFromSteward.inviteId,
         returnInviteId: 'inv-0123456789abcdef',
+      });
+      state.stitchSnap.contactReturnAcks = [wrongAck];
+      state.recompute();
+      assert.equal(
+        store.getSnapshot().contacts.find((c) => c.prismId === remoteId.prismId)?.handshake,
+        'awaiting-return',
+      );
+
+      // Only once a verified signed return-ack matching (inviterPrismId, acceptedInviteId, returnInviteId, localPrismId) arrives
+      // does awaiting-return promote to connected + Encrypted messaging ready.
+      const ack = await createContactReturnAck(remoteId, {
+        peerPrismId: localId.prismId,
+        inviteId: cardFromSteward.inviteId,
+        returnInviteId: returnCard.inviteId,
       });
       state.stitchSnap.contactReturnAcks = [ack];
       state.recompute();
@@ -637,6 +660,7 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       assert.equal(returnInvite.contactPrismId, aliceId.prismId);
 
       // Inviter inspects return URL -> auto-accepts without prompt, marks mutual:true, and dedupes phantom handle
+      stitch.ensureIdentity = async () => aliceId;
       const returnAccepted = await aliceStore.inspectIncomingContactInviteHash(
         returnInvite.url.slice(returnInvite.url.indexOf('#')),
       );

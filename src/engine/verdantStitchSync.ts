@@ -22,6 +22,7 @@ import {
   VerdantIpnsMailboxClient,
 } from './verdantIpnsMailbox';
 import { getDiscoveryIpnsGateways } from './verdantGatewayRegistry';
+import { ContactReturnAckOutbox, type ReturnAckStoreState } from './contactReturnAckOutbox';
 import type { LiveBundleManifest } from './verdantLiveUpdater';
 import {
   CONTACT_RETURN_ACK_SCHEMA,
@@ -552,6 +553,9 @@ export class VerdantStitchSyncClient {
     loadHelperAuthorizations().map((a) => [a.helperPrismId, a]),
   );
   private contactReturnAcksMap = new Map<string, SignedContactReturnAck>();
+  private returnAckOutbox = new ContactReturnAckOutbox<SignedContactReturnAck>(() =>
+    typeof window !== 'undefined' ? window.localStorage : undefined,
+  );
   private ingestQueue: Promise<void> = Promise.resolve();
   private started = false;
 
@@ -874,22 +878,51 @@ export class VerdantStitchSyncClient {
    * when accepting a peer's matching return card (`inReplyTo`). The peer polls this mailbox
    * and promotes `awaiting-return` to `connected` only after verifying this signed ack (`T4`).
    */
+  async queueContactReturnAck(
+    params: { readonly peerPrismId: string; readonly inviteId: string; readonly returnInviteId: string },
+    persistent: boolean,
+    owner?: string,
+  ): Promise<SignedContactReturnAck> {
+    const id = this.identity ?? (await this.ensureIdentity(this.activeConfig?.handle || ''));
+    if (owner && id.prismId !== owner) throw new Error('Contact invite belongs to another profile.');
+    const ack = await createContactReturnAck(id, params);
+    return this.returnAckOutbox.stage(ack, persistent);
+  }
+
+  commitContactReturnAck(ack: SignedContactReturnAck, state: ReturnAckStoreState, persistent: boolean): void {
+    this.returnAckOutbox.commit(ack, state, persistent);
+  }
+
+  forgetPendingContactReturnAcks(owner: string, peer: string): void {
+    this.returnAckOutbox.removePeer(owner, peer);
+  }
+
   async publishContactReturnAck(params: {
     readonly peerPrismId: string;
     readonly inviteId: string;
     readonly returnInviteId: string;
   }): Promise<boolean> {
     const id = this.identity ?? (await this.ensureIdentity(this.activeConfig?.handle || ''));
-    const ack = await createContactReturnAck(id, params);
-    this.contactReturnAcksMap.set(`${ack.inviterPrismId}::${ack.inviteId}`, ack);
-    this.emit();
-    if (!this.ipnsMailbox) {
-      this.ipnsMailbox = new VerdantIpnsMailboxClient({
-        routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
-        readGateways: getDiscoveryIpnsGateways(),
-      });
-    }
+    return this.sendSignedContactReturnAck(await createContactReturnAck(id, params));
+  }
+
+  async flushContactReturnAcks(): Promise<void> {
+    const id = this.identity ?? (await this.ensureIdentity(this.activeConfig?.handle || ''));
+    await this.returnAckOutbox.flush(id.prismId, ack => this.sendSignedContactReturnAck(ack));
+  }
+
+  private async sendSignedContactReturnAck(ack: SignedContactReturnAck): Promise<boolean> {
+    const id = this.identity ?? (await this.ensureIdentity(this.activeConfig?.handle || ''));
+    if (ack.inviterPrismId !== id.prismId || this.isHelperRevoked(ack.peerPrismId)) return false;
+    const checked = await verifyContactReturnAck(ack);
+    if (!checked.ok) return false;
     try {
+      if (!this.ipnsMailbox) {
+        this.ipnsMailbox = new VerdantIpnsMailboxClient({
+          routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
+          readGateways: getDiscoveryIpnsGateways(),
+        });
+      }
       await this.ipnsMailbox.publishEnvelope(id, {
         destinationKeyId: id.prismId,
         payloadKind: 'catalog-pin',
@@ -900,6 +933,8 @@ export class VerdantStitchSyncClient {
           },
         },
       });
+      this.contactReturnAcksMap.set(`${ack.inviterPrismId}::${ack.inviteId}::${ack.returnInviteId}`, ack);
+      this.emit();
       return true;
     } catch {
       return false;
@@ -1133,6 +1168,7 @@ export class VerdantStitchSyncClient {
     // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online,
     // then flush any locally signed helper authorizations sequentially on the IPNS mailbox queue.
     const shouldPublishProfile = !this.profilePublished && Boolean(this.bootedRoot?.keys.hpke?.x) && anyOk;
+    if (anyOk) void this.flushContactReturnAcks().catch(() => undefined);
     const shouldFlushGrants = !this.helperGrantsFlushed && anyOk && this.helperAuthorizationsMap.size > 0;
     if (shouldFlushGrants) this.helperGrantsFlushed = true;
     const shouldFlushRevocations = !this.helperRevocationsFlushed && anyOk && this.revokedHelpersMap.size > 0;
@@ -1890,7 +1926,7 @@ export class VerdantStitchSyncClient {
         this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
         return { accepted: false, reason };
       }
-      this.contactReturnAcksMap.set(`${verdict.ack.inviterPrismId}::${verdict.ack.inviteId}`, verdict.ack);
+      this.contactReturnAcksMap.set(`${verdict.ack.inviterPrismId}::${verdict.ack.inviteId}::${verdict.ack.returnInviteId}`, verdict.ack);
       this.emit();
       return { accepted: true };
     }

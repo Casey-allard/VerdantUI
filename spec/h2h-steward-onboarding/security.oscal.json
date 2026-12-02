@@ -55,22 +55,35 @@
               {
                 "uuid": "7c5ae9e4-6ef3-54a8-8467-4d55a13022cc",
                 "control-id": "iso27002-2022-8.29",
-                "description": "Security testing: eight T1..T5 cases fail on v0.18.24 and pass with the change; the messaging, access-control and send-liveness suites pass with two fixtures moved to real identities.",
+                "description": "Security testing: eight T1..T5 cases fail on v0.18.24 and pass with the change; the messaging, access-control and send-liveness suites pass with two fixtures moved to real identities. Retry qualification used the changed source paths and disposable transport and storage. A refused contact or failed local commit produced zero acknowledgments after restart. An offline committed receipt delivered once after reconnection; the next poll sent none.",
                 "props": [
                   {
                     "name": "evidence",
                     "value": "verdantH2hHandshake.test.ts; verdantMessagingStore.test.ts; verdantSendLiveness.test.ts"
+                  }
+                ],
+                "links": [
+                  {
+                    "href": "system.xmi#CommitDecision"
+                  },
+                  {
+                    "href": "system.xmi#RetryOutbox"
                   }
                 ]
               },
               {
                 "uuid": "35b8ce35-6beb-566a-abc8-2bf295505585",
                 "control-id": "iso27002-2022-8.24",
-                "description": "Use of cryptography: the return card carries only the public key and the answered invite ID; no private key, mailbox key or push secret is placed in any link.",
+                "description": "Use of cryptography: the return card carries only the public key and the answered invite ID; no private key, mailbox key or push secret is placed in any link. The issuer retries the same signed public receipt. The acceptor matches its pinned inviter coordinates, local identity and original/return invite IDs before persisting completion.",
                 "props": [
                   {
                     "name": "evidence",
                     "value": "verdantH2hHandshake.test.ts T4 (return card)"
+                  }
+                ],
+                "links": [
+                  {
+                    "href": "system.xmi#VerifyExchange"
                   }
                 ]
               },
