@@ -5,14 +5,29 @@
  * declaration by a signer this build already trusts as a release root. Nothing here names a person.
  */
 import { useMemo, useState, useSyncExternalStore, type FC } from 'react';
-import { CheckCircle2, CircleDashed, MessageSquare, PenLine, Send, UserPlus } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  CircleDashed,
+  MessageSquare,
+  PenLine,
+  Send,
+  ShieldCheck,
+  ShieldX,
+  UserPlus,
+  XCircle,
+} from 'lucide-react';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 import { releaseGrantKeys } from '../engine/verdantUiProgram';
 import {
+  REQUIRED_RELEASE_GATES,
   SPACE_AGREEMENT_SCHEMA,
   SPACE_COMMENT_SCHEMA,
   SPACE_STEWARD_SIGNATURE_SCHEMA,
   discussionOf,
+  evaluateProposalSignState,
   foldSpaceProposals,
   type SpaceProposal,
 } from '../engine/verdantSpaceProposals';
@@ -21,6 +36,7 @@ import {
   STEWARD_ENROLLMENT_SCHEMA,
   STEWARD_THRESHOLD_SCHEMA,
   foldStewardship,
+  mayAct,
   signedByKeys,
   stewardsOf,
 } from '../engine/verdantStewardship';
@@ -114,16 +130,39 @@ const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: s
   );
 };
 
-export const VerdantSpaceProposalsPanel: FC = () => {
+export interface InCardSignFeedback {
+  readonly state: 'sending' | 'admitted' | 'refused';
+  readonly message: string;
+  readonly code?: string;
+  readonly eventId?: string;
+}
+
+export interface VerdantSpaceProposalsPanelProps {
+  readonly selectedProposalId?: string | null;
+  readonly onSelectProposal?: (proposalId: string | null) => void;
+}
+
+export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = ({
+  selectedProposalId,
+  onSelectProposal,
+}) => {
   const client = getVerdantStitchSyncClient();
   const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot());
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
+  const [signFeedback, setSignFeedback] = useState<Record<string, InCardSignFeedback>>({});
   const [context, setContext] = useState('');
   const [work, setWork] = useState('');
   const [thresholdDraft, setThresholdDraft] = useState<Record<string, string>>({});
 
-  const { proposals, stewardship, threadOf, roots, spaceThread } = useMemo(() => {
+  const activeSelectedId = selectedProposalId !== undefined ? selectedProposalId : localSelectedId;
+  const selectProposal = (id: string | null) => {
+    setLocalSelectedId(id);
+    onSelectProposal?.(id);
+  };
+
+  const { allEvents, proposals, stewardship, threadOf, roots, spaceThread } = useMemo(() => {
     const threadOf = new Map<string, string>();
     const events = Object.entries(snap.eventsByThread).flatMap(([threadId, evs]) =>
       evs.map((e) => {
@@ -138,12 +177,17 @@ export const VerdantSpaceProposalsPanel: FC = () => {
     const proposals = foldSpaceProposals(events, {
       stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
       threshold: (ctx) => stewardship.thresholds[ctx],
+      maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, 'publish', at).ok,
+      requiredGates: (ctx, p) =>
+        ctx === 'releases'
+          ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])]
+          : p.declaredGates,
     });
     const boot = events.find(
       (e) => (e.data as { schema?: unknown } | undefined)?.schema === STEWARD_BOOTSTRAP_SCHEMA && roots.has(e.senderPrismId),
     );
     const firstProposalThread = proposals.length ? threadOf.get(proposals[0]!.revisions[0]!.eventId) ?? null : null;
-    return { proposals, stewardship, threadOf, roots, spaceThread: boot ? threadOf.get(boot.id) ?? null : firstProposalThread };
+    return { allEvents: events, proposals, stewardship, threadOf, roots, spaceThread: boot ? threadOf.get(boot.id) ?? null : firstProposalThread };
   }, [snap]);
 
   const me = snap.localPrismId;
@@ -164,6 +208,81 @@ export const VerdantSpaceProposalsPanel: FC = () => {
     setNote(res.ok ? 'Signed and sent.' : `Not sent: ${res.error ?? 'unknown error'}`);
   };
 
+  const signProposal = async (p: SpaceProposal, threadId: string | undefined, revisionNumber: number, revisionDigest: string) => {
+    selectProposal(p.id);
+    if (!threadId) {
+      setSignFeedback((prev) => ({
+        ...prev,
+        [p.id]: {
+          state: 'refused',
+          code: 'ERR_UNKNOWN_THREAD',
+          message: 'This Space has no thread you are a member of yet.',
+        },
+      }));
+      return;
+    }
+    const key = `s:${p.id}`;
+    setBusy(key);
+    setSignFeedback((prev) => ({
+      ...prev,
+      [p.id]: { state: 'sending', message: `Signing revision ${revisionNumber} and sending to thread…` },
+    }));
+    const res = await client.sendEvent({
+      threadId,
+      kind: 'frame-update',
+      body: `Steward signature on ${p.id} revision ${revisionNumber}`,
+      data: { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: p.id, revisionDigest },
+    });
+    setBusy(null);
+    if (!res.ok) {
+      setSignFeedback((prev) => ({
+        ...prev,
+        [p.id]: {
+          state: 'refused',
+          code: 'ERR_UNSIGNED_RELEASE',
+          message: res.error ?? 'Signature could not be sent.',
+        },
+      }));
+      return;
+    }
+    const postEvents = res.event ? [...allEvents, res.event] : allEvents;
+    const isRootKey = signedByKeys(releaseGrantKeys());
+    const postStewardship = foldStewardship(postEvents, isRootKey);
+    const [after] = foldSpaceProposals(
+      postEvents.filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === p.id),
+      {
+        stewardsOf: (ctx, at) => stewardsOf(postStewardship.grants, ctx, at),
+        threshold: (ctx) => postStewardship.thresholds[ctx],
+        maySign: (signer, ctx, at) => mayAct(postStewardship.grants, signer, ctx, 'publish', at).ok,
+        requiredGates: (ctx, prop) =>
+          ctx === 'releases'
+            ? [...new Set([...REQUIRED_RELEASE_GATES, ...prop.declaredGates])]
+            : prop.declaredGates,
+      },
+    );
+    const admitted = res.event && after?.signatures?.find((s) => s.eventId === res.event!.id);
+    if (admitted) {
+      setSignFeedback((prev) => ({
+        ...prev,
+        [p.id]: {
+          state: 'admitted',
+          eventId: admitted.eventId,
+          message: `Signature admitted (${admitted.eventId}) on revision ${revisionNumber}.`,
+        },
+      }));
+    } else {
+      const latestRefusal = after?.refusals[after.refusals.length - 1] ?? 'Signature was not admitted.';
+      setSignFeedback((prev) => ({
+        ...prev,
+        [p.id]: {
+          state: 'refused',
+          code: 'ERR_UNSIGNED_RELEASE',
+          message: latestRefusal,
+        },
+      }));
+    }
+  };
+
   return (
     <div className="space-y-6">
       <section aria-label="Proposals" className="space-y-3">
@@ -176,15 +295,50 @@ export const VerdantSpaceProposalsPanel: FC = () => {
               const latest = p.revisions[p.revisions.length - 1]!;
               const threadId = threadOf.get(p.revisions[0]!.eventId);
               const isRefiner = !!me && p.refiners.includes(me);
-              const isSteward = !!me && stewardsOf(stewardship.grants, p.context, Date.now()).includes(me);
+              const now = Date.now();
+              const isSteward = !!me && stewardsOf(stewardship.grants, p.context, now).includes(me);
+              const mayPublish = !!me && mayAct(stewardship.grants, me, p.context, 'publish', now).ok;
+              const signState = evaluateProposalSignState(p, {
+                viewerPrismId: me,
+                isSteward,
+                mayPublish,
+                threshold: stewardship.thresholds[p.context],
+                requiredGates: p.context === 'releases' ? REQUIRED_RELEASE_GATES : undefined,
+              });
+              const isSelected = activeSelectedId === p.id;
+              const feedback = signFeedback[p.id];
+              const passedGates = signState.gateStatuses.filter((g) => g.state === 'passed').length;
               return (
-                <li key={p.id} className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0F141C]">
+                <li
+                  key={p.id}
+                  data-testid={`proposal-card-${p.id}`}
+                  data-selected={isSelected ? 'true' : 'false'}
+                  onClick={() => selectProposal(isSelected ? null : p.id)}
+                  className={`cursor-pointer rounded-xl border bg-white p-4 transition-colors dark:bg-[#0F141C] ${
+                    isSelected
+                      ? 'border-[#0F5132] ring-1 ring-[#0F5132]/30 dark:border-emerald-500'
+                      : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+                  }`}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{latest.title || p.id}</p>
+                      <div className="flex items-center gap-1.5">
+                        {isSelected ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                        )}
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{latest.title || p.id}</p>
+                      </div>
                       <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{latest.summary}</p>
                       <p className="mt-1 text-[11px] text-slate-500">
                         Context {p.context} · revision {latest.number} · <span className="font-mono">{latest.digest.slice(0, 24)}</span>
+                        {signState.gateStatuses.length > 0 && (
+                          <span>
+                            {' '}
+                            · {passedGates}/{signState.gateStatuses.length} gates passed
+                          </span>
+                        )}
                       </p>
                     </div>
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200">
@@ -199,7 +353,95 @@ export const VerdantSpaceProposalsPanel: FC = () => {
                       </li>
                     ))}
                   </ul>
-                  <div className="mt-3 flex flex-wrap gap-2">
+
+                  {isSelected && (
+                    <div
+                      className="mt-3 space-y-3 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-[#141B26]/70"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div data-testid={`proposal-gates-${p.id}`}>
+                        <p className="font-semibold text-slate-800 dark:text-slate-200">
+                          Required gates for revision {latest.number} ({passedGates}/{signState.gateStatuses.length} passed)
+                        </p>
+                        {signState.gateStatuses.length === 0 ? (
+                          <p className="mt-1 text-[11px] text-slate-500">No verification gates required for this proposal.</p>
+                        ) : (
+                          <ul className="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2">
+                            {signState.gateStatuses.map((g) => (
+                              <li
+                                key={g.gate}
+                                data-testid={`proposal-gate-${p.id}-${g.gate}`}
+                                className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-[#0F141C]"
+                              >
+                                <span className="font-mono text-slate-800 dark:text-slate-200">{g.gate}</span>
+                                {g.state === 'passed' ? (
+                                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+                                    <CheckCircle2 className="h-3 w-3" /> passed ({g.receipt?.eventId})
+                                  </span>
+                                ) : g.state === 'failed' ? (
+                                  <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300" title={g.receipt?.reason ?? 'gate failed'}>
+                                    <XCircle className="h-3 w-3" /> failed{g.receipt?.reason ? `: ${g.receipt.reason}` : ''}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
+                                    <CircleDashed className="h-3 w-3" /> missing
+                                  </span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div data-testid={`proposal-signatures-${p.id}`}>
+                        <p className="font-semibold text-slate-800 dark:text-slate-200">
+                          Admitted steward signatures (
+                          {signState.threshold !== undefined
+                            ? `${signState.admittedSignatures.length} of ${signState.threshold} required`
+                            : `${signState.admittedSignatures.length}; threshold not recorded`}
+                          )
+                        </p>
+                        {signState.admittedSignatures.length === 0 ? (
+                          <p className="mt-1 text-[11px] text-slate-500">No admitted steward signatures on revision {latest.number} yet.</p>
+                        ) : (
+                          <ul className="mt-1 space-y-1">
+                            {signState.admittedSignatures.map((sig) => (
+                              <li key={sig.eventId} className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-800 dark:text-emerald-300">
+                                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                                <span className="font-mono">{sig.signer}</span>
+                                <span className="font-mono text-slate-500">({sig.eventId})</span>
+                                <span className="text-slate-500">{new Date(sig.at).toLocaleString()}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      {(signState.refusalCode || p.refusals.length > 0) && (
+                        <div
+                          data-testid={`proposal-refusals-${p.id}`}
+                          className="space-y-1 rounded-md border border-rose-200 bg-rose-50/80 p-2 text-[11px] text-rose-900 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200"
+                        >
+                          {signState.refusalCode && (
+                            <p className="flex items-start gap-1.5 font-medium">
+                              <ShieldX className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                <span className="font-mono">{signState.refusalCode}</span>: {signState.refusalReason}
+                              </span>
+                            </p>
+                          )}
+                          {p.refusals.map((ref, idx) => (
+                            <p key={idx} className="flex items-start gap-1.5">
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span>{ref}</span>
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
                     {p.status === 'refining' && isRefiner && !p.agreedOnLatest.includes(me!) && (
                       <button
                         type="button"
@@ -210,12 +452,14 @@ export const VerdantSpaceProposalsPanel: FC = () => {
                         <CheckCircle2 className="h-3.5 w-3.5" /> Agree to revision {latest.number}
                       </button>
                     )}
-                    {p.status === 'promoted' && isSteward && !(p.signedBy ?? []).includes(me!) && (
+                    {isSteward && !(p.signedBy ?? []).includes(me!) && p.status !== 'withdrawn' && (
                       <button
                         type="button"
-                        disabled={busy !== null}
-                        onClick={() => void send(`s:${p.id}`, threadId, `Steward signature on ${p.id} revision ${latest.number}`, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: p.id, revisionDigest: latest.digest })}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 text-xs font-semibold text-white hover:bg-[#0B3D25] disabled:opacity-50"
+                        data-testid={`proposal-sign-${p.id}`}
+                        disabled={busy !== null || !signState.canSign}
+                        title={signState.canSign ? `Sign revision ${latest.number} as steward` : signState.refusalReason ?? 'Cannot sign yet'}
+                        onClick={() => void signProposal(p, threadId, latest.number, latest.digest)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 text-xs font-semibold text-white hover:bg-[#0B3D25] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <PenLine className="h-3.5 w-3.5" /> Sign as steward of {p.context}
                       </button>
@@ -224,7 +468,25 @@ export const VerdantSpaceProposalsPanel: FC = () => {
                       <span className="text-[11px] text-amber-700 dark:text-amber-300">No signing threshold is recorded for {p.context} yet.</span>
                     )}
                   </div>
-                  <ProposalDiscussion proposalId={p.id} threadId={threadId} revisions={p.revisions} />
+                  {feedback && (
+                    <p
+                      data-testid={`proposal-sign-feedback-${p.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className={`mt-2 rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                        feedback.state === 'admitted'
+                          ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                          : feedback.state === 'refused'
+                            ? 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {feedback.code ? `${feedback.code}: ` : ''}
+                      {feedback.message}
+                    </p>
+                  )}
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <ProposalDiscussion proposalId={p.id} threadId={threadId} revisions={p.revisions} />
+                  </div>
                 </li>
               );
             })}

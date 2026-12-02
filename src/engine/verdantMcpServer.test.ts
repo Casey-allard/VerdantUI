@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -26,6 +27,20 @@ import {
   encodeIdentityCidV1,
   verifyAndDecodeIpnsV2Record,
 } from './verdantOpenTransport';
+import {
+  REQUIRED_RELEASE_GATES,
+  SPACE_STEWARD_SIGNATURE_SCHEMA,
+  foldSpaceProposals,
+} from './verdantSpaceProposals';
+import {
+  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_ENROLLMENT_SCHEMA,
+  STEWARD_GRANT_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA,
+  foldStewardship,
+  signedByKeys,
+  stewardsOf,
+} from './verdantStewardship';
 import {
   checkCatalogPin,
   createPrismIdentity,
@@ -1024,6 +1039,528 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.equal(reply.threadId, thr.id);
 
       rtA.dispose();
+      rtB.dispose();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('advanceClosure refuses non-hex compound release digests (v0.18.29 regression) with 0 custody writes and never aborts poll or valid approvals', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-advance-closure-'));
+    try {
+      const rt = new VerdantMcpRuntime({ cwd: tmp, holoPath: join(tmp, 'no-holo.holo') });
+      await rt.ensureInitialized();
+      const stewardId = 'prism:steward-11223344';
+      const thr = await rt.createThread({
+        title: 'Advance Closure Regression',
+        cardinality: 'dyadic',
+        participants: [{ prismId: stewardId, kind: 'human', label: 'Steward' }],
+      });
+
+      const compoundDigest = 'verdantui-v0.18.29@4d32c20c90179717d2da796d3aefa2b361f8fa1f+mcp.sha256-86aa28d7fc87a379840bfeeb39e43e71b1ecdd62e209331148d7ba1befa26d25';
+      const eventsPath = join(tmp, '.verdant', 'mcp', 'threads', `${thr.id}.jsonl`);
+      const compoundProp = {
+        schema: 'verdant/thread-event/1',
+        id: 'evt-compound-prop',
+        threadId: thr.id,
+        kind: 'proposal',
+        at: '2026-12-02T18:50:00.000Z',
+        senderPrismId: stewardId,
+        senderKind: 'human',
+        mlsEpoch: 1,
+        body: 'Release v0.18.29',
+        digest: `blake3:${'a'.repeat(64)}`,
+        data: { proposalDigest: compoundDigest, title: 'v0.18.29' },
+      };
+      const compoundGrant = {
+        schema: 'verdant/thread-event/1',
+        id: 'evt-compound-grant',
+        threadId: thr.id,
+        kind: 'approval',
+        at: '2026-12-02T18:51:00.000Z',
+        senderPrismId: stewardId,
+        senderKind: 'human',
+        mlsEpoch: 1,
+        body: 'Grant v0.18.29',
+        digest: `blake3:${'b'.repeat(64)}`,
+        data: { proposalDigest: compoundDigest, decision: 'grant' },
+      };
+      const eventDigestOnly = `blake3:${'c'.repeat(64)}`;
+      const eventOnlyProp = {
+        schema: 'verdant/thread-event/1',
+        id: 'evt-event-only-prop',
+        threadId: thr.id,
+        kind: 'proposal',
+        at: '2026-12-02T18:52:00.000Z',
+        senderPrismId: stewardId,
+        senderKind: 'human',
+        mlsEpoch: 1,
+        body: 'Event digest only proposal',
+        digest: eventDigestOnly,
+        data: { title: 'No capsule binding' },
+      };
+      const eventOnlyGrant = {
+        schema: 'verdant/thread-event/1',
+        id: 'evt-event-only-grant',
+        threadId: thr.id,
+        kind: 'approval',
+        at: '2026-12-02T18:53:00.000Z',
+        senderPrismId: stewardId,
+        senderKind: 'human',
+        mlsEpoch: 1,
+        body: 'Grant event-only proposal',
+        digest: `blake3:${'d'.repeat(64)}`,
+        data: { proposalDigest: eventDigestOnly, decision: 'grant' },
+      };
+      const existing = existsSync(eventsPath) ? readFileSync(eventsPath, 'utf8') : '';
+      writeFileSync(
+        eventsPath,
+        `${existing}${JSON.stringify(compoundProp)}\n${JSON.stringify(compoundGrant)}\n${JSON.stringify(eventOnlyProp)}\n${JSON.stringify(eventOnlyGrant)}\n`,
+      );
+
+      const custodyDir = join(tmp, '.verdant', 'custody');
+      const beforeCustodyEntries = existsSync(custodyDir) ? readdirSync(custodyDir) : [];
+
+      const res = await rt.advanceClosure(thr.id);
+      assert.equal(res.advanced.length, 0);
+      assert.equal(res.refused.length, 2);
+      assert.ok(res.refused[0].reason.includes('ERR_MISSING_CAPSULE_BINDING'));
+      assert.ok(res.refused[1].reason.includes('ERR_MISSING_CAPSULE_BINDING'));
+
+      const afterCustodyEntries = existsSync(custodyDir) ? readdirSync(custodyDir) : [];
+      assert.deepEqual(afterCustodyEntries, beforeCustodyEntries);
+
+      const validCapsuleKappa = 'e'.repeat(64);
+      const validProp = {
+        schema: 'verdant/thread-event/1',
+        id: 'evt-valid-prop',
+        threadId: thr.id,
+        kind: 'proposal',
+        at: '2026-12-02T18:54:00.000Z',
+        senderPrismId: stewardId,
+        senderKind: 'human',
+        mlsEpoch: 1,
+        body: 'Valid bound release',
+        digest: `blake3:${'1'.repeat(64)}`,
+        data: { proposalDigest: 'verdantui-v0.18.30@bound', capsuleKappa: validCapsuleKappa, title: 'v0.18.30' },
+      };
+      const validGrant = {
+        schema: 'verdant/thread-event/1',
+        id: 'evt-valid-grant',
+        threadId: thr.id,
+        kind: 'approval',
+        at: '2026-12-02T18:55:00.000Z',
+        senderPrismId: stewardId,
+        senderKind: 'human',
+        mlsEpoch: 1,
+        body: 'Grant valid bound release',
+        digest: `blake3:${'2'.repeat(64)}`,
+        data: { proposalDigest: 'verdantui-v0.18.30@bound', decision: 'grant' },
+      };
+      writeFileSync(
+        eventsPath,
+        `${readFileSync(eventsPath, 'utf8')}${JSON.stringify(validProp)}\n${JSON.stringify(validGrant)}\n`,
+      );
+      const res2 = await rt.advanceClosure(thr.id);
+      assert.equal(res2.advanced.length, 1);
+      assert.equal(res2.advanced[0].proposalDigest, 'verdantui-v0.18.30@bound');
+
+      rt.dispose();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('SG-1..SG-11: enforces promoted Space steward signature + complete gate receipts in verdant_ui_publish, retires verdant_ui_release_propose, and is idempotent on replay', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-sig-release-'));
+    try {
+      writeFileSync(join(tmp, 'package.json'), '{"version":"0.18.30"}\n');
+      const git = (...a: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: tmp, encoding: 'utf8' }).trim();
+      git('init', '-q', '-b', 'main');
+      git('add', 'package.json');
+      git('commit', '-q', '-m', 'seed');
+      const headCommit = git('rev-parse', 'HEAD');
+
+      let publishCalls = 0;
+      const rt = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: join(tmp, 'mcp'),
+        custodyDir: join(tmp, 'custody'),
+        followedMailboxes: [],
+        fetchImpl: async () => new Response('not found', { status: 404 }),
+        uiPublishRunner: () => {
+          publishCalls += 1;
+          return `verdant-release: LIVE · v0.18.30 · pin=vrel-1122334455667788 · live=[live-browser-peers,live-mcp-peers] · degradedOptional=[]`;
+        },
+      });
+      const id = await rt.ensureInitialized();
+      (rt as unknown as { owners: unknown }).owners = [
+        { role: 'verdantui-release-steward', publicKeyXY: [id.publicKeyJwk.x, id.publicKeyJwk.y] },
+      ];
+      const thr = await rt.createThread({
+        title: 'VerdantUI Releases Space',
+        cardinality: 'self',
+        participants: [{ prismId: id.prismId, kind: 'agent', label: 'Steward' }],
+      });
+
+      // SG-11: verdant_ui_release_propose is retired with ERR_DEPRECATED_USE_STEWARD_SIGNATURE
+      const depRes = await rt.callTool('verdant_ui_release_propose', { threadId: thr.id, why: 'test' });
+      assert.equal(depRes.isError, true);
+      assert.match(depRes.content[0].text, /ERR_DEPRECATED_USE_STEWARD_SIGNATURE/);
+
+      // SG-2/SG-3: missing or unknown signatureEventId -> ERR_UNSIGNED_RELEASE
+      const missingRes = await rt.callTool('verdant_ui_publish', {});
+      assert.equal(missingRes.isError, true);
+      assert.match(missingRes.content[0].text, /ERR_UNSIGNED_RELEASE/);
+
+      const unknownRes = await rt.callTool('verdant_ui_publish', { signatureEventId: 'evt-000000000000' });
+      assert.equal(unknownRes.isError, true);
+      assert.match(unknownRes.content[0].text, /ERR_UNSIGNED_RELEASE/);
+
+      // SG-4: legacy approval event refused with ERR_UNSIGNED_RELEASE
+      const legacyApp = await rt.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'approval',
+        body: 'Legacy approval',
+        data: { proposalDigest: `verdantui-v0.18.30@${headCommit}`, decision: 'grant' },
+      });
+      const legacyRes = await rt.callTool('verdant_ui_publish', { approvalEventId: legacyApp.id });
+      assert.equal(legacyRes.isError, true);
+      assert.match(legacyRes.content[0].text, /ERR_UNSIGNED_RELEASE/);
+
+      // Bootstrap stewardship + threshold for 'releases'
+      await rt.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'frame-update',
+        body: 'Bootstrap steward',
+        data: { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] },
+      });
+      await rt.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'frame-update',
+        body: 'Threshold 1',
+        data: { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 },
+      });
+
+      // SG-5: unpromoted proposal signature refused with ERR_UNSIGNED_RELEASE
+      await rt.callTool('verdant_space_proposal', {
+        action: 'create',
+        threadId: thr.id,
+        proposalId: 'rel-v01830',
+        context: 'releases',
+        refiners: [id.prismId],
+        title: 'Release v0.18.30',
+        summary: 'Test release',
+        body: { version: '0.18.30', commit: headCommit },
+      });
+      const unpromotedSig = await rt.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'frame-update',
+        body: 'Premature sig',
+        data: { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'rel-v01830', revisionDigest: 'unused' },
+      });
+      const unpromotedRes = await rt.callTool('verdant_ui_publish', { signatureEventId: unpromotedSig.id });
+      assert.equal(unpromotedRes.isError, true);
+      assert.match(unpromotedRes.content[0].text, /ERR_UNSIGNED_RELEASE/);
+
+      // Agree & promote rev 1, attach only 11/12 gates -> refused with ERR_UNSIGNED_RELEASE
+      await rt.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'rel-v01830' });
+      await rt.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'rel-v01830' });
+      await rt.callTool('verdant_space_proposal', {
+        action: 'gate-receipt',
+        threadId: thr.id,
+        proposalId: 'rel-v01830',
+        gates: REQUIRED_RELEASE_GATES.slice(0, 11).map((g) => ({ gate: g, ok: true, ms: 50 })),
+      });
+      // Even if a signature event is appended manually while 12th gate is missing, publish refuses ERR_UNSIGNED_RELEASE
+      const preGateSign = JSON.parse(
+        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-v01830' })).content[0].text,
+      ) as { eventId: string; refusals: string[] };
+      assert.ok(preGateSign.refusals.some((r) => /ERR_UNSIGNED_RELEASE/.test(r)));
+      const incompleteRes = await rt.callTool('verdant_ui_publish', { signatureEventId: preGateSign.eventId });
+      assert.equal(incompleteRes.isError, true);
+      assert.match(incompleteRes.content[0].text, /ERR_UNSIGNED_RELEASE/);
+      assert.equal(publishCalls, 0);
+
+      // SG-1: record the 12th gate receipt, sign properly, and publish!
+      await rt.callTool('verdant_space_proposal', {
+        action: 'gate-receipt',
+        threadId: thr.id,
+        proposalId: 'rel-v01830',
+        gate: REQUIRED_RELEASE_GATES[11],
+        ok: true,
+        ms: 120,
+      });
+      const signedRes = JSON.parse(
+        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-v01830' })).content[0].text,
+      ) as { eventId: string; status: string; refusals: string[] };
+      assert.equal(signedRes.status, 'signed');
+
+      const pubRes = await rt.callTool('verdant_ui_publish', { signatureEventId: signedRes.eventId });
+      assert.equal(pubRes.isError, false);
+      const receipt1 = JSON.parse(pubRes.content[0].text) as { ok: boolean; pin: string; signatureEventId: string; code?: string };
+      assert.equal(receipt1.ok, true);
+      assert.equal(receipt1.pin, 'vrel-1122334455667788');
+      assert.equal(receipt1.signatureEventId, signedRes.eventId);
+      assert.equal(publishCalls, 1);
+
+      // SG-9: replay same signatureEventId -> ERR_RELEASE_ALREADY_ISSUED returning original receipt with ZERO second publish
+      const replayRes = await rt.callTool('verdant_ui_publish', { signatureEventId: signedRes.eventId });
+      assert.equal(replayRes.isError, false);
+      const replayObj = JSON.parse(replayRes.content[0].text) as {
+        ok: boolean;
+        idempotentReplay: boolean;
+        code: string;
+        pin: string;
+        signatureEventId: string;
+      };
+      assert.equal(replayObj.ok, true);
+      assert.equal(replayObj.idempotentReplay, true);
+      assert.equal(replayObj.code, 'ERR_RELEASE_ALREADY_ISSUED');
+      assert.equal(replayObj.pin, 'vrel-1122334455667788');
+      assert.equal(replayObj.signatureEventId, signedRes.eventId);
+      assert.equal(publishCalls, 1);
+
+      // SG-10: commit mismatch refuses with ERR_GRANT_MISMATCH (0 publish calls)
+      await rt.callTool('verdant_space_proposal', {
+        action: 'create',
+        threadId: thr.id,
+        proposalId: 'rel-mismatch',
+        context: 'releases',
+        refiners: [id.prismId],
+        title: 'Wrong commit',
+        summary: 'Mismatch',
+        body: { version: '0.18.30', commit: '0'.repeat(40) },
+      });
+      await rt.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'rel-mismatch' });
+      await rt.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'rel-mismatch' });
+      await rt.callTool('verdant_space_proposal', {
+        action: 'gate-receipt',
+        threadId: thr.id,
+        proposalId: 'rel-mismatch',
+        gates: REQUIRED_RELEASE_GATES.map((g) => ({ gate: g, ok: true })),
+      });
+      const mismatchSig = JSON.parse(
+        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-mismatch' })).content[0].text,
+      ) as { eventId: string };
+      const mismatchPub = await rt.callTool('verdant_ui_publish', { signatureEventId: mismatchSig.eventId });
+      assert.equal(mismatchPub.isError, true);
+      assert.match(mismatchPub.content[0].text, /ERR_GRANT_MISMATCH/);
+      assert.equal(publishCalls, 1);
+
+      rt.dispose();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('GOV-1: preserves steward-enrollment, steward-grant, and steward-threshold across snapshots & distributes them to late-joining nodes so existing signatures validate at signing time with zero re-signing', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-gov1-'));
+    try {
+      const store = new Map<string, Uint8Array>();
+      const mockFetch: typeof fetch = async (input, init) => {
+        const url = String(input);
+        const m = /\/routing\/v1\/ipns\/([^/?]+)/.exec(url);
+        if (!m) return new Response('not found', { status: 404 });
+        const key = decodeURIComponent(m[1]);
+        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          const bytes =
+            init?.body instanceof Uint8Array
+              ? new Uint8Array(init.body)
+              : new Uint8Array(await new Response(init?.body).arrayBuffer());
+          store.set(key, bytes);
+          return new Response(null, { status: 200 });
+        }
+        const found = store.get(key);
+        return found
+          ? new Response(new Uint8Array(found), { status: 200, headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' } })
+          : new Response('not found', { status: 404 });
+      };
+
+      const dirA = join(tmp, 'a');
+      const dirB = join(tmp, 'b');
+      const dirS = join(tmp, 's');
+      for (const d of [dirA, dirB, dirS]) mkdirSync(d, { recursive: true });
+      const mbA = await createEd25519IpnsKeypair();
+      const mbB = await createEd25519IpnsKeypair();
+      const mbS = await createEd25519IpnsKeypair();
+      writeFileSync(join(dirA, 'ipns-mailbox-key.json'), JSON.stringify({ ...mbA, schema: 'verdant/ipns-mailbox-key/1' }));
+      writeFileSync(join(dirB, 'ipns-mailbox-key.json'), JSON.stringify({ ...mbB, schema: 'verdant/ipns-mailbox-key/1' }));
+      writeFileSync(join(dirS, 'ipns-mailbox-key.json'), JSON.stringify({ ...mbS, schema: 'verdant/ipns-mailbox-key/1' }));
+
+      // Truncated retention window (maxRetainedThreadEvents: 3) to prove GOV-1 pins governance records in snapshots
+      const rtA = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: dirA,
+        custodyDir: join(tmp, 'cust-a'),
+        followedMailboxes: [mbS.ipnsName],
+        fetchImpl: mockFetch,
+        maxRetainedThreadEvents: 3,
+      });
+      const rtS = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: dirS,
+        custodyDir: join(tmp, 'cust-s'),
+        followedMailboxes: [mbA.ipnsName],
+        fetchImpl: mockFetch,
+      });
+      const idA = await rtA.ensureInitialized();
+      const idS = await rtS.ensureInitialized();
+      const rootOwners = [{ role: 'verdantui-release-steward', publicKeyXY: [idA.publicKeyJwk.x!, idA.publicKeyJwk.y!] as const }];
+      (rtA as unknown as { owners: unknown }).owners = rootOwners;
+      (rtS as unknown as { owners: unknown }).owners = rootOwners;
+
+      type Adapter = { ensureDerivedPushKeys(): Promise<{ hpkePk: Uint8Array }>; storePeerProfile(p: unknown): void };
+      const adapterOf = (rt: VerdantMcpRuntime) => (rt as unknown as { getStudioAdapter(): Adapter }).getStudioAdapter();
+      const b64u = (b: Uint8Array) => Buffer.from(b).toString('base64url');
+      const prof = (prismId: string, pk: Uint8Array) => ({ prismId, hpkePublicKey: b64u(pk), updatedAt: new Date().toISOString() });
+
+      const pkA = (await adapterOf(rtA).ensureDerivedPushKeys()).hpkePk;
+      const pkS = (await adapterOf(rtS).ensureDerivedPushKeys()).hpkePk;
+      adapterOf(rtA).storePeerProfile(prof(idS.prismId, pkS));
+      adapterOf(rtS).storePeerProfile(prof(idA.prismId, pkA));
+
+      // Epoch 1: [A, Steward S] only (late-joiner B is NOT in the thread yet!)
+      const thr = await rtA.createThread({
+        title: 'GOV-1 Space',
+        cardinality: 'dyadic',
+        participants: [
+          { prismId: idA.prismId, kind: 'agent', label: 'Root A' },
+          { prismId: idS.prismId, kind: 'human', label: 'Steward S' },
+        ],
+      });
+      await rtA.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'frame-update',
+        body: 'Bootstrap',
+        data: { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] },
+      });
+      await rtA.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'frame-update',
+        body: 'Threshold',
+        data: { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 },
+      });
+      await rtS.syncFromPublicIpnsMailboxes();
+      const enr = await rtS.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'frame-update',
+        body: 'Enroll Steward S',
+        data: { schema: STEWARD_ENROLLMENT_SCHEMA, applicant: idS.prismId, context: 'releases', work: 'release signoff', evidence: [] },
+      });
+      await rtA.syncFromPublicIpnsMailboxes();
+      await rtA.sendThreadEvent({
+        threadId: thr.id,
+        kind: 'frame-update',
+        body: 'Admit Steward S',
+        data: { schema: STEWARD_GRANT_SCHEMA, enrollment: enr.id, actions: ['maintain', 'publish'] },
+      });
+
+      // Push >3 chat messages past maxRetainedThreadEvents: 3
+      for (let i = 0; i < 6; i += 1) {
+        await rtA.sendThreadEvent({ threadId: thr.id, kind: 'message', body: `Chatter ${i}` });
+      }
+
+      // Snapshot read via resources/read must retain all 4 governance events despite maxRetainedThreadEvents=3
+      const snapRead = JSON.parse(
+        (
+          (await rtA.handleJsonRpc({
+            jsonrpc: '2.0',
+            id: 10,
+            method: 'resources/read',
+            params: { uri: `verdant://thread/${thr.id}` },
+          })) as { result: { contents: Array<{ text: string }> } }
+        ).result.contents[0].text,
+      ) as { events: UniversalThreadEvent[]; governanceEvents: UniversalThreadEvent[] };
+      assert.equal(snapRead.governanceEvents.length, 4);
+      const readSchemas = new Set(snapRead.events.map((e) => e.data?.schema));
+      assert.ok(readSchemas.has(STEWARD_BOOTSTRAP_SCHEMA));
+      assert.ok(readSchemas.has(STEWARD_THRESHOLD_SCHEMA));
+      assert.ok(readSchemas.has(STEWARD_ENROLLMENT_SCHEMA));
+      assert.ok(readSchemas.has(STEWARD_GRANT_SCHEMA));
+
+      // Proposal promoted + gated + signed by Steward S at epoch 1 (BEFORE B joins!)
+      await rtA.callTool('verdant_space_proposal', {
+        action: 'create',
+        threadId: thr.id,
+        proposalId: 'gov-rel-1',
+        context: 'releases',
+        refiners: [idA.prismId],
+        title: 'GOV-1 Release',
+        summary: 'Signed before B joined',
+        body: {},
+      });
+      await rtA.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'gov-rel-1' });
+      await rtA.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'gov-rel-1' });
+      await rtA.callTool('verdant_space_proposal', {
+        action: 'gate-receipt',
+        threadId: thr.id,
+        proposalId: 'gov-rel-1',
+        gates: REQUIRED_RELEASE_GATES.map((g) => ({ gate: g, ok: true })),
+      });
+      await rtS.syncFromPublicIpnsMailboxes();
+      const sSigned = JSON.parse(
+        (await rtS.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'gov-rel-1' })).content[0].text,
+      ) as { eventId: string; status: string };
+      assert.equal(sSigned.status, 'signed');
+      await rtA.syncFromPublicIpnsMailboxes();
+
+      // Late-joining node B joins at epoch 2 (cannot decrypt epoch-1 HPKE prev messages; bounded maxPrevDepth: 2)
+      const rtB = new VerdantMcpRuntime({
+        cwd: tmp,
+        dataDir: dirB,
+        custodyDir: join(tmp, 'cust-b'),
+        followedMailboxes: [mbA.ipnsName, mbS.ipnsName],
+        fetchImpl: mockFetch,
+      });
+      const idB = await rtB.ensureInitialized();
+      (rtB as unknown as { owners: unknown }).owners = rootOwners;
+      const pkB = (await adapterOf(rtB).ensureDerivedPushKeys()).hpkePk;
+      adapterOf(rtA).storePeerProfile(prof(idB.prismId, pkB));
+      adapterOf(rtS).storePeerProfile(prof(idB.prismId, pkB));
+
+      // Add B to the thread, distribute GOV-1 snapshot, and re-send/deliver Steward S's signature event (zero re-signing!)
+      rtA.updateThreadParticipants(thr.id, [
+        { prismId: idA.prismId, kind: 'agent', label: 'Root A' },
+        { prismId: idS.prismId, kind: 'human', label: 'Steward S' },
+        { prismId: idB.prismId, kind: 'agent', label: 'Late Joiner B' },
+      ]);
+      const snapPub = await rtA.publishThreadGovernanceSnapshot(thr.id);
+      assert.equal(snapPub.published, true);
+      assert.equal(snapPub.count, 4);
+
+      // Also sync with maxPrevDepth: 1 so B only sees the snapshot + latest signature (not the epoch-1 governance events in prev!)
+      await rtB.syncFromPublicIpnsMailboxes({ maxPrevDepth: 1 });
+
+      // Deliver the existing signed proposal & S's existing signature (zero re-signing!) to B as a sealed thread-event
+      const heldEventsA = (rtA as unknown as { readThreadEvents(t: string): UniversalThreadEvent[] }).readThreadEvents(thr.id);
+      for (const ev of heldEventsA.filter((e) => String((e.data as { proposalId?: unknown } | undefined)?.proposalId ?? '') === 'gov-rel-1')) {
+        await (rtA as unknown as { publishThreadPayloadSealed(i: unknown, t: string, p: unknown): Promise<unknown> })
+          .publishThreadPayloadSealed(idA, thr.id, { type: 'verdant/thread-event/1', event: ev });
+      }
+      await rtB.syncFromPublicIpnsMailboxes({ maxPrevDepth: 20 });
+
+      // Late-joining node B evaluates Steward S's original signature at signing time with ZERO re-signing!
+      const bSteward = rtB.heldStewardship();
+      const bEvents = (rtB as unknown as { readThreadEvents(t: string): UniversalThreadEvent[] }).readThreadEvents(thr.id);
+      const [bProp] = foldSpaceProposals(bEvents, {
+        stewardsOf: (ctx, at) => stewardsOf(bSteward.grants, ctx, at),
+        threshold: (ctx) => bSteward.thresholds[ctx],
+        requiredGates: (ctx, p) => (ctx === 'releases' ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])] : p.declaredGates),
+      });
+      assert.ok(bProp, 'Late-joining node B folded the proposal');
+      assert.equal(bProp.status, 'signed');
+      assert.deepEqual(bProp.signedBy, [idS.prismId]);
+      assert.equal(bProp.signatures?.[0]?.eventId, sSigned.eventId);
+
+      // Double-check stewardship folded identically on B
+      const foldedDirect = foldStewardship(bEvents as never, signedByKeys(rootOwners));
+      assert.equal(foldedDirect.thresholds['releases'], 1);
+      assert.ok(stewardsOf(foldedDirect.grants, 'releases', Date.now()).includes(idS.prismId));
+
+      rtA.dispose();
+      rtS.dispose();
       rtB.dispose();
     } finally {
       rmSync(tmp, { recursive: true, force: true });

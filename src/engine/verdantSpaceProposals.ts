@@ -12,8 +12,25 @@ export const SPACE_PROPOSAL_SCHEMA = 'verdant-ui/space-proposal/1' as const;
 export const SPACE_REVISION_SCHEMA = 'verdant-ui/space-proposal-revision/1' as const;
 export const SPACE_AGREEMENT_SCHEMA = 'verdant-ui/space-proposal-agreement/1' as const;
 export const SPACE_PROMOTION_SCHEMA = 'verdant-ui/space-proposal-promotion/1' as const;
+export const SPACE_GATE_RECEIPT_SCHEMA = 'verdant-ui/space-gate-receipt/1' as const;
 export const SPACE_STEWARD_SIGNATURE_SCHEMA = 'verdant-ui/space-proposal-signature/1' as const;
 export const SPACE_WITHDRAWAL_SCHEMA = 'verdant-ui/space-proposal-withdrawal/1' as const;
+
+/** Required local verification gates matching `MIRROR_LOCAL_GATES` for `releases` proposals. */
+export const REQUIRED_RELEASE_GATES: readonly string[] = [
+  'prism:build',
+  'prism:check',
+  'prism:vectors',
+  'eval:surface',
+  'eval:facets',
+  'ratchet',
+  'studio:check',
+  'lint',
+  'test',
+  'send-receive-liveness',
+  'test:bench',
+  'build:pages',
+] as const;
 
 /** The subset of a verified thread event this module reads. */
 export interface SpaceEvent {
@@ -34,6 +51,32 @@ export interface Revision {
   readonly body: unknown;
 }
 
+export interface GateReceipt {
+  readonly gate: string;
+  readonly revisionDigest: string;
+  readonly ok: boolean;
+  readonly eventId: string;
+  readonly signer: string;
+  readonly at: string;
+  readonly ms?: number;
+  readonly reason?: string;
+}
+
+export type GateStatusState = 'passed' | 'failed' | 'missing';
+
+export interface RequiredGateStatus {
+  readonly gate: string;
+  readonly state: GateStatusState;
+  readonly receipt?: GateReceipt;
+}
+
+export interface AdmittedSignature {
+  readonly signer: string;
+  readonly eventId: string;
+  readonly at: string;
+  readonly revisionDigest: string;
+}
+
 export type ProposalStatus = 'refining' | 'promoted' | 'signed' | 'withdrawn';
 
 export interface SpaceProposal {
@@ -47,12 +90,67 @@ export interface SpaceProposal {
   readonly status: ProposalStatus;
   readonly promotedAt?: string;
   readonly signedBy?: readonly string[];
+  readonly signatures?: readonly AdmittedSignature[];
+  readonly requiredGates: readonly string[];
+  readonly gateReceipts: readonly GateReceipt[];
   readonly refusals: readonly string[];
+}
+
+export interface ProposalSignState {
+  readonly proposalId: string;
+  readonly revisionNumber: number;
+  readonly revisionDigest: string;
+  readonly allRefinersAgreed: boolean;
+  readonly missingRefiners: readonly string[];
+  readonly gateStatuses: readonly RequiredGateStatus[];
+  readonly allRequiredGatesPassed: boolean;
+  readonly missingGates: readonly string[];
+  readonly failedGates: readonly string[];
+  readonly admittedSignatures: readonly AdmittedSignature[];
+  readonly threshold: number | undefined;
+  readonly thresholdMet: boolean;
+  readonly canSign: boolean;
+  readonly refusalCode: string | null;
+  readonly refusalReason: string | null;
 }
 
 type Data = Record<string, unknown>;
 const data = (e: SpaceEvent): Data => (e.data && typeof e.data === 'object' ? (e.data as Data) : {});
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
+
+function extractRequiredGates(d: Data): string[] | null {
+  const fromData = Array.isArray(d.requiredGates) ? d.requiredGates.map(str).filter(Boolean) : null;
+  if (fromData) return [...new Set(fromData)];
+  const bodyObj = d.body && typeof d.body === 'object' ? (d.body as Data) : null;
+  if (bodyObj && Array.isArray(bodyObj.requiredGates)) {
+    return [...new Set(bodyObj.requiredGates.map(str).filter(Boolean))];
+  }
+  return null;
+}
+
+function parseGateEntries(d: Data): Array<{ readonly gate: string; readonly ok: boolean; readonly ms?: number; readonly reason?: string }> {
+  const out: Array<{ readonly gate: string; readonly ok: boolean; readonly ms?: number; readonly reason?: string }> = [];
+  if (Array.isArray(d.gates)) {
+    for (const item of d.gates) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Data;
+      const gate = str(rec.gate) || str(rec.name);
+      if (!gate) continue;
+      const ok = rec.ok === true || rec.passed === true || rec.state === 'passed';
+      const ms = typeof rec.ms === 'number' && Number.isFinite(rec.ms) ? rec.ms : undefined;
+      const reason = str(rec.reason) || undefined;
+      out.push({ gate, ok, ...(ms !== undefined ? { ms } : {}), ...(reason ? { reason } : {}) });
+    }
+    return out;
+  }
+  const gate = str(d.gate) || str(d.name);
+  if (!gate) return out;
+  const ok = d.ok === true || d.passed === true || d.state === 'passed';
+  const ms = typeof d.ms === 'number' && Number.isFinite(d.ms) ? d.ms : undefined;
+  const reason = str(d.reason) || undefined;
+  out.push({ gate, ok, ...(ms !== undefined ? { ms } : {}), ...(reason ? { reason } : {}) });
+  return out;
+}
 
 /**
  * Fold Space events into proposals. `stewardsOf(context, at)` names who may sign for a context;
@@ -63,12 +161,18 @@ export function foldSpaceProposals(
   opts: {
     readonly stewardsOf: (context: string, at: number) => readonly string[];
     readonly threshold: (context: string) => number | undefined;
+    readonly requiredGates?: (context: string, proposal: { readonly id: string; readonly declaredGates: readonly string[]; readonly body: unknown }) => readonly string[];
+    readonly maySign?: (signer: string, context: string, at: number) => boolean;
   },
 ): SpaceProposal[] {
   const ordered = [...events].sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1));
   const byId = new Map<string, {
     id: string; context: string; proposer: string; refiners: string[]; revisions: Revision[];
-    agreements: Map<string, string>; status: ProposalStatus; promotedAt?: string; signatures: Set<string>; refusals: string[];
+    agreements: Map<string, string>; status: ProposalStatus; promotedAt?: string;
+    signatures: Map<string, AdmittedSignature>;
+    requiredGates: string[];
+    gateReceiptsByRev: Map<string, Map<string, GateReceipt>>;
+    refusals: string[];
   }>();
   for (const e of ordered) {
     const d = data(e);
@@ -77,8 +181,14 @@ export function foldSpaceProposals(
       const id = str(d.proposalId);
       const refiners = Array.isArray(d.refiners) ? [...new Set(d.refiners.map(str).filter(Boolean))] : [];
       if (!id || byId.has(id) || refiners.length === 0 || !refiners.includes(e.senderPrismId) || !str(d.digest)) continue;
+      const context = str(d.context);
+      const declaredGates = extractRequiredGates(d) ?? [];
+      const requiredGates = opts.requiredGates
+        ? [...new Set(opts.requiredGates(context, { id, declaredGates, body: d.body }).filter(Boolean))]
+        : declaredGates;
       byId.set(id, {
-        id, context: str(d.context), proposer: e.senderPrismId, refiners, agreements: new Map(), status: 'refining', signatures: new Set(), refusals: [],
+        id, context, proposer: e.senderPrismId, refiners, agreements: new Map(), status: 'refining',
+        signatures: new Map(), requiredGates, gateReceiptsByRev: new Map(), refusals: [],
         revisions: [{ number: 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title), summary: str(d.summary), body: d.body }],
       });
       continue;
@@ -91,13 +201,42 @@ export function foldSpaceProposals(
       if (p.status !== 'refining') { refuse('revision after promotion'); continue; }
       if (!p.refiners.includes(e.senderPrismId)) { refuse('revision by a non-refiner'); continue; }
       if (Number(d.revision) !== latest.number + 1 || str(d.parent) !== latest.digest || !str(d.digest)) { refuse('revision does not extend the latest revision'); continue; }
-      p.revisions.push({ number: latest.number + 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title) || latest.title, summary: str(d.summary) || latest.summary, body: d.body });
+      const revBody = d.body;
+      p.revisions.push({ number: latest.number + 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title) || latest.title, summary: str(d.summary) || latest.summary, body: revBody });
       p.agreements.clear();
+      const updatedGates = extractRequiredGates(d);
+      if (updatedGates) {
+        p.requiredGates = opts.requiredGates
+          ? [...new Set(opts.requiredGates(p.context, { id: p.id, declaredGates: updatedGates, body: revBody }).filter(Boolean))]
+          : updatedGates;
+      }
     } else if (schema === SPACE_AGREEMENT_SCHEMA) {
       if (p.status !== 'refining') continue;
       if (!p.refiners.includes(e.senderPrismId)) { refuse('agreement by a non-refiner'); continue; }
       if (str(d.revisionDigest) !== latest.digest) { refuse('agreement names a superseded revision'); continue; }
       p.agreements.set(e.senderPrismId, latest.digest);
+    } else if (schema === SPACE_GATE_RECEIPT_SCHEMA) {
+      if (p.status === 'withdrawn') { refuse('gate receipt after withdrawal'); continue; }
+      if (str(d.revisionDigest) !== latest.digest) { refuse('gate receipt names a superseded revision'); continue; }
+      const entries = parseGateEntries(d);
+      if (entries.length === 0) { refuse('gate receipt names no gate'); continue; }
+      let map = p.gateReceiptsByRev.get(latest.digest);
+      if (!map) {
+        map = new Map<string, GateReceipt>();
+        p.gateReceiptsByRev.set(latest.digest, map);
+      }
+      for (const entry of entries) {
+        map.set(entry.gate, {
+          gate: entry.gate,
+          revisionDigest: latest.digest,
+          ok: entry.ok,
+          eventId: e.id,
+          signer: e.senderPrismId,
+          at: e.at,
+          ...(entry.ms !== undefined ? { ms: entry.ms } : {}),
+          ...(entry.reason ? { reason: entry.reason } : {}),
+        });
+      }
     } else if (schema === SPACE_PROMOTION_SCHEMA) {
       if (p.status !== 'refining') continue;
       if (!p.refiners.includes(e.senderPrismId)) { refuse('promotion by a non-refiner'); continue; }
@@ -106,10 +245,29 @@ export function foldSpaceProposals(
       p.status = 'promoted';
       p.promotedAt = e.at;
     } else if (schema === SPACE_STEWARD_SIGNATURE_SCHEMA) {
-      if (p.status !== 'promoted') { refuse('steward signature before promotion'); continue; }
+      if (p.status !== 'promoted' && p.status !== 'signed') { refuse('steward signature before promotion'); continue; }
       if (str(d.revisionDigest) !== latest.digest) { refuse('signature names another revision'); continue; }
-      if (!opts.stewardsOf(p.context, Date.parse(e.at)).includes(e.senderPrismId)) { refuse(`signer is not a steward of ${p.context}`); continue; }
-      p.signatures.add(e.senderPrismId);
+      const signedAtMs = Date.parse(e.at);
+      if (!opts.stewardsOf(p.context, signedAtMs).includes(e.senderPrismId) || (opts.maySign && !opts.maySign(e.senderPrismId, p.context, signedAtMs))) {
+        refuse(`signer is not a steward of ${p.context}`);
+        continue;
+      }
+      if (p.requiredGates.length > 0) {
+        const receipts = p.gateReceiptsByRev.get(latest.digest);
+        const unpassed = p.requiredGates.filter((g) => receipts?.get(g)?.ok !== true);
+        if (unpassed.length > 0) {
+          refuse(`ERR_UNSIGNED_RELEASE: gate receipts incomplete or failed for ${latest.digest} (${unpassed.join(', ')})`);
+          continue;
+        }
+      }
+      if (!p.signatures.has(e.senderPrismId)) {
+        p.signatures.set(e.senderPrismId, {
+          signer: e.senderPrismId,
+          eventId: e.id,
+          at: e.at,
+          revisionDigest: latest.digest,
+        });
+      }
       const t = opts.threshold(p.context);
       if (t !== undefined && t >= 1 && p.signatures.size >= t) p.status = 'signed';
     } else if (schema === SPACE_WITHDRAWAL_SCHEMA) {
@@ -119,6 +277,9 @@ export function foldSpaceProposals(
   }
   return [...byId.values()].map((p) => {
     const latest = p.revisions[p.revisions.length - 1]!;
+    const latestReceipts = p.gateReceiptsByRev.get(latest.digest);
+    const gateReceipts = latestReceipts ? [...latestReceipts.values()] : [];
+    const signatureList = [...p.signatures.values()];
     return {
       id: p.id,
       context: p.context,
@@ -128,10 +289,104 @@ export function foldSpaceProposals(
       agreedOnLatest: p.refiners.filter((r) => p.agreements.get(r) === latest.digest || (p.status !== 'refining' && p.status !== 'withdrawn')),
       status: p.status,
       ...(p.promotedAt ? { promotedAt: p.promotedAt } : {}),
-      ...(p.signatures.size ? { signedBy: [...p.signatures] } : {}),
+      ...(signatureList.length ? { signedBy: signatureList.map((s) => s.signer), signatures: signatureList } : {}),
+      requiredGates: p.requiredGates,
+      gateReceipts,
       refusals: p.refusals,
     };
   });
+}
+
+/**
+ * Evaluate per-gate status, receiver-admitted signatures, typed refusals, and whether `Sign`
+ * may be enabled for the viewer on the proposal's exact latest revision (`UX-4` / `SG-11..SG-16`).
+ */
+export function evaluateProposalSignState(
+  proposal: SpaceProposal,
+  opts: {
+    readonly viewerPrismId: string | null | undefined;
+    readonly isSteward: boolean;
+    readonly mayPublish?: boolean;
+    readonly threshold: number | undefined;
+    readonly requiredGates?: readonly string[];
+  },
+): ProposalSignState {
+  const latest = proposal.revisions[proposal.revisions.length - 1]!;
+  const missingRefiners = proposal.refiners.filter((r) => !proposal.agreedOnLatest.includes(r));
+  const allRefinersAgreed = missingRefiners.length === 0;
+  const gateList = [...new Set([...(proposal.requiredGates ?? []), ...(opts.requiredGates ?? [])])];
+  const receiptsByGate = new Map(
+    proposal.gateReceipts.filter((r) => r.revisionDigest === latest.digest).map((r) => [r.gate, r]),
+  );
+  const gateStatuses: RequiredGateStatus[] = gateList.map((gate) => {
+    const receipt = receiptsByGate.get(gate);
+    if (!receipt) return { gate, state: 'missing' };
+    return { gate, state: receipt.ok ? 'passed' : 'failed', receipt };
+  });
+  const missingGates = gateStatuses.filter((g) => g.state === 'missing').map((g) => g.gate);
+  const failedGates = gateStatuses.filter((g) => g.state === 'failed').map((g) => g.gate);
+  const allRequiredGatesPassed = missingGates.length === 0 && failedGates.length === 0;
+  const admittedSignatures = proposal.signatures ?? [];
+  const alreadySignedByViewer =
+    !!opts.viewerPrismId && admittedSignatures.some((s) => s.signer === opts.viewerPrismId);
+  const thresholdMet =
+    opts.threshold !== undefined && opts.threshold >= 1 && admittedSignatures.length >= opts.threshold;
+
+  let refusalCode: string | null = null;
+  let refusalReason: string | null = null;
+  if (proposal.status === 'withdrawn') {
+    refusalCode = 'ERR_PROPOSAL_WITHDRAWN';
+    refusalReason = 'Proposal was withdrawn by its proposer.';
+  } else if (!allRefinersAgreed) {
+    refusalCode = 'ERR_REFINER_AGREEMENT_REQUIRED';
+    refusalReason = `Waiting for refiner agreement on revision ${latest.number} from ${missingRefiners.join(', ')}.`;
+  } else if (proposal.status === 'refining') {
+    refusalCode = 'ERR_NOT_PROMOTED';
+    refusalReason = `All refiners agreed on revision ${latest.number}; waiting for promotion before steward signature.`;
+  } else if (failedGates.length > 0) {
+    refusalCode = 'ERR_GATE_FAILED';
+    refusalReason = `Required gate(s) failed for revision ${latest.number}: ${failedGates.join(', ')}.`;
+  } else if (missingGates.length > 0) {
+    refusalCode = 'ERR_MISSING_GATE_RECEIPTS';
+    refusalReason = `Missing required gate receipts for revision ${latest.number}: ${missingGates.join(', ')}.`;
+  } else if (opts.threshold === undefined || opts.threshold < 1) {
+    refusalCode = 'ERR_NO_DECLARED_QUORUM';
+    refusalReason = `No signing threshold is recorded for ${proposal.context} yet.`;
+  } else if (!opts.isSteward) {
+    refusalCode = 'ERR_NOT_STEWARD';
+    refusalReason = `Viewer is not a steward of ${proposal.context}.`;
+  } else if (opts.mayPublish === false) {
+    refusalCode = 'ERR_ACTION_SCOPE';
+    refusalReason = `Steward grant for ${proposal.context} does not include publish scope.`;
+  }
+
+  const canSign =
+    proposal.status === 'promoted' &&
+    allRefinersAgreed &&
+    allRequiredGatesPassed &&
+    opts.isSteward &&
+    opts.mayPublish !== false &&
+    !alreadySignedByViewer &&
+    opts.threshold !== undefined &&
+    opts.threshold >= 1;
+
+  return {
+    proposalId: proposal.id,
+    revisionNumber: latest.number,
+    revisionDigest: latest.digest,
+    allRefinersAgreed,
+    missingRefiners,
+    gateStatuses,
+    allRequiredGatesPassed,
+    missingGates,
+    failedGates,
+    admittedSignatures,
+    threshold: opts.threshold,
+    thresholdMet,
+    canSign,
+    refusalCode,
+    refusalReason,
+  };
 }
 
 /** Proposals a viewer should act on: refiners see refining ones, stewards see promoted ones. */
@@ -189,6 +444,13 @@ const STEP_TEXT: Record<string, (d: Data) => string> = {
   [SPACE_PROPOSAL_SCHEMA]: () => 'proposed revision 1',
   [SPACE_REVISION_SCHEMA]: (d) => `revised to revision ${Number(d.revision)}${str(d.summary) ? `: ${str(d.summary)}` : ''}`,
   [SPACE_AGREEMENT_SCHEMA]: () => 'agreed',
+  [SPACE_GATE_RECEIPT_SCHEMA]: (d) => {
+    const entries = parseGateEntries(d);
+    if (entries.length === 0) return 'recorded gate receipt';
+    if (entries.length === 1) return `recorded gate ${entries[0]!.gate}: ${entries[0]!.ok ? 'passed' : 'failed'}`;
+    const passed = entries.filter((g) => g.ok).length;
+    return `recorded ${passed}/${entries.length} gate receipts`;
+  },
   [SPACE_PROMOTION_SCHEMA]: () => 'promoted it for steward signature',
   [SPACE_STEWARD_SIGNATURE_SCHEMA]: () => 'signed as steward',
   [SPACE_WITHDRAWAL_SCHEMA]: () => 'withdrew it',

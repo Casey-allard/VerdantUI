@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  REQUIRED_RELEASE_GATES,
   SPACE_AGREEMENT_SCHEMA,
+  SPACE_GATE_RECEIPT_SCHEMA,
   SPACE_PROMOTION_SCHEMA,
   SPACE_PROPOSAL_SCHEMA,
   SPACE_REVISION_SCHEMA,
   SPACE_STEWARD_SIGNATURE_SCHEMA,
   SPACE_WITHDRAWAL_SCHEMA,
   actionableFor,
+  evaluateProposalSignState,
   foldSpaceProposals,
   type SpaceEvent,
 } from './verdantSpaceProposals';
@@ -154,5 +157,151 @@ describe('Proposal discussion', () => {
       ['comment', G, 'why this digest?'],
       ['step', G, 'agreed'],
     ]);
+  });
+});
+
+describe('SG-11..SG-16 & UX-4: gate receipts, exact-revision Sign gating, and in-card state', () => {
+  const gate = (who: string, revDigest: string, gateName: string, ok: boolean, reason?: string) =>
+    ev(who, {
+      schema: SPACE_GATE_RECEIPT_SCHEMA,
+      proposalId: 'rel-1',
+      revisionDigest: revDigest,
+      gate: gateName,
+      ok,
+      ...(reason ? { reason } : {}),
+    });
+
+  const makeReleaseProposal = (digest = 'd1', requiredGates: readonly string[] = ['lint', 'test']) =>
+    ev(C, {
+      schema: SPACE_PROPOSAL_SCHEMA,
+      proposalId: 'rel-1',
+      context: 'releases',
+      refiners: [C, G],
+      requiredGates,
+      digest,
+      title: 'Release v0.18.30',
+      summary: 'Ship signature-triggered release',
+      body: { requiredGates },
+    });
+
+  it('SG-12/SG-13: disables Sign until all refiner agreements, promotion, and required in-Verdant gate receipts pass', () => {
+    const evs: SpaceEvent[] = [
+      makeReleaseProposal('d1', ['lint', 'test']),
+      ev(C, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }),
+    ];
+    let prop = foldSpaceProposals(evs, OPTS)[0]!;
+    let state = evaluateProposalSignState(prop, { viewerPrismId: S, isSteward: true, mayPublish: true, threshold: 1 });
+    assert.equal(state.canSign, false);
+    assert.equal(state.refusalCode, 'ERR_REFINER_AGREEMENT_REQUIRED');
+    assert.deepEqual(state.missingRefiners, [G]);
+
+    // Second refiner agrees + promote, but gates are missing -> still cannot sign
+    evs.push(ev(G, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }));
+    evs.push(ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }));
+    prop = foldSpaceProposals(evs, OPTS)[0]!;
+    state = evaluateProposalSignState(prop, { viewerPrismId: S, isSteward: true, mayPublish: true, threshold: 1 });
+    assert.equal(state.canSign, false);
+    assert.equal(state.refusalCode, 'ERR_MISSING_GATE_RECEIPTS');
+    assert.deepEqual(state.missingGates, ['lint', 'test']);
+    assert.deepEqual(state.gateStatuses.map((g) => [g.gate, g.state]), [['lint', 'missing'], ['test', 'missing']]);
+
+    // One gate fails -> ERR_GATE_FAILED and Sign stays disabled
+    evs.push(gate(C, 'd1', 'lint', true));
+    evs.push(gate(C, 'd1', 'test', false, '1 failing assertion'));
+    prop = foldSpaceProposals(evs, OPTS)[0]!;
+    state = evaluateProposalSignState(prop, { viewerPrismId: S, isSteward: true, mayPublish: true, threshold: 1 });
+    assert.equal(state.canSign, false);
+    assert.equal(state.refusalCode, 'ERR_GATE_FAILED');
+    assert.deepEqual(state.failedGates, ['test']);
+    assert.equal(state.gateStatuses[0]?.state, 'passed');
+    assert.equal(state.gateStatuses[1]?.state, 'failed');
+    assert.equal(state.gateStatuses[1]?.receipt?.reason, '1 failing assertion');
+
+    // Also: a steward signature posted before all required gates pass is refused in foldSpaceProposals!
+    const prematureSig = foldSpaceProposals(
+      [...evs, ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' })],
+      OPTS,
+    )[0]!;
+    assert.equal(prematureSig.status, 'promoted');
+    assert.deepEqual(prematureSig.signedBy ?? [], []);
+    assert.ok(prematureSig.refusals.some((r) => /ERR_UNSIGNED_RELEASE/.test(r)));
+
+    // Fix failing gate -> Sign becomes enabled!
+    evs.push(gate(C, 'd1', 'test', true));
+    prop = foldSpaceProposals(evs, OPTS)[0]!;
+    state = evaluateProposalSignState(prop, { viewerPrismId: S, isSteward: true, mayPublish: true, threshold: 1 });
+    assert.equal(state.canSign, true);
+    assert.equal(state.refusalCode, null);
+    assert.equal(state.allRequiredGatesPassed, true);
+  });
+
+  it('SG-14: revising a proposal invalidates prior refiner agreements and prior revision gate receipts', () => {
+    const evs: SpaceEvent[] = [
+      makeReleaseProposal('d1', ['lint', 'test']),
+      ev(C, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }),
+      ev(G, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }),
+      gate(C, 'd1', 'lint', true),
+      gate(C, 'd1', 'test', true),
+      ev(C, { schema: SPACE_REVISION_SCHEMA, proposalId: 'rel-1', revision: 2, parent: 'd1', digest: 'd2', summary: 'rev 2' }),
+    ];
+    let prop = foldSpaceProposals(evs, OPTS)[0]!;
+    let state = evaluateProposalSignState(prop, { viewerPrismId: S, isSteward: true, mayPublish: true, threshold: 1 });
+    assert.equal(state.revisionNumber, 2);
+    assert.equal(state.allRefinersAgreed, false);
+    assert.equal(state.allRequiredGatesPassed, false);
+    assert.deepEqual(state.missingGates, ['lint', 'test']);
+    assert.equal(state.canSign, false);
+
+    // Replaying an old-revision gate receipt onto revision 2 is refused
+    evs.push(gate(C, 'd1', 'lint', true));
+    prop = foldSpaceProposals(evs, OPTS)[0]!;
+    assert.ok(prop.refusals.some((r) => /superseded revision/.test(r)));
+  });
+
+  it('SG-15/SG-16/UX-4: admits valid signature, exposes receiver-admitted signature metadata, enforces action scope, and defaults releases to all 12 REQUIRED_RELEASE_GATES', () => {
+    assert.equal(REQUIRED_RELEASE_GATES.length, 12);
+    const evs: SpaceEvent[] = [
+      makeReleaseProposal('d1', ['lint', 'test']),
+      ev(C, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }),
+      ev(G, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }),
+      ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' }),
+      ev(C, {
+        schema: SPACE_GATE_RECEIPT_SCHEMA,
+        proposalId: 'rel-1',
+        revisionDigest: 'd1',
+        gates: [
+          { gate: 'lint', ok: true, ms: 120 },
+          { gate: 'test', ok: true, ms: 450 },
+        ],
+      }),
+    ];
+    let prop = foldSpaceProposals(evs, OPTS)[0]!;
+    // Steward without publish scope gets ERR_ACTION_SCOPE and cannot sign
+    const noPublish = evaluateProposalSignState(prop, {
+      viewerPrismId: S,
+      isSteward: true,
+      mayPublish: false,
+      threshold: 1,
+    });
+    assert.equal(noPublish.canSign, false);
+    assert.equal(noPublish.refusalCode, 'ERR_ACTION_SCOPE');
+
+    // Authorized steward signs
+    const sigEv = ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'rel-1', revisionDigest: 'd1' });
+    evs.push(sigEv);
+    prop = foldSpaceProposals(evs, OPTS)[0]!;
+    assert.equal(prop.status, 'signed');
+    const signedState = evaluateProposalSignState(prop, {
+      viewerPrismId: S,
+      isSteward: true,
+      mayPublish: true,
+      threshold: 1,
+    });
+    assert.equal(signedState.canSign, false);
+    assert.equal(signedState.thresholdMet, true);
+    assert.equal(signedState.admittedSignatures.length, 1);
+    assert.equal(signedState.admittedSignatures[0]!.signer, S);
+    assert.equal(signedState.admittedSignatures[0]!.eventId, sigEv.id);
+    assert.equal(signedState.admittedSignatures[0]!.revisionDigest, 'd1');
   });
 });

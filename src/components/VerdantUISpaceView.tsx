@@ -21,6 +21,14 @@ import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 import { VerdantSpaceProposalsPanel } from './VerdantSpaceProposalsPanel';
 import { VerdantSpaceDiscussionPanel } from './VerdantSpaceDiscussionPanel';
 import {
+  REQUIRED_RELEASE_GATES,
+  evaluateProposalSignState,
+  foldSpaceProposals,
+  type ProposalSignState,
+  type SpaceProposal,
+} from '../engine/verdantSpaceProposals';
+import { foldStewardship, mayAct, signedByKeys, stewardsOf } from '../engine/verdantStewardship';
+import {
   VERDANT_UI_SPACE_ID,
   attachReleaseReceipts,
   checkReleaseGrant,
@@ -29,6 +37,7 @@ import {
   fetchSpacePanelText,
   fetchReleaseLedger,
   getPinnedSpaces,
+  releaseGrantKeys,
   setSpacePinned,
   subscribePinnedSpaces,
   summarizeTargets,
@@ -410,13 +419,54 @@ export interface VerdantUISpaceViewProps {
   readonly onOpenThread: (threadId: string) => void;
 }
 
+interface PendingSpaceProposal {
+  readonly proposal: SpaceProposal;
+  readonly signState: ProposalSignState;
+}
+
+function usePendingSpaceProposals(): readonly PendingSpaceProposal[] {
+  const snap = useStitchSnapshot();
+  return useMemo(() => {
+    const events = Object.values(snap.eventsByThread).flat();
+    const isRootKey = signedByKeys(releaseGrantKeys());
+    const stewardship = foldStewardship(events, isRootKey);
+    const proposals = foldSpaceProposals(events, {
+      stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
+      threshold: (ctx) => stewardship.thresholds[ctx],
+      maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, 'publish', at).ok,
+      requiredGates: (ctx, p) =>
+        ctx === 'releases'
+          ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])]
+          : p.declaredGates,
+    });
+    const me = snap.localPrismId;
+    const now = Date.now();
+    return proposals
+      .filter((p) => p.status === 'promoted')
+      .map((proposal) => {
+        const isSteward = !!me && stewardsOf(stewardship.grants, proposal.context, now).includes(me);
+        const mayPublish = !!me && mayAct(stewardship.grants, me, proposal.context, 'publish', now).ok;
+        const signState = evaluateProposalSignState(proposal, {
+          viewerPrismId: me,
+          isSteward,
+          mayPublish,
+          threshold: stewardship.thresholds[proposal.context],
+          requiredGates: proposal.context === 'releases' ? REQUIRED_RELEASE_GATES : undefined,
+        });
+        return { proposal, signState };
+      });
+  }, [snap]);
+}
+
 export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion, onOpenThread }) => {
   const [tab, setTab] = useState<SpaceTab>('releases');
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [ledger, setLedger] = useState<ReleaseLedger | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checks, setChecks] = useState<Record<string, GrantCheck>>({});
   const pinned = useSyncExternalStore(subscribePinnedSpaces, getPinnedSpaces).has(VERDANT_UI_SPACE_ID);
   const pending = usePendingReleaseProposals();
+  const pendingSpace = usePendingSpaceProposals();
   const snap = useStitchSnapshot();
   const shown = useMemo(
     () => (ledger ? attachReleaseReceipts(ledger, Object.values(snap.eventsByThread).flat()) : null),
@@ -515,8 +565,44 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
 
       <div className="flex-1 overflow-y-auto p-5">
         <div className="mx-auto max-w-5xl space-y-4">
-          {pending.length > 0 && (
+          {(pending.length > 0 || pendingSpace.length > 0) && (
             <section aria-label="Waiting for a decision" className="space-y-2">
+              {pendingSpace.map(({ proposal, signState }) => {
+                const latest = proposal.revisions[proposal.revisions.length - 1]!;
+                const passed = signState.gateStatuses.filter((g) => g.state === 'passed').length;
+                return (
+                  <div
+                    key={proposal.id}
+                    data-testid={`pending-space-proposal-${proposal.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/30"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        Promoted {proposal.context} proposal · revision {latest.number}
+                      </p>
+                      <p className="mt-0.5 text-sm text-slate-800 dark:text-slate-100">{latest.title || proposal.id}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                        {signState.gateStatuses.length > 0
+                          ? `${passed}/${signState.gateStatuses.length} gates passed`
+                          : 'No gates required'}
+                        {' · '}
+                        {signState.admittedSignatures.length} steward signature(s)
+                        {signState.refusalCode ? ` · ${signState.refusalCode}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedProposalId(proposal.id);
+                        setTab('proposals');
+                      }}
+                      className="inline-flex h-8 items-center rounded-lg bg-[#0F5132] px-3 text-xs font-semibold text-white hover:bg-[#0B3D25]"
+                    >
+                      Inspect gates &amp; Sign
+                    </button>
+                  </div>
+                );
+              })}
               {pending.map((p) => (
                 <div
                   key={p.eventId}
@@ -547,7 +633,10 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
           ) : tab === 'contributions' ? (
             <ContributionsPanel />
           ) : tab === 'proposals' ? (
-            <VerdantSpaceProposalsPanel />
+            <VerdantSpaceProposalsPanel
+              selectedProposalId={selectedProposalId}
+              onSelectProposal={setSelectedProposalId}
+            />
           ) : tab === 'discussion' ? (
             <VerdantSpaceDiscussionPanel onOpenThread={onOpenThread} />
           ) : !shown ? (

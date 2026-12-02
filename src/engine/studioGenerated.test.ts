@@ -723,7 +723,7 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
         assert.equal(mig.eventCount, 1);
         assert.match(mig.archiveKappa, /^[0-9a-f]{64}$/);
 
-        // Agent self-approval MUST be refused by verdant_ui_publish (ERR_MISSING_GRANT)
+        // Agent self-approval MUST be refused by verdant_ui_publish (ERR_UNSIGNED_RELEASE)
         const selfApproval = JSON.parse(
           (
             await runtime.callTool('verdant_thread_send', {
@@ -734,13 +734,13 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
           ).content[0].text,
         ).event as { id: string };
         const refusedPub = await runtime.callTool('verdant_ui_publish', {
-          approvalEventId: selfApproval.id,
+          signatureEventId: selfApproval.id,
           dryRun: true,
         });
         assert.equal(refusedPub.isError, true);
-        assert.match(refusedPub.content[0].text, /ERR_MISSING_GRANT/);
+        assert.match(refusedPub.content[0].text, /ERR_UNSIGNED_RELEASE/);
 
-        // A grant from any identity other than the pinned owner never authorizes a publish.
+        // A grant/signature from any identity other than a steward never authorizes a publish.
         const notOwner = await runtime.sendThreadEvent({
           threadId: thr.id,
           kind: 'approval',
@@ -749,13 +749,13 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
           senderOverride: { prismId: alexRoot.prismId, kind: 'human' },
         });
         const notOwnerPub = await runtime.callTool('verdant_ui_publish', {
-          approvalEventId: notOwner.id,
+          signatureEventId: notOwner.id,
           dryRun: true,
         });
         assert.equal(notOwnerPub.isError, true);
-        assert.match(notOwnerPub.content[0].text, /ERR_MISSING_GRANT/);
+        assert.match(notOwnerPub.content[0].text, /ERR_UNSIGNED_RELEASE/);
 
-        // A human decline never authorizes a publish, and a grant binds one exact commit.
+        // A human decline never authorizes a publish, and a promoted steward signature binds one exact commit.
         const rtId = (await (runtime as unknown as { ensureInitialized(): Promise<{ prismId: string; publicKeyJwk: JsonWebKey }> }).ensureInitialized());
         (runtime as unknown as { owners: unknown }).owners = [
           { prismId: rtId.prismId, publicKeyXY: [rtId.publicKeyJwk.x, rtId.publicKeyJwk.y] },
@@ -769,11 +769,11 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
           senderOverride: human,
         });
         const declinedPub = await runtime.callTool('verdant_ui_publish', {
-          approvalEventId: declined.id,
+          signatureEventId: declined.id,
           dryRun: true,
         });
         assert.equal(declinedPub.isError, true);
-        assert.match(declinedPub.content[0].text, /ERR_MISSING_GRANT/);
+        assert.match(declinedPub.content[0].text, /ERR_UNSIGNED_RELEASE/);
 
         writeFileSync(join(tmp, 'package.json'), '{"version":"9.9.9"}\n');
         const git = (...a: string[]) =>
@@ -781,25 +781,53 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
         git('init', '-q', '-b', 'main');
         git('add', 'package.json');
         git('commit', '-q', '-m', 'seed');
-        const stale = await runtime.sendThreadEvent({
+        const { REQUIRED_RELEASE_GATES } = await import('./verdantSpaceProposals');
+        const { STEWARD_BOOTSTRAP_SCHEMA, STEWARD_THRESHOLD_SCHEMA } = await import('./verdantStewardship');
+        await runtime.sendThreadEvent({
           threadId: thr.id,
-          kind: 'approval',
-          body: 'Approved',
-          data: { proposalDigest: 'verdantui-v9.9.9@0000000', decision: 'grant' },
-          senderOverride: human,
+          kind: 'frame-update',
+          body: 'Bootstrap',
+          data: { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] },
         });
+        await runtime.sendThreadEvent({
+          threadId: thr.id,
+          kind: 'frame-update',
+          body: 'Threshold 1',
+          data: { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 },
+        });
+        await runtime.callTool('verdant_space_proposal', {
+          action: 'create',
+          threadId: thr.id,
+          proposalId: 'cutover-stale',
+          context: 'releases',
+          refiners: [rtId.prismId],
+          title: 'Stale',
+          summary: 'Stale commit',
+          body: { releaseDigest: 'verdantui-v9.9.9@0000000' },
+        });
+        await runtime.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'cutover-stale' });
+        await runtime.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'cutover-stale' });
+        await runtime.callTool('verdant_space_proposal', {
+          action: 'gate-receipt',
+          threadId: thr.id,
+          proposalId: 'cutover-stale',
+          gates: REQUIRED_RELEASE_GATES.map((g) => ({ gate: g, ok: true })),
+        });
+        const stale = JSON.parse(
+          (await runtime.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'cutover-stale' })).content[0].text,
+        ) as { eventId: string };
         const stalePub = await runtime.callTool('verdant_ui_publish', {
-          approvalEventId: stale.id,
+          signatureEventId: stale.eventId,
           dryRun: true,
         });
         assert.equal(stalePub.isError, true);
         assert.match(stalePub.content[0].text, /ERR_GRANT_MISMATCH/);
 
-        // Release steward keys carry a role, never a Prism ID: the key alone finds the grant.
+        // Release steward keys carry a role, never a Prism ID: the key alone authenticates the bootstrap steward.
         (runtime as unknown as { owners: unknown }).owners = [
           { role: 'verdantui-release-steward', publicKeyXY: [rtId.publicKeyJwk.x, rtId.publicKeyJwk.y] },
         ];
-        const byRoleKey = await runtime.callTool('verdant_ui_publish', { approvalEventId: stale.id, dryRun: true });
+        const byRoleKey = await runtime.callTool('verdant_ui_publish', { signatureEventId: stale.eventId, dryRun: true });
         assert.match(byRoleKey.content[0].text, /ERR_GRANT_MISMATCH/);
       } finally {
         runtime.dispose();

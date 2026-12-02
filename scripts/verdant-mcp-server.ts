@@ -99,11 +99,13 @@ import {
   VerdantMcpStudioAdapter,
 } from './verdant-mcp-studio-adapter';
 import { isEntryModule } from './entry-module';
-import { parseReleaseDigest, uiReleaseDigestOf, verifyOwnerGrant } from './verdant-mcp-release';
+import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
 import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
 import { IngressBudget } from '../src/engine/verdantObserverOps';
 import {
+  REQUIRED_RELEASE_GATES,
   SPACE_AGREEMENT_SCHEMA,
+  SPACE_GATE_RECEIPT_SCHEMA,
   SPACE_PROMOTION_SCHEMA,
   SPACE_PROPOSAL_SCHEMA,
   SPACE_REVISION_SCHEMA,
@@ -112,7 +114,31 @@ import {
   SPACE_COMMENT_SCHEMA,
   foldSpaceProposals,
 } from '../src/engine/verdantSpaceProposals';
-import { foldStewardship, mayAct, signedByKeys, stewardsOf, type StewardshipState } from '../src/engine/verdantStewardship';
+import {
+  PART_SEAL_SCHEMA,
+  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_ENROLLMENT_SCHEMA,
+  STEWARD_GRANT_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA,
+  foldStewardship,
+  mayAct,
+  signedByKeys,
+  stewardsOf,
+  type StewardshipState,
+} from '../src/engine/verdantStewardship';
+
+const GOVERNANCE_EVENT_SCHEMAS = new Set<string>([
+  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_ENROLLMENT_SCHEMA,
+  STEWARD_GRANT_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA,
+  PART_SEAL_SCHEMA,
+]);
+
+function isStewardGovernanceEvent(ev: { readonly data?: Readonly<Record<string, unknown>> }): boolean {
+  const schema = ev.data?.schema;
+  return typeof schema === 'string' && GOVERNANCE_EVENT_SCHEMAS.has(schema);
+}
 
 /** The steward context whose 'maintain' grant authorizes gated Studio-lane writes to main. */
 const STUDIO_STEWARD_CONTEXT = 'verdant-studio';
@@ -218,6 +244,8 @@ export interface VerdantMcpRuntimeOptions {
   readonly owners?: ReadonlyArray<{ readonly role?: string; readonly prismId?: string; readonly publicKeyXY: readonly [string, string] }>;
   readonly subscriptionPollIntervalMs?: number;
   readonly maxRetainedThreadEvents?: number;
+  /** Optional runner override for gated UI publish (used in unit tests without spawning mirror-publish). */
+  readonly uiPublishRunner?: (cliArgs: readonly string[]) => string;
 }
 
 export type McpLogLevel =
@@ -500,17 +528,35 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_space_proposal',
     description:
-      'Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Each step is a signed event in the Space thread.',
+      'Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), gate-receipt (records passing/failing verification gate receipt for a revision), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Each step is a signed event in the Space thread.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'revise', 'agree', 'promote', 'sign', 'withdraw', 'comment'] },
+        action: { type: 'string', enum: ['create', 'revise', 'agree', 'gate-receipt', 'promote', 'sign', 'withdraw', 'comment'] },
         text: { type: 'string', description: 'The comment, for action comment.' },
-        revisionDigest: { type: 'string', description: 'For action comment: the digest of the revision you read.' },
+        revisionDigest: { type: 'string', description: 'For action comment or gate-receipt: the digest of the revision.' },
         threadId: { type: 'string', minLength: 1 },
         proposalId: { type: 'string', minLength: 1 },
         context: { type: 'string' },
         refiners: { type: 'array', items: { type: 'string' } },
+        requiredGates: { type: 'array', items: { type: 'string' } },
+        gate: { type: 'string' },
+        ok: { type: 'boolean' },
+        ms: { type: 'number' },
+        reason: { type: 'string' },
+        gates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              gate: { type: 'string' },
+              name: { type: 'string' },
+              ok: { type: 'boolean' },
+              ms: { type: 'number' },
+              reason: { type: 'string' },
+            },
+          },
+        },
         title: { type: 'string' },
         summary: { type: 'string' },
         body: { type: 'object' },
@@ -759,7 +805,7 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_ui_release_propose',
     description:
-      'Prepare a VerdantUI release for the owner: runs all 11 mirror-publish gates (dry run) on main, records the gate-generated proof session, and posts a signed proposal card (proposalDigest verdantui-v<version>@<commit>) to the thread. The owner approves on the card; verdant_ui_publish then publishes exactly that commit.',
+      'RETIRED (refused with ERR_DEPRECATED_USE_STEWARD_SIGNATURE): releases are initiated in a Space proposal and triggered by a promoted verdant-ui/space-proposal-signature/1 event passed to verdant_ui_publish.',
     inputSchema: {
       type: 'object',
       required: ['threadId', 'why'],
@@ -774,12 +820,12 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_ui_publish',
     description:
-      'Gated MCP release publisher for VerdantUI: requires a human-signed approvalEventId (refuses missing or agent self-approval with ERR_MISSING_GRANT), runs all 11 mirror-publish gates, and returns a compact 3-reference release receipt.',
+      'Gated MCP release publisher for VerdantUI: requires a promoted verdant-ui/space-proposal-signature/1 signatureEventId and complete matching in-Verdant gate receipts (refuses missing signature or missing/incomplete gate receipts with ERR_UNSIGNED_RELEASE; enforces idempotence on replayed signature with ERR_RELEASE_ALREADY_ISSUED).',
     inputSchema: {
       type: 'object',
-      required: ['approvalEventId'],
       properties: {
-        approvalEventId: { type: 'string', minLength: 1 },
+        signatureEventId: { type: 'string', minLength: 1 },
+        approvalEventId: { type: 'string', minLength: 1, description: 'Deprecated parameter; refused with ERR_UNSIGNED_RELEASE unless referencing a valid steward signature.' },
         stage: { type: 'string', enum: ['canary', 'production'], default: 'production' },
         includeGitHubMirror: { type: 'boolean', default: true },
         dryRun: { type: 'boolean', default: false },
@@ -822,6 +868,8 @@ export class VerdantMcpRuntime {
   private readonly ingressBudget: IngressBudget;
   private readonly subscriptionPollIntervalMs: number;
   private readonly maxRetainedThreadEvents: number;
+  private readonly uiPublishRunner?: (cliArgs: readonly string[]) => string;
+  private readonly issuedReleasesPath: string;
   private readonly subscriptions = new Set<string>();
   private readonly subscriptionViewers = new Map<string, string>();
   private readonly notificationListeners = new Set<(notif: McpJsonRpcNotification) => void>();
@@ -870,6 +918,8 @@ export class VerdantMcpRuntime {
     }
     this.subscriptionPollIntervalMs = options.subscriptionPollIntervalMs ?? 0;
     this.maxRetainedThreadEvents = Math.max(1, options.maxRetainedThreadEvents ?? 1000);
+    this.uiPublishRunner = options.uiPublishRunner;
+    this.issuedReleasesPath = join(this.dataDir, 'issued-releases.json');
     this.github = options.githubBridge ?? createGhCliBridge();
     const openMailboxUrl = (options.openMailboxUrl ?? process.env.VERDANT_OPEN_MAILBOX_URL ?? '').trim();
     this.customRelayInjected = Boolean(options.relayBridge);
@@ -1672,7 +1722,94 @@ export class VerdantMcpRuntime {
     return {
       stewardsOf: (context: string, at: number) => stewardsOf(s.grants, context, at),
       threshold: (context: string) => s.thresholds[context],
+      maySign: (signer: string, context: string, at: number) =>
+        mayAct(s.grants, signer, context, 'publish', at).ok,
+      requiredGates: (
+        context: string,
+        proposal: { readonly declaredGates: readonly string[] },
+      ) =>
+        context === 'releases'
+          ? [...new Set([...REQUIRED_RELEASE_GATES, ...proposal.declaredGates])]
+          : proposal.declaredGates,
     };
+  }
+
+  /** All steward governance records (`bootstrap`, `enrollment`, `grant`, `threshold`, `part-seal`) in a thread. */
+  threadGovernanceEvents(threadId: string): UniversalThreadEvent[] {
+    return this.readThreadEvents(threadId).filter(isStewardGovernanceEvent);
+  }
+
+  /** Distribute all steward governance records of a thread as a sealed snapshot for late-joining nodes (GOV-1). */
+  async publishThreadGovernanceSnapshot(threadId: string): Promise<{ readonly published: boolean; readonly count: number }> {
+    const id = await this.ensureInitialized();
+    const thread = this.readThread(threadId);
+    if (!thread) return { published: false, count: 0 };
+    const governanceEvents = this.threadGovernanceEvents(threadId);
+    if (governanceEvents.length === 0) return { published: false, count: 0 };
+    const delivery = await this.publishThreadPayloadSealed(id, threadId, {
+      type: 'verdant/thread-snapshot/1',
+      thread,
+      governanceEvents,
+    });
+    if (this.streamState?.doc.syncTopic) {
+      const relayUrl = this.streamState.doc.stitchRelay ?? '';
+      const isRetiredNtfy =
+        !this.customRelayInjected &&
+        /^https?:\/\/([^/]+\.)?ntfy\.sh(\/|$)/i.test(relayUrl.trim());
+      if (!isRetiredNtfy) {
+        try {
+          await this.relay.publish(this.streamState.doc.syncTopic, {
+            type: 'verdant/thread-snapshot/1',
+            thread,
+            governanceEvents,
+          });
+        } catch {
+          // Offline tolerance
+        }
+      }
+    }
+    return { published: delivery.state === 'sealed', count: governanceEvents.length };
+  }
+
+  private async ingestGovernanceEvents(
+    thread: UniversalThreadRecord,
+    governanceEvents: readonly UniversalThreadEvent[] | undefined,
+    pinnedKeys: Map<string, string>,
+    refused: Array<{ readonly eventId: string; readonly reason: string }>,
+  ): Promise<number> {
+    if (!Array.isArray(governanceEvents) || governanceEvents.length === 0) return 0;
+    let added = 0;
+    for (const govEv of governanceEvents) {
+      if (!govEv || govEv.threadId !== thread.id || !isStewardGovernanceEvent(govEv)) continue;
+      if (this.getRevokedHelperPrismIds().has(govEv.senderPrismId)) {
+        refused.push({
+          eventId: govEv.id ?? 'gov-event',
+          reason: `refused ERR_HELPER_REVOKED: sender ${govEv.senderPrismId} is revoked`,
+        });
+        continue;
+      }
+      const verdict = await verifyStitchThreadEvent({
+        event: govEv,
+        thread,
+        pinnedKeys,
+      });
+      if (!verdict.ok) {
+        refused.push({
+          eventId: govEv.id || 'gov-event',
+          reason: verdict.reason ?? 'refused: governance event failed verification',
+        });
+        continue;
+      }
+      if (verdict.keyThumbprint && !pinnedKeys.has(govEv.senderPrismId)) {
+        pinnedKeys.set(govEv.senderPrismId, verdict.keyThumbprint);
+      }
+      const beforeCount = this.readThreadEvents(thread.id).length;
+      this.appendThreadEvent(thread.id, govEv);
+      if (this.readThreadEvents(thread.id).length > beforeCount) {
+        added += 1;
+      }
+    }
+    return added;
   }
 
   /** One step of a VerdantUI Space proposal (see src/engine/verdantSpaceProposals.ts). */
@@ -1698,19 +1835,61 @@ export class VerdantMcpRuntime {
       if (!refiners.includes(self)) throw new Error('refused ERR_NOT_REFINER: the creator must be one of the refiners');
       const title = String(args.title ?? '');
       const summary = String(args.summary ?? '');
-      data = { schema: SPACE_PROPOSAL_SCHEMA, proposalId, context: String(args.context ?? ''), refiners, title, summary, body: args.body ?? {}, digest: digestOf(title, summary, args.body, null) };
+      const requiredGates = Array.isArray(args.requiredGates) ? args.requiredGates.map(String).filter(Boolean) : undefined;
+      data = {
+        schema: SPACE_PROPOSAL_SCHEMA,
+        proposalId,
+        context: String(args.context ?? ''),
+        refiners,
+        ...(requiredGates ? { requiredGates } : {}),
+        title,
+        summary,
+        body: args.body ?? {},
+        digest: digestOf(title, summary, args.body, null),
+      };
       text = `Space proposal ${proposalId}: ${title}`;
     } else {
       if (!state || !latest) throw new Error(`refused ERR_NO_PROPOSAL: ${proposalId} is not in ${threadId}`);
       if (action === 'revise') {
         const title = String(args.title ?? latest.title);
         const summary = String(args.summary ?? latest.summary);
-        data = { schema: SPACE_REVISION_SCHEMA, proposalId, revision: latest.number + 1, parent: latest.digest, title, summary, body: args.body ?? latest.body ?? {}, digest: digestOf(title, summary, args.body ?? latest.body, latest.digest) };
+        const requiredGates = Array.isArray(args.requiredGates) ? args.requiredGates.map(String).filter(Boolean) : undefined;
+        data = {
+          schema: SPACE_REVISION_SCHEMA,
+          proposalId,
+          revision: latest.number + 1,
+          parent: latest.digest,
+          ...(requiredGates ? { requiredGates } : {}),
+          title,
+          summary,
+          body: args.body ?? latest.body ?? {},
+          digest: digestOf(title, summary, args.body ?? latest.body, latest.digest),
+        };
         text = `Revision ${latest.number + 1} of ${proposalId}`;
       } else if (action === 'agree' || action === 'promote' || action === 'sign') {
         const schema = action === 'agree' ? SPACE_AGREEMENT_SCHEMA : action === 'promote' ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
         data = { schema, proposalId, revisionDigest: latest.digest };
         text = `${action === 'agree' ? 'Agree to' : action === 'promote' ? 'Promote' : 'Steward signature on'} ${proposalId} revision ${latest.number}`;
+      } else if (action === 'gate-receipt') {
+        const revisionDigest = typeof args.revisionDigest === 'string' && args.revisionDigest ? args.revisionDigest : latest.digest;
+        if (Array.isArray(args.gates) && args.gates.length > 0) {
+          data = { schema: SPACE_GATE_RECEIPT_SCHEMA, proposalId, revisionDigest, gates: args.gates };
+          text = `Gate receipts (${args.gates.length}) for ${proposalId} revision ${latest.number}`;
+        } else {
+          const gate = String(args.gate ?? '').trim();
+          if (!gate) throw new Error('refused ERR_MISSING_GATE: give gate or gates[]');
+          const ok = args.ok === true;
+          data = {
+            schema: SPACE_GATE_RECEIPT_SCHEMA,
+            proposalId,
+            revisionDigest,
+            gate,
+            ok,
+            ...(typeof args.ms === 'number' ? { ms: args.ms } : {}),
+            ...(typeof args.reason === 'string' && args.reason ? { reason: args.reason } : {}),
+          };
+          text = `Gate ${gate} ${ok ? 'passed' : 'failed'} for ${proposalId} revision ${latest.number}`;
+        }
       } else if (action === 'withdraw') {
         data = { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId };
         text = `Withdraw ${proposalId}`;
@@ -1830,6 +2009,7 @@ export class VerdantMcpRuntime {
         readonly sealedChat?: SealedChatEnvelopePayload;
         readonly thread?: UniversalThreadRecord;
         readonly event?: UniversalThreadEvent;
+        readonly governanceEvents?: readonly UniversalThreadEvent[];
       },
       // The signed envelope's sender, already bound to the mailbox it came from.
       envelopeSender: string,
@@ -1889,7 +2069,9 @@ export class VerdantMcpRuntime {
         return;
       }
       if (
-        (msg?.type === 'verdant/thread-created/1' || msg?.type === 'verdant/thread-updated/1') &&
+        (msg?.type === 'verdant/thread-created/1' ||
+          msg?.type === 'verdant/thread-updated/1' ||
+          msg?.type === 'verdant/thread-snapshot/1') &&
         msg.thread?.id
       ) {
         const p = join(this.threadsDir, `${msg.thread.id}.json`);
@@ -1908,7 +2090,7 @@ export class VerdantMcpRuntime {
           writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
           this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
           ingested += 1;
-        } else if (msg.type === 'verdant/thread-updated/1') {
+        } else if (msg.type === 'verdant/thread-updated/1' || msg.type === 'verdant/thread-snapshot/1') {
           try {
             const cur = JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord;
             if (
@@ -1923,6 +2105,15 @@ export class VerdantMcpRuntime {
             ingested += 1;
           }
         }
+        const activeThread = existsSync(p)
+          ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord)
+          : msg.thread;
+        ingested += await this.ingestGovernanceEvents(
+          activeThread,
+          msg.governanceEvents,
+          new Map(),
+          refused,
+        );
       } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
         if (this.getRevokedHelperPrismIds().has(msg.event.senderPrismId)) {
           refused.push({
@@ -2141,6 +2332,13 @@ export class VerdantMcpRuntime {
     this.appendThreadEvent(thread.id, event);
     // PRIMARY: Publish verified thread event to public-IPFS IPNS V2 mailbox (zero ntfy dependency)
     await this.publishThreadEventToPublicIpns(id, event);
+    if (
+      (params.data?.schema === SPACE_PROPOSAL_SCHEMA ||
+        params.data?.schema === SPACE_STEWARD_SIGNATURE_SCHEMA) &&
+      this.threadGovernanceEvents(thread.id).length > 0
+    ) {
+      await this.publishThreadGovernanceSnapshot(thread.id).catch(() => undefined);
+    }
     if (this.streamState?.doc.syncTopic) {
       const relayUrl = this.streamState.doc.stitchRelay ?? '';
       const isRetiredNtfy =
@@ -2236,109 +2434,146 @@ export class VerdantMcpRuntime {
           continue;
         }
 
-        // Pack capsule, shard 4-of-8 STCH2_RS, advance VE-85 keyless KernelCatalog, emit VE-86 CatalogPin + VE-88 SignedPin!
-        const capsuleBytes = te.encode(
-          canonicalJson({
-            schema: 'verdant-mcp/promoted-prism/1',
-            threadId: thread.id,
+        // Resolve the Prism capsule address strictly from an explicit 64-hex capsule binding
+        // (never substituting the proposal event digest `prop.digest` for a capsule address).
+        const extractHex64 = (raw: unknown): string | null => {
+          if (typeof raw !== 'string') return null;
+          const m = /^(?:blake3:)?([0-9a-f]{64})$/.exec(raw.trim());
+          return m ? m[1] : null;
+        };
+        const propEventHex = extractHex64(prop.digest);
+        const explicitCapsuleKappa =
+          extractHex64(prop.data?.capsuleKappa) ??
+          extractHex64((prop.data?.releaseReceipt as Record<string, unknown> | undefined)?.capsuleKappa) ??
+          (() => {
+            const candidate = extractHex64(pDigest);
+            if (!candidate) return null;
+            if (propEventHex && candidate === propEventHex && !prop.data?.capsuleKappa) return null;
+            return candidate;
+          })();
+        if (!explicitCapsuleKappa) {
+          refused.push({
             proposalDigest: pDigest,
-            approvalEventId: app.id,
-            proposal: prop.data ?? { body: prop.body },
-          }),
-        );
-        const shards = await shardStch2KofN(capsuleBytes, 4, 8);
-        const kernelKappa = shards[0].manifestRootHex;
-        const head = kernelCatalog.head();
-        const genesis = kernelCatalog.genesis();
-        const isGenesis = head === null;
-
-        const kernelRecord = createSelfVerifiedKernelRecord({
-          kappa: kernelKappa,
-          genesisKappa: isGenesis ? kernelKappa : genesis!,
-          parent: isGenesis ? null : head,
-          verifier: isGenesis ? kernelKappa : head!,
-          checks: [{ name: 'verdant-mcp-advance', kappa: kernelKappa, verdict: 'passed' }],
-        });
-        const admitted = kernelCatalog.admit(kernelRecord);
-        if (!admitted.ok) {
-          refused.push({ proposalDigest: pDigest, reason: admitted.message });
+            reason:
+              'ERR_MISSING_CAPSULE_BINDING: proposal carries no valid 64-hex Prism capsule binding (release subject and proposal event digest cannot substitute for a capsule address)',
+          });
           continue;
         }
 
-        const pkgDir = join(this.custodyDir, kernelKappa);
-        mkdirSync(pkgDir, { recursive: true });
-        const shardFiles: string[] = [];
-        for (const s of shards) {
-          const fname = `shard-${s.index}.stch`;
-          writeFileSync(join(pkgDir, fname), s.rawBytes);
-          shardFiles.push(fname);
-        }
-        const pinDoc: VerdantHistoryPinV2 = {
-          spec: KERNEL_PIN_SPEC,
-          name: 'stitch://verdant/verdant-ui',
-          capsuleKappa: kernelKappa,
-          capsuleByteLen: capsuleBytes.byteLength,
-          dataShardsK: 4,
-          totalShardsN: 8,
-          shardFiles,
-          kernel: kernelRecord,
-        };
-        writeFileSync(join(pkgDir, 'pin.json'), `${JSON.stringify(pinDoc, null, 2)}\n`);
+        try {
+          // Pack capsule, shard 4-of-8 STCH2_RS, and validate VE-86 CatalogPin BEFORE any custody or catalog writes!
+          const capsuleBytes = te.encode(
+            canonicalJson({
+              schema: 'verdant-mcp/promoted-prism/1',
+              threadId: thread.id,
+              proposalDigest: pDigest,
+              capsuleKappa: explicitCapsuleKappa,
+              approvalEventId: app.id,
+              proposal: prop.data ?? { body: prop.body },
+            }),
+          );
+          const shards = await shardStch2KofN(capsuleBytes, 4, 8);
+          const kernelKappa = shards[0].manifestRootHex;
+          const head = kernelCatalog.head();
+          const genesis = kernelCatalog.genesis();
+          const isGenesis = head === null;
 
-        const catalogPin: CatalogPin = parseCatalogPin({
-          spec: CATALOG_PIN_SPEC,
-          name: 'stitch://verdant/verdant-ui/catalog',
-          kernel: {
-            name: 'stitch://verdant/verdant-ui',
-            capsuleKappa: kernelKappa,
-            visibility: 'shared',
-          },
-          entries: [
-            {
-              name: 'stitch://verdant/verdant-ui/prism',
-              capsuleKappa: pDigest.replace(/^blake3:/, ''),
+          const kernelRecord = createSelfVerifiedKernelRecord({
+            kappa: kernelKappa,
+            genesisKappa: isGenesis ? kernelKappa : genesis!,
+            parent: isGenesis ? null : head,
+            verifier: isGenesis ? kernelKappa : head!,
+            checks: [{ name: 'verdant-mcp-advance', kappa: kernelKappa, verdict: 'passed' }],
+          });
+
+          const catalogPin: CatalogPin = parseCatalogPin({
+            spec: CATALOG_PIN_SPEC,
+            name: 'stitch://verdant/verdant-ui/catalog',
+            kernel: {
+              name: 'stitch://verdant/verdant-ui',
+              capsuleKappa: kernelKappa,
               visibility: 'shared',
             },
-          ],
-        });
-        const checkedCatalog = await checkCatalogPin(
-          catalogPin,
-          kernelKappa,
-          this.holoReady ? this.holoHost : null,
-        );
-        const pinSignature: SignedPinRecord = await signHostedPin(id, {
-          name: 'stitch://verdant/verdant-ui',
-          capsuleKappa: kernelKappa,
-          headRef: 'refs/heads/main',
-          headCommit: kernelKappa.slice(0, 40),
-          parentKappa: head,
-        });
+            entries: [
+              {
+                name: 'stitch://verdant/verdant-ui/prism',
+                capsuleKappa: explicitCapsuleKappa,
+                visibility: 'shared',
+              },
+            ],
+          });
+          const checkedCatalog = await checkCatalogPin(
+            catalogPin,
+            kernelKappa,
+            this.holoReady ? this.holoHost : null,
+          );
 
-        writeFileSync(
-          this.kernelCatalogPath,
-          `${JSON.stringify({ lineage: kernelCatalog.lineage() }, null, 2)}\n`,
-        );
+          const admitted = kernelCatalog.admit(kernelRecord);
+          if (!admitted.ok) {
+            refused.push({ proposalDigest: pDigest, reason: admitted.message });
+            continue;
+          }
 
-        const frameEvent = await this.sendThreadEvent({
-          threadId: thread.id,
-          kind: 'frame-update',
-          body: `Promoted ${String(prop.data?.title ?? pDigest.slice(0, 18))} into Verdant custody (capsule ${kernelKappa.slice(0, 12)}…)`,
-          data: {
+          const pkgDir = join(this.custodyDir, kernelKappa);
+          mkdirSync(pkgDir, { recursive: true });
+          const shardFiles: string[] = [];
+          for (const s of shards) {
+            const fname = `shard-${s.index}.stch`;
+            writeFileSync(join(pkgDir, fname), s.rawBytes);
+            shardFiles.push(fname);
+          }
+          const pinDoc: VerdantHistoryPinV2 = {
+            spec: KERNEL_PIN_SPEC,
+            name: 'stitch://verdant/verdant-ui',
+            capsuleKappa: kernelKappa,
+            capsuleByteLen: capsuleBytes.byteLength,
+            dataShardsK: 4,
+            totalShardsN: 8,
+            shardFiles,
+            kernel: kernelRecord,
+          };
+          writeFileSync(join(pkgDir, 'pin.json'), `${JSON.stringify(pinDoc, null, 2)}\n`);
+
+          const pinSignature: SignedPinRecord = await signHostedPin(id, {
+            name: 'stitch://verdant/verdant-ui',
+            capsuleKappa: kernelKappa,
+            headRef: 'refs/heads/main',
+            headCommit: kernelKappa.slice(0, 40),
+            parentKappa: head,
+          });
+
+          writeFileSync(
+            this.kernelCatalogPath,
+            `${JSON.stringify({ lineage: kernelCatalog.lineage() }, null, 2)}\n`,
+          );
+
+          const frameEvent = await this.sendThreadEvent({
+            threadId: thread.id,
+            kind: 'frame-update',
+            body: `Promoted ${String(prop.data?.title ?? pDigest.slice(0, 18))} into Verdant custody (capsule ${kernelKappa.slice(0, 12)}…)`,
+            data: {
+              proposalDigest: pDigest,
+              kernelKappa,
+              catalogKappa: checkedCatalog.catalogKappa,
+              catalogPin,
+              pinSignature,
+            },
+          });
+          applied.add(pDigest);
+          advanced.push({
+            threadId: thread.id,
             proposalDigest: pDigest,
             kernelKappa,
             catalogKappa: checkedCatalog.catalogKappa,
-            catalogPin,
-            pinSignature,
-          },
-        });
-        applied.add(pDigest);
-        advanced.push({
-          threadId: thread.id,
-          proposalDigest: pDigest,
-          kernelKappa,
-          catalogKappa: checkedCatalog.catalogKappa,
-          frameUpdateEventId: frameEvent.id,
-        });
+            frameUpdateEventId: frameEvent.id,
+          });
+        } catch (err) {
+          refused.push({
+            proposalDigest: pDigest,
+            reason: `ERR_ADVANCE_CLOSURE_REFUSED: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          continue;
+        }
       }
     }
 
@@ -2382,6 +2617,7 @@ export class VerdantMcpRuntime {
           device?: IdentityStreamDeviceRecord;
           thread?: UniversalThreadRecord;
           event?: UniversalThreadEvent;
+          governanceEvents?: readonly UniversalThreadEvent[];
         };
         if (
           msg?.type === 'verdant/identity-presence/1' &&
@@ -2425,7 +2661,9 @@ export class VerdantMcpRuntime {
           }
           ingested += 1;
         } else if (
-          (msg?.type === 'verdant/thread-created/1' || msg?.type === 'verdant/thread-updated/1') &&
+          (msg?.type === 'verdant/thread-created/1' ||
+            msg?.type === 'verdant/thread-updated/1' ||
+            msg?.type === 'verdant/thread-snapshot/1') &&
           msg.thread?.id
         ) {
           const p = join(this.threadsDir, `${msg.thread.id}.json`);
@@ -2433,7 +2671,7 @@ export class VerdantMcpRuntime {
             writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
             this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
             ingested += 1;
-          } else if (msg.type === 'verdant/thread-updated/1') {
+          } else if (msg.type === 'verdant/thread-updated/1' || msg.type === 'verdant/thread-snapshot/1') {
             try {
               const cur = JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord;
               if (
@@ -2448,6 +2686,15 @@ export class VerdantMcpRuntime {
               ingested += 1;
             }
           }
+          const activeThread = existsSync(p)
+            ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord)
+            : msg.thread;
+          ingested += await this.ingestGovernanceEvents(
+            activeThread,
+            msg.governanceEvents,
+            pinnedKeys,
+            pollRefused,
+          );
         } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
           const thrPath = join(this.threadsDir, `${msg.event.threadId}.json`);
           const threadRec = existsSync(thrPath)
@@ -2510,13 +2757,22 @@ export class VerdantMcpRuntime {
     }
 
     const closure = await this.advanceClosure(threadIdFilter);
-    const events = threadIdFilter ? this.readThreadEvents(threadIdFilter).slice(-25) : undefined;
+    let events: UniversalThreadEvent[] | undefined;
+    let governanceEvents: UniversalThreadEvent[] | undefined;
+    if (threadIdFilter) {
+      const allEvents = this.readThreadEvents(threadIdFilter);
+      governanceEvents = allEvents.filter(isStewardGovernanceEvent);
+      const tailStart = Math.max(0, allEvents.length - 25);
+      const preTailGovernance = allEvents.slice(0, tailStart).filter(isStewardGovernanceEvent);
+      events = [...preTailGovernance, ...allEvents.slice(tailStart)];
+    }
     return {
       ingested,
       advanced: closure.advanced,
       refused: [...pollRefused, ...closure.refused],
       threads: this.readThreads(),
       ...(events ? { events } : {}),
+      ...(governanceEvents ? { governanceEvents } : {}),
     };
   }
 
@@ -2578,9 +2834,12 @@ export class VerdantMcpRuntime {
             type?: string;
             thread?: UniversalThreadRecord;
             event?: UniversalThreadEvent;
+            governanceEvents?: readonly UniversalThreadEvent[];
           };
           if (
-            (msg.type === 'verdant/thread-created/1' || msg.type === 'verdant/thread-updated/1') &&
+            (msg.type === 'verdant/thread-created/1' ||
+              msg.type === 'verdant/thread-updated/1' ||
+              msg.type === 'verdant/thread-snapshot/1') &&
             msg.thread?.id
           ) {
             writeFileSync(
@@ -2588,6 +2847,7 @@ export class VerdantMcpRuntime {
               `${JSON.stringify(msg.thread, null, 2)}\n`,
             );
             this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
+            await this.ingestGovernanceEvents(msg.thread, msg.governanceEvents, new Map(), []);
           } else if (msg.type === 'verdant/thread-event/1' && msg.event?.threadId) {
             const threadRec = this.readThread(msg.event.threadId) ?? undefined;
             const verdict = await verifyStitchThreadEvent({
@@ -2959,128 +3219,212 @@ export class VerdantMcpRuntime {
     }
   }
 
-  /**
-   * A grant is a human-signed approval/decision event this node holds whose decision is
-   * "grant" (a decline never authorizes anything).
-   */
-  private findHeldHumanGrant(eventId: string): UniversalThreadEvent | null {
-    for (const t of this.readThreads()) {
-      const match = this.readThreadEvents(t.id).find((e) => e.id === eventId);
-      if (
-        match &&
-        (match.kind === 'approval' || match.kind === 'decision') &&
-        match.senderKind === 'human' &&
-        // senderKind and senderPrismId are self-declared: only a release steward key grants
-        // (the key is the authority, never a person's Prism ID).
-        this.owners.some(
-          (o) =>
-            o.publicKeyXY[0] === match.publicKeyJwk?.x &&
-            o.publicKeyXY[1] === match.publicKeyJwk?.y,
-        ) &&
-        match.data?.decision === 'grant'
-      ) {
-        return match;
-      }
+  private readIssuedReleases(): Record<string, Record<string, unknown>> {
+    if (!existsSync(this.issuedReleasesPath)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(this.issuedReleasesPath, 'utf8')) as Record<string, Record<string, unknown>>;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
     }
-    return null;
   }
 
-  async proposeUiRelease(params: {
+  private recordIssuedRelease(signatureEventId: string, receipt: Record<string, unknown>): void {
+    const all = this.readIssuedReleases();
+    all[signatureEventId] = receipt;
+    mkdirSync(this.dataDir, { recursive: true });
+    writeFileSync(this.issuedReleasesPath, `${JSON.stringify(all, null, 2)}\n`);
+  }
+
+  async proposeUiRelease(_params: {
     readonly threadId: string;
     readonly why: string;
     readonly ifDeclined?: string;
   }): Promise<Record<string, unknown>> {
-    const id = await this.ensureInitialized();
-    if (this.gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') {
-      throw new Error('refused: a VerdantUI release is proposed from main');
-    }
-    const { RELEASE_GENERATED_PATHS, dirtyPaths, onlyGeneratedDirty } = await import('./mirror-publish');
-    const dirty = dirtyPaths(this.cwd);
-    if (dirty.length > 0 && !onlyGeneratedDirty(dirty)) {
-      throw new Error(`refused: uncommitted source changes (${dirty.join(', ')})`);
-    }
-    const stdout = execFileSync(
-      process.execPath,
-      ['--import', 'tsx', join(this.cwd, 'scripts', 'mirror-publish.ts'), '--dry-run', '--maintainer', id.prismId],
-      { cwd: this.cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 300_000 },
+    throw new Error(
+      'refused ERR_DEPRECATED_USE_STEWARD_SIGNATURE: verdant_ui_release_propose is retired; propose, refine, agree, record gate receipts, promote, and sign a Space proposal (verdant-ui/space-proposal-signature/1) and pass signatureEventId to verdant_ui_publish',
     );
-    const verdict = [...stdout.trim().split('\n')].reverse().find((l) => l.startsWith('verdant-release:')) ?? '';
-    if (!verdict.includes('APPROVED')) {
-      throw new Error(`refused: gates did not pass (${verdict.slice(0, 300)})`);
-    }
-    const generated = dirtyPaths(this.cwd).filter((p) => RELEASE_GENERATED_PATHS.includes(p));
-    if (generated.length > 0) {
-      execFileSync('git', ['add', '--', ...generated], { cwd: this.cwd });
-      execFileSync(
-        'git',
-        ['commit', '-m', `record the Prism check and proof session for ${this.gitOut(['rev-parse', '--short', 'HEAD'])}`],
-        { cwd: this.cwd },
-      );
-    }
-    const proposalDigest = this.uiReleaseDigest();
-    const lastRelease = this.gitOut(['log', '-1', '--format=%H', '--grep=^release(mirror)']);
-    const subjects = this.gitOut([
-      'log',
-      '--format=%s',
-      '-n',
-      '12',
-      ...(lastRelease ? [`${lastRelease}..HEAD`] : ['HEAD']),
-    ])
-      .split('\n')
-      .filter(Boolean);
-    const version = proposalDigest.slice('verdantui-v'.length).split('@')[0];
-    const event = await this.sendThreadEvent({
-      threadId: params.threadId,
-      kind: 'proposal',
-      body: `Release VerdantUI v${version}: all 11 gates pass. Approve to publish.`,
-      data: {
-        proposalDigest,
-        summary: `Publish VerdantUI v${version} (commit ${proposalDigest.split('@')[1].slice(0, 7)}) to live peers and the GitHub mirror.`,
-        changes: subjects.join('\n').slice(0, 1200),
-        why: params.why,
-        ifDeclined: params.ifDeclined ?? `v${version} stays unpublished; peers keep the current release.`,
-        reversible: 'Yes: a later release replaces it, and the previous pin stays in custody.',
-        requestedBy: id.prismId,
-      },
-    });
-    return { proposalDigest, eventId: event.id, gates: verdict.slice(0, 300) };
   }
 
   async runGatedUiPublish(params: {
-    readonly approvalEventId: string;
+    readonly signatureEventId?: string;
+    readonly approvalEventId?: string;
     readonly stage?: 'canary' | 'production';
     readonly includeGitHubMirror?: boolean;
     readonly dryRun?: boolean;
   }): Promise<Record<string, unknown>> {
     const id = await this.ensureInitialized();
-    if (!this.findHeldHumanGrant(params.approvalEventId)) {
-      // The approval may still be only in the owner's mailbox: ingest before refusing.
+    const signatureEventId = String(params.signatureEventId ?? params.approvalEventId ?? '').trim();
+    if (!signatureEventId) {
+      throw new Error(
+        'refused ERR_UNSIGNED_RELEASE: missing signatureEventId (a promoted verdant-ui/space-proposal-signature/1 event is required)',
+      );
+    }
+
+    // Idempotence: replayed signature returns the original receipt with zero second publish.
+    const existingReceipt = this.readIssuedReleases()[signatureEventId];
+    if (existingReceipt) {
+      return {
+        ...existingReceipt,
+        ok: true,
+        idempotentReplay: true,
+        code: 'ERR_RELEASE_ALREADY_ISSUED',
+        refusalCode: 'ERR_RELEASE_ALREADY_ISSUED',
+        message: `ERR_RELEASE_ALREADY_ISSUED: signature ${signatureEventId} already issued a release; returning original receipt with zero second publish`,
+      };
+    }
+
+    const findSignatureEvent = (): { thread: UniversalThreadRecord; event: UniversalThreadEvent } | null => {
+      for (const t of this.readThreads()) {
+        const match = this.readThreadEvents(t.id).find((e) => e.id === signatureEventId);
+        if (match) return { thread: t, event: match };
+      }
+      return null;
+    };
+
+    let located = findSignatureEvent();
+    if (!located) {
+      // The signature may still be only in a peer's mailbox: ingest before refusing.
       await this.syncFromPublicIpnsMailboxes().catch(() => undefined);
+      located = findSignatureEvent();
     }
-    const grant = this.findHeldHumanGrant(params.approvalEventId);
-    if (!grant) {
+    if (!located) {
       throw new Error(
-        `refused ERR_MISSING_GRANT: ${params.approvalEventId} is not a verified human-signed grant held by this node`,
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} is not a verified Space proposal signature held by this node`,
       );
     }
+    const { thread, event: sigEvent } = located;
+
+    if (sigEvent.data?.schema !== SPACE_STEWARD_SIGNATURE_SCHEMA) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} has schema ${String(sigEvent.data?.schema ?? sigEvent.kind)}, expected ${SPACE_STEWARD_SIGNATURE_SCHEMA}`,
+      );
+    }
+
+    const sigVerdict = await verifyStitchThreadEvent({
+      event: sigEvent,
+      thread,
+      pinnedKeys: new Map(),
+    });
+    if (!sigVerdict.ok) {
+      throw new Error(`refused ERR_UNSIGNED_RELEASE: ${signatureEventId}: ${sigVerdict.reason}`);
+    }
+
+    const proposalId = typeof sigEvent.data?.proposalId === 'string' ? sigEvent.data.proposalId : '';
+    const revisionDigest = typeof sigEvent.data?.revisionDigest === 'string' ? sigEvent.data.revisionDigest : '';
+    if (!proposalId || !revisionDigest) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} is missing proposalId or revisionDigest`,
+      );
+    }
+
+    const threadEvents = this.readThreadEvents(thread.id);
+    const stewardship = this.heldStewardship();
+    const [proposal] = foldSpaceProposals(
+      threadEvents.filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
+      {
+        stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
+        threshold: (ctx) => stewardship.thresholds[ctx],
+        maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, 'publish', at).ok,
+        requiredGates: (ctx, p) =>
+          ctx === 'releases'
+            ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])]
+            : p.declaredGates,
+      },
+    );
+    if (!proposal) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: proposal ${proposalId} not found in thread ${thread.id}`,
+      );
+    }
+    if (proposal.context !== 'releases') {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: proposal ${proposalId} has context "${proposal.context}", expected "releases"`,
+      );
+    }
+    const latest = proposal.revisions[proposal.revisions.length - 1]!;
+    if (revisionDigest !== latest.digest) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} signs revision ${revisionDigest}, but latest is ${latest.digest}`,
+      );
+    }
+    if (proposal.status !== 'signed' || !proposal.promotedAt) {
+      const detail = proposal.refusals[proposal.refusals.length - 1] ?? `proposal status is "${proposal.status}"`;
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} is not an admitted promoted release signature (${detail})`,
+      );
+    }
+    const admittedSig = proposal.signatures?.find((s) => s.eventId === signatureEventId);
+    if (!admittedSig) {
+      const detail = proposal.refusals[proposal.refusals.length - 1] ?? 'signature was not admitted';
+      throw new Error(`refused ERR_UNSIGNED_RELEASE: ${signatureEventId} was not admitted (${detail})`);
+    }
+
+    // Verify every required gate receipt exists, passed, and passes cryptographic thread-event verification.
+    const requiredGates = [...new Set([...REQUIRED_RELEASE_GATES, ...proposal.requiredGates])];
+    const receiptsByGate = new Map(
+      proposal.gateReceipts.filter((r) => r.revisionDigest === latest.digest).map((r) => [r.gate, r]),
+    );
+    const unpassedGates: string[] = [];
+    for (const gateName of requiredGates) {
+      const receipt = receiptsByGate.get(gateName);
+      if (!receipt || !receipt.ok) {
+        unpassedGates.push(gateName);
+        continue;
+      }
+      const receiptEv = threadEvents.find((e) => e.id === receipt.eventId);
+      if (!receiptEv) {
+        unpassedGates.push(gateName);
+        continue;
+      }
+      const rv = await verifyStitchThreadEvent({
+        event: receiptEv,
+        thread,
+        pinnedKeys: new Map(),
+      });
+      if (!rv.ok) {
+        unpassedGates.push(gateName);
+      }
+    }
+    if (unpassedGates.length > 0) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: missing or incomplete gate receipts for ${latest.digest}: ${unpassedGates.join(', ')}`,
+      );
+    }
+
     const expectedDigest = this.uiReleaseDigest();
-    if (grant.data?.proposalDigest !== expectedDigest) {
+    const parsedExpected = parseReleaseDigest(expectedDigest);
+    const bodyObj = latest.body && typeof latest.body === 'object' ? (latest.body as Record<string, unknown>) : null;
+    const declaredReleaseDigest =
+      typeof bodyObj?.releaseDigest === 'string'
+        ? bodyObj.releaseDigest
+        : typeof bodyObj?.proposalDigest === 'string'
+          ? bodyObj.proposalDigest
+          : null;
+    if (declaredReleaseDigest && declaredReleaseDigest !== expectedDigest) {
       throw new Error(
-        `refused ERR_GRANT_MISMATCH: ${params.approvalEventId} approves ${String(grant.data?.proposalDigest ?? 'nothing')}, but this node would publish ${expectedDigest}`,
+        `refused ERR_GRANT_MISMATCH: ${signatureEventId} approves ${declaredReleaseDigest}, but this node would publish ${expectedDigest}`,
       );
     }
-    const verified = await verifyOwnerGrant(grant as never, this.owners, expectedDigest);
-    if (!verified.ok) {
-      throw new Error(`refused ERR_MISSING_GRANT: ${params.approvalEventId}: ${verified.reason}`);
+    if (typeof bodyObj?.commit === 'string' && parsedExpected && bodyObj.commit !== parsedExpected.commit) {
+      throw new Error(
+        `refused ERR_GRANT_MISMATCH: ${signatureEventId} names commit ${bodyObj.commit}, but HEAD is ${parsedExpected.commit}`,
+      );
     }
-    // The owner's signed grant ships with the release so MCP hosts can verify the runtime.
+    if (typeof bodyObj?.version === 'string' && parsedExpected && bodyObj.version !== parsedExpected.version) {
+      throw new Error(
+        `refused ERR_GRANT_MISMATCH: ${signatureEventId} names version ${bodyObj.version}, but package.json is ${parsedExpected.version}`,
+      );
+    }
+
+    // The steward's signed event ships with the release.
     const grantFile = join(this.dataDir, 'release-grant.json');
-    writeFileSync(grantFile, `${JSON.stringify(grant)}\n`);
+    writeFileSync(grantFile, `${JSON.stringify(sigEvent)}\n`);
     const stage = params.stage === 'canary' ? 'canary' : 'production';
     const includeGitHubMirror = params.includeGitHubMirror !== false;
     const dryRun = params.dryRun === true;
     const scriptPath = join(this.cwd, 'scripts', 'mirror-publish.ts');
-    if (!existsSync(scriptPath)) {
+    if (!this.uiPublishRunner && !existsSync(scriptPath)) {
       throw new Error('refused ERR_MISSING_PUBLISHER: scripts/mirror-publish.ts not found');
     }
     const cliArgs = [
@@ -3101,27 +3445,39 @@ export class VerdantMcpRuntime {
       '--grant-file',
       grantFile,
     ];
-    const stdout = execFileSync(process.execPath, cliArgs, {
-      cwd: this.cwd,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-      // Gates (≤ 300 s) plus the mirror-served check (≤ 600 s, see verifyMirrorServes).
-      timeout: 900_000,
-    });
+    const stdout = this.uiPublishRunner
+      ? this.uiPublishRunner(cliArgs)
+      : execFileSync(process.execPath, cliArgs, {
+          cwd: this.cwd,
+          encoding: 'utf8',
+          maxBuffer: 16 * 1024 * 1024,
+          // Gates (≤ 300 s) plus the mirror-served check (≤ 600 s, see verifyMirrorServes).
+          timeout: 900_000,
+        });
     const lines = stdout.trim().split('\n');
     const summaryLine = [...lines].reverse().find((l) => l.startsWith('verdant-release:')) ?? lines[lines.length - 1] ?? '';
+    const pin = /pin=(vrel-[0-9a-f]+)/.exec(summaryLine)?.[1] ?? null;
     const receiptsEventId = dryRun
       ? null
-      : await this.postReleaseReceipts(grant.threadId, expectedDigest, summaryLine).catch(() => null);
-    return {
+      : await this.postReleaseReceipts(sigEvent.threadId, expectedDigest, summaryLine).catch(() => null);
+    const receipt: Record<string, unknown> = {
       ...(receiptsEventId ? { receiptsEventId } : {}),
+      ...(pin ? { pin } : {}),
       ok: true,
-      approvalEventId: params.approvalEventId,
+      signatureEventId,
+      proposalId,
+      revisionDigest,
+      releaseDigest: expectedDigest,
+      signer: sigEvent.senderPrismId,
       stage,
       dryRun,
       includeGitHubMirror,
       summary: summaryLine.slice(0, 512),
     };
+    if (!dryRun) {
+      this.recordIssuedRelease(signatureEventId, receipt);
+    }
+    return receipt;
   }
 
   /**
@@ -3422,7 +3778,8 @@ export class VerdantMcpRuntime {
           break;
         case 'verdant_ui_publish':
           out = await this.runGatedUiPublish({
-            approvalEventId: String(args.approvalEventId ?? ''),
+            ...(typeof args.signatureEventId === 'string' ? { signatureEventId: args.signatureEventId } : {}),
+            ...(typeof args.approvalEventId === 'string' ? { approvalEventId: args.approvalEventId } : {}),
             stage: args.stage === 'canary' ? 'canary' : 'production',
             includeGitHubMirror: args.includeGitHubMirror !== false,
             dryRun: args.dryRun === true,
@@ -3884,10 +4241,15 @@ export class VerdantMcpRuntime {
         const latestSeq = allEvents.length;
         const retainedStartIdx = Math.max(0, latestSeq - this.maxRetainedThreadEvents);
         const oldestRetainedSeq = latestSeq === 0 ? 0 : retainedStartIdx + 1;
-        const retained = allEvents.slice(retainedStartIdx).map((ev, idx) => ({
+        const allWithSeq = allEvents.map((ev, idx) => ({
           ...ev,
-          eventSeq: oldestRetainedSeq + idx,
+          eventSeq: idx + 1,
         }));
+        const retained = allWithSeq.slice(retainedStartIdx);
+        const preRetainedGovernance = allWithSeq
+          .slice(0, retainedStartIdx)
+          .filter(isStewardGovernanceEvent);
+        const governanceEvents = allWithSeq.filter(isStewardGovernanceEvent);
         const rawCursor = req.params?.afterSeq ?? req.params?.cursor;
         const parsedAfterSeq =
           typeof rawCursor === 'number'
@@ -3916,7 +4278,7 @@ export class VerdantMcpRuntime {
           parsedAfterSeq > 0 && oldestRetainedSeq > 1 && parsedAfterSeq < oldestRetainedSeq - 1;
         const events =
           parsedAfterSeq <= 0 || gapDetected
-            ? retained
+            ? [...preRetainedGovernance, ...retained]
             : retained.filter((ev) => ev.eventSeq > parsedAfterSeq);
         const cursor = `cur-${threadId}-${latestSeq}`;
         return {
@@ -3938,6 +4300,7 @@ export class VerdantMcpRuntime {
                     snapshotRequired: gapDetected,
                     thread,
                     events,
+                    governanceEvents,
                   },
                   null,
                   2,

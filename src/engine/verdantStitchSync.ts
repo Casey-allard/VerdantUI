@@ -160,6 +160,7 @@ export interface StitchRelayPayload {
   readonly sealedChat?: SealedChatEnvelopePayload;
   readonly thread?: StitchThread;
   readonly event?: StitchThreadEvent;
+  readonly governanceEvents?: readonly StitchThreadEvent[];
   readonly spacePolicy?: StitchSpacePolicy;
   readonly threadId?: string;
   readonly spaceId?: string | null;
@@ -1054,7 +1055,12 @@ export class VerdantStitchSyncClient {
         deferredEvents.push({ envelope, payload: rp });
         return;
       }
-      if ((rp.type === 'verdant/thread-created/1' || rp.type === 'verdant/thread-updated/1') && rp.thread?.id) {
+      if (
+        (rp.type === 'verdant/thread-created/1' ||
+          rp.type === 'verdant/thread-updated/1' ||
+          rp.type === 'verdant/thread-snapshot/1') &&
+        rp.thread?.id
+      ) {
         const reason = threadRecordRefusal(
           this.threadsMap.get(rp.thread.id),
           rp.thread,
@@ -1065,6 +1071,14 @@ export class VerdantStitchSyncClient {
           this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
           return;
         }
+        await this.ingestRelayMessage({ type: rp.type, thread: rp.thread });
+        ingested += 1;
+        for (const govEv of rp.governanceEvents ?? []) {
+          if (govEv?.threadId === rp.thread.id) {
+            deferredEvents.push({ envelope, payload: { type: 'verdant/thread-event/1', event: govEv } });
+          }
+        }
+        return;
       }
       await this.ingestRelayMessage(rp);
       ingested += 1;
@@ -1995,7 +2009,9 @@ export class VerdantStitchSyncClient {
       return { accepted: true };
     }
     if (
-      (payload.type === 'verdant/thread-created/1' || payload.type === 'verdant/thread-updated/1') &&
+      (payload.type === 'verdant/thread-created/1' ||
+        payload.type === 'verdant/thread-updated/1' ||
+        payload.type === 'verdant/thread-snapshot/1') &&
       payload.thread?.id
     ) {
       const revokedInRoster = payload.thread.participants.find((p) => revokedIds.has(p.prismId));
@@ -2013,6 +2029,11 @@ export class VerdantStitchSyncClient {
       ) {
         this.threadsMap.set(payload.thread.id, payload.thread);
         this.emit();
+      }
+      for (const govEv of payload.governanceEvents ?? []) {
+        if (govEv?.threadId === payload.thread.id) {
+          await this.ingestRelayMessage({ type: 'verdant/thread-event/1', event: govEv });
+        }
       }
       return { accepted: true };
     }
