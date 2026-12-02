@@ -62,7 +62,6 @@ import {
   VERDANT_LOCAL_ASSISTANT_PRISM_ID,
   type ActorMatrix,
   type ContactDegree,
-  type ContactKind,
   type MessagingAttachment,
   type MessagingContact,
   type MessagingEvent,
@@ -297,9 +296,8 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [syncNewThread, setSyncNewThread] = useState(true);
   const [newThreadSpaceId, setNewThreadSpaceId] = useState('');
 
-  // Add Contact form state
+  // Add Contact form state (typed creation is helper-only; people connect via signed Contact Invite links)
   const [contactName, setContactName] = useState('');
-  const [contactKind, setContactKind] = useState<ContactKind>('human');
   const [contactDegree, setContactDegree] = useState<ContactDegree>(1);
   const [contactHandle, setContactHandle] = useState('');
   const [expandedHelperPrismId, setExpandedHelperPrismId] = useState<string | null>(null);
@@ -648,7 +646,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     if (!contactName.trim()) return;
     const created = store.addContact({
       name: contactName.trim(),
-      kind: contactKind,
+      kind: 'agent',
       degree: contactDegree,
       handle: contactHandle.trim() || undefined,
     });
@@ -924,45 +922,26 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                         className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800"
                       >
                         <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                          New contact
+                          New helper contact
                         </div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          People are added from their signed Contact Invite link.
+                        </p>
                         <input
                           type="text"
                           value={contactName}
                           onChange={(e) => setContactName(e.target.value)}
-                          placeholder="Name (e.g. Maya or Build Helper)"
+                          placeholder="Helper name (e.g. Build Helper)"
                           aria-label="New contact name"
                           className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#0F141C] dark:text-slate-100"
                         />
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setContactKind('human')}
-                            className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
-                              contactKind === 'human'
-                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                            }`}
-                          >
-                            Human
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setContactKind('agent')}
-                            className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
-                              contactKind === 'agent'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                            }`}
-                          >
-                            Helper
-                          </button>
+                        <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="submit"
                             disabled={!contactName.trim()}
                             className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
                           >
-                            Add
+                            Add helper
                           </button>
                         </div>
                       </form>
@@ -2109,14 +2088,17 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               className="mt-4 space-y-2 border-t border-slate-200 pt-3.5 dark:border-slate-800"
             >
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                Add new contact
+                Add new helper contact
               </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                People are added from their signed Contact Invite link — never by typed name.
+              </p>
               <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
                   value={contactName}
                   onChange={(e) => setContactName(e.target.value)}
-                  placeholder="Display name"
+                  placeholder="Helper display name"
                   aria-label="Contact display name"
                   className="min-w-36 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-100"
                 />
@@ -2133,28 +2115,6 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setContactKind('human')}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
-                      contactKind === 'human'
-                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    Human
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setContactKind('agent')}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
-                      contactKind === 'agent'
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    Helper
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setContactDegree((d) => (d === 1 ? 2 : 1))}
                     title="Toggle 1st-degree (direct) or 2nd-degree (contact of a contact)"
                     className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#141B26] dark:text-slate-200"
@@ -2168,7 +2128,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                   data-testid="save-new-contact-btn"
                   className="rounded-xl bg-[#0F5132] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0B3D25] disabled:opacity-40"
                 >
-                  Save Contact
+                  Save Helper
                 </button>
               </div>
             </form>

@@ -1,0 +1,83 @@
+{
+  "component-definition": {
+    "uuid": "3edbf011-726c-528c-8d9e-1620095b1388",
+    "metadata": {
+      "title": "VerdantUI contact key binding and two-way handshake security model",
+      "last-modified": "2026-12-02T00:00:00Z",
+      "version": "1",
+      "oscal-version": "1.1.2"
+    },
+    "components": [
+      {
+        "uuid": "4cb012a3-d217-529e-9faa-154674c7a980",
+        "type": "software",
+        "title": "VerdantUI contact binding",
+        "description": "Binds every human contact and participant to the key its Prism ID derives from, and closes the contact handshake in both directions.",
+        "control-implementations": [
+          {
+            "uuid": "12d4af4c-0af1-56c9-a62c-96689e4a17aa",
+            "source": "ISO/IEC 27002:2022",
+            "description": "Controls this contribution implements.",
+            "implemented-requirements": [
+              {
+                "uuid": "ab11eac8-0046-5a27-8e72-20d5b7e1ec7a",
+                "control-id": "iso27002-2022-5.16",
+                "description": "Identity management: a person enters the Address Book only with the Prism ID and key from their signed card; no identifier is minted for them, and one entry exists per handle and per key.",
+                "props": [
+                  {
+                    "name": "evidence",
+                    "value": "verdantH2hHandshake.test.ts T1, T2"
+                  }
+                ]
+              },
+              {
+                "uuid": "d066c127-d85f-5f22-a1dd-df31c49cbab5",
+                "control-id": "iso27002-2022-5.17",
+                "description": "Authentication information: a card is accepted only when its Prism ID is derived from the key that signed it, so a card cannot claim another person's ID.",
+                "props": [
+                  {
+                    "name": "evidence",
+                    "value": "verdantH2hHandshake.test.ts T1 (impersonation)"
+                  }
+                ]
+              },
+              {
+                "uuid": "1e609993-14ba-56f0-8830-6c5c7933930a",
+                "control-id": "iso27002-2022-5.15",
+                "description": "Access control: a human participant is admitted to a thread only with a key bound to their Prism ID, so sealing never targets a keyless phantom.",
+                "props": [
+                  {
+                    "name": "evidence",
+                    "value": "verdantH2hHandshake.test.ts T3"
+                  }
+                ]
+              },
+              {
+                "uuid": "7c5ae9e4-6ef3-54a8-8467-4d55a13022cc",
+                "control-id": "iso27002-2022-8.29",
+                "description": "Security testing: eight T1..T5 cases fail on v0.18.24 and pass with the change; the messaging, access-control and send-liveness suites pass with two fixtures moved to real identities.",
+                "props": [
+                  {
+                    "name": "evidence",
+                    "value": "verdantH2hHandshake.test.ts; verdantMessagingStore.test.ts; verdantSendLiveness.test.ts"
+                  }
+                ]
+              },
+              {
+                "uuid": "35b8ce35-6beb-566a-abc8-2bf295505585",
+                "control-id": "iso27002-2022-8.24",
+                "description": "Use of cryptography: the return card carries only the public key and the answered invite ID; no private key, mailbox key or push secret is placed in any link.",
+                "props": [
+                  {
+                    "name": "evidence",
+                    "value": "verdantH2hHandshake.test.ts T4 (return card)"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

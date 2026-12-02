@@ -1,0 +1,88 @@
+{
+  "schema": "verdant/threat-model/1",
+  "method": "STRIDE per element (MICROSOFT-TMT-STRIDE) over models/system.xmi; severity as CVSS 4.0 vectors (scores not asserted)",
+  "subject": "contribution h2h-contact-binding",
+  "threats": [
+    {
+      "id": "TH-1",
+      "element": "Verify",
+      "stride": "Spoofing",
+      "threat": "A card signed by one key claims another person's Prism ID, and the recipient adds the impostor under the real person's ID.",
+      "mitigation": "verifyContactInviteCard refuses a uid that prismIdBindsKey does not bind to cryptoKeys.p256.",
+      "evidence": "T1 (impersonation)",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-2",
+      "element": "Bind",
+      "stride": "Spoofing",
+      "threat": "The 8-hex suffix is 32 bits, so a key whose suffix collides with a target can be ground offline.",
+      "mitigation": "Open: binding narrows the attack but does not close it. Follow-up: pin the full key fingerprint at first contact and refuse a second key for a known ID without a signed rotation.",
+      "evidence": "open",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-3",
+      "element": "AddContact",
+      "stride": "Tampering",
+      "threat": "A typed name or handle creates a contact with a minted ID and no key (prism:afflom-18e6bf), which then sits beside the real person.",
+      "mitigation": "addContact refuses a human without a card Prism ID; the add-contact form no longer creates people.",
+      "evidence": "T1 (no made-up ID)",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-4",
+      "element": "AddContact",
+      "stride": "Spoofing",
+      "threat": "A second entry with the same handle or key under another ID splits one person into two.",
+      "mitigation": "One entry per handle and per key; a clash is refused.",
+      "evidence": "T2",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-5",
+      "element": "Admit",
+      "stride": "Information Disclosure",
+      "threat": "A keyless participant is admitted, so the thread is sealed for a member nobody holds, and members believe a person is present who is not.",
+      "mitigation": "addParticipantToThread refuses a human whose ID does not bind its stored key.",
+      "evidence": "T3",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-6",
+      "element": "Accept",
+      "stride": "Denial of Service",
+      "threat": "Accepting an invite reports the contact ready while the inviter never learns of the acceptor, so the second person can never be reached.",
+      "mitigation": "handshake stays awaiting-return and the tagline says so until the return card is accepted; createReturnInviteUrl builds that card.",
+      "evidence": "T4",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-7",
+      "element": "Return",
+      "stride": "Information Disclosure",
+      "threat": "A return channel that puts a private mailbox key or push secret in the link exposes it to anyone who sees the link.",
+      "mitigation": "The return card carries only the public key and the answered invite ID.",
+      "evidence": "T4 (return card)",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-8",
+      "element": "Accept",
+      "stride": "Spoofing",
+      "threat": "A remote contact is shown as \"You\", so a person cannot tell their own messages from someone else's.",
+      "mitigation": "A card named \"You\" is shown by its handle or Prism ID.",
+      "evidence": "T5",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-9",
+      "element": "Form",
+      "stride": "Elevation of Privilege",
+      "threat": "n/a: the form now adds only agents, which hold no access until granted (helpers start with zero access).",
+      "mitigation": "n/a",
+      "evidence": "n/a",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"
+    }
+  ]
+}

@@ -203,6 +203,8 @@ export async function prismIdMatchesP256Key(prismId: string, jwk: JsonWebKey): P
   return match[1].toLowerCase() === fp;
 }
 
+export const prismIdBindsKey = prismIdMatchesP256Key;
+
 /**
  * Generates a signed, one-time JSContact (RFC 9553) Address Book invite card.
  * Never embeds sync topics, relay tokens, or thread/Space access.

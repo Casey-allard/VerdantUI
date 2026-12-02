@@ -1,0 +1,33 @@
+// Conceptual model of contribution "h2h-contact-binding". OPM, ISO/PAS 19450:2015, Object-Process Language.
+// Req: evt-58ca259826ff (#1 one-way handshake, #4 phantom participant), 2026-12-01 00:29Z (models per contribution).
+
+Person is physical.
+Prism ID is informatical.
+Public Key is informatical.
+Contact Card is informatical.
+Return Card is informatical.
+Address Book Entry is informatical.
+Thread Participant is informatical.
+Refusal is informatical.
+Person exhibits Prism ID and Public Key.
+Contact Card consists of Prism ID and Public Key.
+Return Card consists of Prism ID, Public Key and Invite ID.
+Invite ID is informatical.
+Contact Card can be bound or unbound.
+Address Book Entry can be awaiting-return or connected.
+Key Binding Checking is informatical.
+Key Binding Checking requires Public Key.
+Key Binding Checking affects Contact Card.
+Key Binding Checking changes Contact Card from unbound to bound.
+Key Binding Checking yields Refusal.
+Invite Accepting is informatical.
+Person handles Invite Accepting.
+Invite Accepting requires bound Contact Card.
+Invite Accepting yields Address Book Entry.
+Invite Accepting yields Return Card.
+Return Accepting is informatical.
+Return Accepting requires Return Card.
+Return Accepting changes Address Book Entry from awaiting-return to connected.
+Participant Admitting is informatical.
+Participant Admitting requires bound Contact Card.
+Participant Admitting yields Thread Participant.

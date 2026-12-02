@@ -23,6 +23,7 @@ import {
   evaluateHelperAccess,
   generateFreshDeviceSyncTopic,
   parseContactInviteFromHash,
+  prismIdMatchesP256Key,
   type HelperAccessDecision,
   type HelperCapability,
   type ProtectedResourceKind,
@@ -73,6 +74,9 @@ export interface MessagingContact {
   readonly online?: boolean;
   readonly verified?: boolean;
   readonly mutual?: boolean;
+  readonly p256?: JsonWebKey;
+  readonly handshake?: 'awaiting-return' | 'connected';
+  readonly acceptedInviteId?: string;
 }
 
 export interface MessagingParticipant {
@@ -420,6 +424,7 @@ export class VerdantMessagingStore {
   private hashChangeHandler: (() => void) | null = null;
   private stitchSnap: StitchSyncSnapshot | null = null;
   private pendingContactInvite: SignedContactInviteCard | null = null;
+  private lastAcceptedInviteId: string | null = null;
   private pendingReturnInvite: {
     readonly contactName: string;
     readonly contactPrismId: string;
@@ -571,7 +576,13 @@ export class VerdantMessagingStore {
         ...custom,
         name: sanitizedName,
         ...(hasHpke
-          ? { verified: true, mutual: true, tagline: 'Encrypted messaging ready.', online: true }
+          ? {
+              verified: true,
+              mutual: true,
+              handshake: 'connected' as const,
+              tagline: 'Encrypted messaging ready.',
+              online: true,
+            }
           : isUnverifiedPhantomPrismId(custom.prismId)
             ? {
                 verified: false,
@@ -891,19 +902,54 @@ export class VerdantMessagingStore {
     readonly tagline?: string;
     readonly verified?: boolean;
     readonly mutual?: boolean;
+    readonly p256?: JsonWebKey;
+    readonly handshake?: 'awaiting-return' | 'connected';
+    readonly acceptedInviteId?: string;
   }): MessagingContact {
     const cleanName = params.name.trim();
     if (!cleanName) throw new Error('refused: contact name cannot be empty');
+    const explicitId = params.prismId?.trim().startsWith('prism:') ? params.prismId.trim() : null;
+    if (params.kind === 'human' && !explicitId) {
+      throw new Error(
+        'refused: human contact requires a signed Contact Invite card (cannot mint a made-up Prism ID)',
+      );
+    }
     const slug =
       (params.handle || cleanName)
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-+|-+$/g, '') || 'contact';
-    const prismId = params.prismId?.trim().startsWith('prism:')
-      ? params.prismId.trim()
-      : `prism:${slug}-${Math.random().toString(16).slice(2, 8)}`;
+    const prismId = explicitId ?? `prism:${slug}-${Math.random().toString(16).slice(2, 8)}`;
     const degree: ContactDegree = params.degree === 2 ? 2 : 1;
-    const verified = params.verified ?? !isUnverifiedPhantomPrismId(prismId);
+    const normalizedHandle = params.handle?.trim().toLowerCase();
+    const hasP256 = Boolean(
+      params.p256 &&
+        typeof params.p256.x === 'string' &&
+        params.p256.x.length > 0 &&
+        typeof params.p256.y === 'string' &&
+        params.p256.y.length > 0,
+    );
+    // T2: refuse a second entry for a known handle or public key
+    for (const existing of this.state.customContacts) {
+      if (existing.prismId === prismId) continue;
+      if (
+        normalizedHandle &&
+        !isUnverifiedPhantomPrismId(existing.prismId) &&
+        existing.handle?.trim().toLowerCase() === normalizedHandle
+      ) {
+        throw new Error(`refused: a contact with handle "${params.handle?.trim()}" already exists`);
+      }
+      if (
+        hasP256 &&
+        existing.p256?.x &&
+        existing.p256?.y &&
+        existing.p256.x === params.p256!.x &&
+        existing.p256.y === params.p256!.y
+      ) {
+        throw new Error('refused: a contact with this public key already exists');
+      }
+    }
+    const verified = params.kind === 'human' ? Boolean(params.verified && hasP256) : Boolean(params.verified ?? true);
     const contact: MessagingContact = {
       id: `contact-${prismId}`,
       prismId,
@@ -912,6 +958,9 @@ export class VerdantMessagingStore {
       degree,
       verified,
       ...(params.mutual !== undefined ? { mutual: params.mutual } : {}),
+      ...(hasP256 ? { p256: params.p256 } : {}),
+      ...(params.handshake ? { handshake: params.handshake } : {}),
+      ...(params.acceptedInviteId ? { acceptedInviteId: params.acceptedInviteId } : {}),
       ...(params.introducedBy?.trim() ? { introducedBy: params.introducedBy.trim() } : {}),
       ...(params.handle?.trim() ? { handle: params.handle.trim() } : {}),
       tagline:
@@ -925,7 +974,6 @@ export class VerdantMessagingStore {
             : '1st-degree direct contact.'),
       online: true,
     };
-    const normalizedHandle = params.handle?.trim().toLowerCase();
     this.state = {
       ...this.state,
       customContacts: [
@@ -1223,15 +1271,25 @@ export class VerdantMessagingStore {
       };
     }
 
+    // T3: a human participant without a bound key is never admitted to any thread (Stitch or local)
+    if (contact.kind === 'human') {
+      const stored = this.state.customContacts.find((c) => c.prismId === contact.prismId);
+      const p256 = contact.p256 ?? stored?.p256;
+      const hasBoundKey =
+        (p256 ? await prismIdMatchesP256Key(contact.prismId, p256) : false) ||
+        Boolean(this.stitchSnap?.peerProfiles?.[contact.prismId]?.hpkePublicKey);
+      if (!hasBoundKey) {
+        return {
+          ok: false,
+          error:
+            'refused ERR_UNVERIFIED_CONTACT: human participant has no bound key. Ask them for a signed Contact Invite link first.',
+        };
+      }
+    }
+
     // Live Stitch thread membership upgrade (1-way -> 2-way -> N-way with MLS epoch bump)
     const stitchTarget = this.stitchSnap?.threads.find((t) => t.id === threadId);
     if (stitchTarget) {
-      if (isUnverifiedPhantomPrismId(contact.prismId) && !this.stitchSnap?.peerProfiles?.[contact.prismId]?.hpkePublicKey) {
-        return {
-          ok: false,
-          error: 'ERR_UNVERIFIED_CONTACT: Contact has no verified key. Ask them for a signed Contact Invite link first.',
-        };
-      }
       if (stitchTarget.participants.some((p) => p.prismId === contact.prismId)) {
         return { ok: true, epoch: stitchTarget.mlsEpoch, noticeSent: false };
       }
@@ -1588,8 +1646,10 @@ export class VerdantMessagingStore {
         degree: 1,
         handle: parsed.card.handle,
         prismId: parsed.card.uid,
+        p256: parsed.card.cryptoKeys.p256,
         verified: true,
         mutual: true,
+        handshake: 'connected',
         tagline: parsed.card.note || 'Connected mutually via signed Address Book cards.',
       });
       if (parsed.card.ipnsMailbox) {
@@ -1616,6 +1676,11 @@ export class VerdantMessagingStore {
     return true;
   }
 
+  async createReturnInviteUrl(inReplyTo?: string): Promise<string> {
+    const replyId = inReplyTo ?? this.lastAcceptedInviteId ?? undefined;
+    return this.createAddressBookInviteUrl(undefined, replyId);
+  }
+
   acceptPendingContactInvite(): MessagingContact | null {
     const card = this.pendingContactInvite;
     if (!card) return null;
@@ -1630,10 +1695,14 @@ export class VerdantMessagingStore {
       degree: 1,
       handle: card.handle,
       prismId: card.uid,
+      p256: card.cryptoKeys.p256,
       verified: true,
-      mutual: Boolean(card.inReplyTo),
+      mutual: false,
+      handshake: 'awaiting-return',
+      acceptedInviteId: card.inviteId,
       tagline: card.note || 'Waiting for them to add you back — send your return link.',
     });
+    this.lastAcceptedInviteId = card.inviteId;
     // Follow the signed sender's mailbox: their own signed profile there supplies their key.
     if (card.ipnsMailbox) {
       rememberMailbox(card.uid, card.ipnsMailbox);
@@ -1644,7 +1713,7 @@ export class VerdantMessagingStore {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     }
     if (!card.inReplyTo) {
-      void this.createAddressBookInviteUrl(undefined, card.inviteId)
+      void this.createReturnInviteUrl(card.inviteId)
         .then((url) => {
           this.pendingReturnInvite = {
             contactName: contact.name,

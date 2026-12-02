@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xmi:XMI xmlns:xmi="http://www.omg.org/spec/XMI/20131001" xmlns:uml="http://www.omg.org/spec/UML/20161101">
+  <uml:Model xmi:id="h2h-contact-binding" name="h2h-contact-binding">
+    <packagedElement xmi:type="uml:Component" xmi:id="Bind" name="prismIdBindsKey"><ownedComment xmi:id="Bind-c" body="verdantAccessControl: true only when the Prism ID suffix is the first 8 hex of sha256(JSON {x, y}) of the public key, the derivation createPrismIdentity uses."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="Verify" name="verifyContactInviteCard"><ownedComment xmi:id="Verify-c" body="Refuses a card whose uid does not bind cryptoKeys.p256, and an inReplyTo that is not an invite ID, in addition to the existing schema, expiry, digest and signature checks."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="Card" name="createContactInviteCard"><ownedComment xmi:id="Card-c" body="Issues the signed JSContact card; optional inReplyTo names the invite a return card answers. Carries the public key only."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="AddContact" name="VerdantMessagingStore.addContact"><ownedComment xmi:id="AddContact-c" body="Refuses a human contact without the Prism ID from a signed card (no minted IDs) and a second entry for a known handle or key; stores p256 and handshake."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="Admit" name="VerdantMessagingStore.addParticipantToThread"><ownedComment xmi:id="Admit-c" body="Refuses a human participant whose Prism ID does not bind its stored key."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="Accept" name="VerdantMessagingStore.acceptPendingContactInvite"><ownedComment xmi:id="Accept-c" body="Adds the inviter with its key and handshake awaiting-return (connected when the card is a return card); never names a remote contact &quot;You&quot;."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="Return" name="VerdantMessagingStore.createReturnInviteUrl"><ownedComment xmi:id="Return-c" body="Builds the signed return card answering the accepted invite, for the person to send back."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="Form" name="MessagingWorkspace.handleCreateContact"><ownedComment xmi:id="Form-c" body="The typed add-contact form no longer creates people; it points to the invite link. Agents can still be added by name."/></packagedElement>
+    <packagedElement xmi:type="uml:Actor" xmi:id="Person" name="Person"><ownedComment xmi:id="Person-c" body="A human steward or member using VerdantUI."/></packagedElement>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Person-Accept" client="Person" supplier="Accept"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Person-Form" client="Person" supplier="Form"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-AddContact" client="Accept" supplier="AddContact"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-Return" client="Accept" supplier="Return"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Return-Card" client="Return" supplier="Card"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Verify-Bind" client="Verify" supplier="Bind"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Admit-Bind" client="Admit" supplier="Bind"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-Verify" client="Accept" supplier="Verify"/>
+  </uml:Model>
+</xmi:XMI>

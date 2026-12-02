@@ -55,8 +55,17 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     assert.equal(store.getSnapshot().activeThread?.actorMatrix, 'H2M');
     assert.equal(store.getSnapshot().activeThread?.mlsEpoch, 2);
 
-    // Upgrade 2-way -> N-way by adding human contact
-    const maya = store.addContact({ name: 'Maya', kind: 'human', handle: 'maya' });
+    // Upgrade 2-way -> N-way by adding key-bound human contact
+    const { createPrismIdentity } = await import('./stitchKernelCustody');
+    const mayaId = await createPrismIdentity({ slug: 'maya', carrier: 'browser' });
+    const maya = store.addContact({
+      name: 'Maya',
+      kind: 'human',
+      handle: 'maya',
+      prismId: mayaId.prismId,
+      p256: mayaId.publicKeyJwk,
+      verified: true,
+    });
     await store.addParticipantToThread(selfThreadId, maya);
     assert.equal(store.getSnapshot().activeThread?.topology, 'n-way');
     assert.equal(store.getSnapshot().activeThread?.mlsEpoch, 3);
@@ -118,11 +127,15 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
 
     // DEC-026: Spaces as shared contexts with Private / 1st-degree / 2nd-degree scoping and multi-thread ownership
     const spaceId = 'space-shared-lab';
+    const liamId = await createPrismIdentity({ slug: 'liam', carrier: 'browser' });
     const secondDeg = store.addContact({
       name: 'Liam',
       kind: 'human',
       degree: 2,
       introducedBy: 'Maya',
+      prismId: liamId.prismId,
+      p256: liamId.publicKeyJwk,
+      verified: true,
     });
 
     // Starts private -> refuses sharing
@@ -539,11 +552,33 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
         config: { handle: 'afflom' },
       };
 
-      // T2/T3: legacy 6-hex phantom contact is marked verified:false, blocked on live admission, and removable
-      const phantom = aliceStore.addContact({ name: 'Bob', kind: 'human', handle: 'owner' });
-      assert.equal(isUnverifiedPhantomPrismId(phantom.prismId), true);
-      assert.equal(phantom.verified, false);
-      const phantomInSnap = aliceStore.getSnapshot().contacts.find((c) => c.prismId === phantom.prismId)!;
+      // T1: addContact refuses minting a made-up Prism ID for a human
+      assert.throws(
+        () => aliceStore.addContact({ name: 'Bob', kind: 'human', handle: 'owner' }),
+        /refused/,
+      );
+
+      // T2/T3: legacy persisted 6-hex phantom contact is marked verified:false, blocked from admission, and removable
+      const phantomPrismId = 'prism:owner-18e6bf';
+      assert.equal(isUnverifiedPhantomPrismId(phantomPrismId), true);
+      const aliceInternal = aliceStore as unknown as {
+        state: { customContacts: Array<Record<string, unknown>> };
+        recompute: () => void;
+      };
+      aliceInternal.state.customContacts = [
+        {
+          id: `contact-${phantomPrismId}`,
+          prismId: phantomPrismId,
+          name: 'Bob',
+          kind: 'human',
+          degree: 1,
+          handle: 'owner',
+          tagline: '1st-degree direct contact.',
+          online: true,
+        },
+      ];
+      aliceInternal.recompute();
+      const phantomInSnap = aliceStore.getSnapshot().contacts.find((c) => c.prismId === phantomPrismId)!;
       assert.equal(phantomInSnap.verified, false);
       assert.match(phantomInSnap.tagline, /Unverified contact/);
 
@@ -574,6 +609,7 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       assert.ok(acceptedAlice);
       assert.equal(acceptedAlice.verified, true);
       assert.equal(acceptedAlice.mutual, false);
+      assert.equal(acceptedAlice.handshake, 'awaiting-return');
 
       for (let i = 0; i < 20 && !bobStore.getSnapshot().pendingReturnInvite; i++) {
         await new Promise((r) => setTimeout(r, 10));
@@ -592,17 +628,32 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       assert.ok(bobContact);
       assert.equal(bobContact.verified, true);
       assert.equal(bobContact.mutual, true);
+      assert.equal(bobContact.handshake, 'connected');
       assert.equal(
-        aliceStore.getSnapshot().contacts.some((c) => c.prismId === phantom.prismId),
+        aliceStore.getSnapshot().contacts.some((c) => c.prismId === phantomPrismId),
         false,
         'verified contact with matching handle replaces unverified phantom duplicate (T2)',
       );
 
-      // Unverified phantom contacts can also be explicitly removed
-      const orphanPhantom = aliceStore.addContact({ name: 'Other', kind: 'human', handle: 'other' });
-      assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPhantom.prismId), true);
-      aliceStore.removeContact(orphanPhantom.prismId);
-      assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPhantom.prismId), false);
+      // Unverified legacy phantom contacts can also be explicitly removed
+      const orphanPrismId = 'prism:other-a1b2c3';
+      aliceInternal.state.customContacts = [
+        ...aliceInternal.state.customContacts,
+        {
+          id: `contact-${orphanPrismId}`,
+          prismId: orphanPrismId,
+          name: 'Other',
+          kind: 'human',
+          degree: 1,
+          handle: 'other',
+          tagline: '1st-degree direct contact.',
+          online: true,
+        },
+      ];
+      aliceInternal.recompute();
+      assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPrismId), true);
+      aliceStore.removeContact(orphanPrismId);
+      assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPrismId), false);
     } finally {
       stitch.ensureIdentity = origEnsure;
     }
