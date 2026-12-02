@@ -279,6 +279,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [addContactOpen, setAddContactOpen] = useState(false);
   const [admitting, setAdmitting] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [returnInviteCopied, setReturnInviteCopied] = useState(false);
   const [renamingTitle, setRenamingTitle] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
@@ -903,8 +904,15 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                                   {c.name}
                                 </span>
                               </span>
-                              <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                                {c.kind === 'agent' ? 'Helper' : 'Human'}
+                              <span className="flex shrink-0 items-center gap-1">
+                                {c.verified === false && (
+                                  <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                    Unverified
+                                  </span>
+                                )}
+                                <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                  {c.kind === 'agent' ? 'Helper' : 'Human'}
+                                </span>
                               </span>
                             </button>
                           ))}
@@ -1119,6 +1127,45 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => store.dismissPendingContactInvite()}
+                className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-[#0F141C] dark:text-emerald-200"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {snap.pendingReturnInvite && (
+        <div
+          data-testid="pending-return-invite-banner"
+          className="border-b border-emerald-200 bg-emerald-50/90 px-4 py-2.5 text-xs text-emerald-950 sm:px-6 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-100"
+        >
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+            <div>
+              Send this return link back to{' '}
+              <span className="font-semibold">{snap.pendingReturnInvite.contactName}</span> so they
+              can message you.
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="copy-return-invite-btn"
+                onClick={() => {
+                  const url = snap.pendingReturnInvite?.url;
+                  if (!url) return;
+                  void navigator.clipboard?.writeText(url).then(() => {
+                    setReturnInviteCopied(true);
+                    setTimeout(() => setReturnInviteCopied(false), 2000);
+                  });
+                }}
+                className="rounded-lg bg-[#0F5132] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#0B3D25]"
+              >
+                {returnInviteCopied ? 'Copied' : 'Copy return link'}
+              </button>
+              <button
+                type="button"
+                onClick={() => store.dismissPendingReturnInvite()}
                 className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-[#0F141C] dark:text-emerald-200"
               >
                 Dismiss

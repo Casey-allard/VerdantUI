@@ -71,6 +71,8 @@ export interface MessagingContact {
   readonly tagline: string;
   readonly builtIn?: boolean;
   readonly online?: boolean;
+  readonly verified?: boolean;
+  readonly mutual?: boolean;
 }
 
 export interface MessagingParticipant {
@@ -144,6 +146,11 @@ export interface MessagingSnapshot {
   readonly stitchHandle: string | null;
   readonly inviteUrl: string | null;
   readonly pendingContactInvite: SignedContactInviteCard | null;
+  readonly pendingReturnInvite: {
+    readonly contactName: string;
+    readonly contactPrismId: string;
+    readonly url: string;
+  } | null;
   readonly helperGrants: readonly SignedPermissionGrant[];
   readonly totalUnread: number;
   readonly totalPendingApprovals: number;
@@ -249,6 +256,11 @@ interface PersistedState {
   readonly threadSpaceMap?: Readonly<Record<string, string>>;
   readonly spacePolicies?: Readonly<Record<string, SpaceContextPolicy>>;
   readonly helperGrants?: readonly SignedPermissionGrant[];
+  readonly issuedContactInvites?: readonly { readonly inviteId: string; readonly expiresAt: string }[];
+}
+
+export function isUnverifiedPhantomPrismId(prismId: string): boolean {
+  return /^prism:[a-z0-9-]+-[0-9a-f]{6}$/.test(prismId);
 }
 
 export function isContactEligibleForScope(
@@ -408,6 +420,11 @@ export class VerdantMessagingStore {
   private hashChangeHandler: (() => void) | null = null;
   private stitchSnap: StitchSyncSnapshot | null = null;
   private pendingContactInvite: SignedContactInviteCard | null = null;
+  private pendingReturnInvite: {
+    readonly contactName: string;
+    readonly contactPrismId: string;
+    readonly url: string;
+  } | null = null;
   private transientAssistantDrafts = new Map<string, MessagingEvent>();
   private snapshot: MessagingSnapshot;
   private usePersistence: boolean;
@@ -554,10 +571,15 @@ export class VerdantMessagingStore {
         ...custom,
         name: sanitizedName,
         ...(hasHpke
-          ? { tagline: 'Encrypted messaging ready.', online: true }
-          : existing?.online
-            ? { online: true }
-            : {}),
+          ? { verified: true, mutual: true, tagline: 'Encrypted messaging ready.', online: true }
+          : isUnverifiedPhantomPrismId(custom.prismId)
+            ? {
+                verified: false,
+                tagline: 'Unverified contact (no key) — remove and invite with a signed link.',
+              }
+            : existing?.online
+              ? { online: true }
+              : {}),
       });
     }
     return Array.from(byPrismId.values());
@@ -817,6 +839,7 @@ export class VerdantMessagingStore {
       stitchHandle: this.stitchSnap?.config?.handle ?? null,
       inviteUrl,
       pendingContactInvite: this.pendingContactInvite,
+      pendingReturnInvite: this.pendingReturnInvite,
       helperGrants: this.state.helperGrants ?? [],
       totalUnread,
       totalPendingApprovals,
@@ -866,6 +889,8 @@ export class VerdantMessagingStore {
     readonly handle?: string;
     readonly prismId?: string;
     readonly tagline?: string;
+    readonly verified?: boolean;
+    readonly mutual?: boolean;
   }): MessagingContact {
     const cleanName = params.name.trim();
     if (!cleanName) throw new Error('refused: contact name cannot be empty');
@@ -878,12 +903,15 @@ export class VerdantMessagingStore {
       ? params.prismId.trim()
       : `prism:${slug}-${Math.random().toString(16).slice(2, 8)}`;
     const degree: ContactDegree = params.degree === 2 ? 2 : 1;
+    const verified = params.verified ?? !isUnverifiedPhantomPrismId(prismId);
     const contact: MessagingContact = {
       id: `contact-${prismId}`,
       prismId,
       name: cleanName,
       kind: params.kind,
       degree,
+      verified,
+      ...(params.mutual !== undefined ? { mutual: params.mutual } : {}),
       ...(params.introducedBy?.trim() ? { introducedBy: params.introducedBy.trim() } : {}),
       ...(params.handle?.trim() ? { handle: params.handle.trim() } : {}),
       tagline:
@@ -897,16 +925,36 @@ export class VerdantMessagingStore {
             : '1st-degree direct contact.'),
       online: true,
     };
+    const normalizedHandle = params.handle?.trim().toLowerCase();
     this.state = {
       ...this.state,
       customContacts: [
-        ...this.state.customContacts.filter((c) => c.prismId !== contact.prismId),
+        ...this.state.customContacts.filter((c) => {
+          if (c.prismId === contact.prismId) return false;
+          if (
+            verified &&
+            normalizedHandle &&
+            isUnverifiedPhantomPrismId(c.prismId) &&
+            c.handle?.trim().toLowerCase() === normalizedHandle
+          ) {
+            return false;
+          }
+          return true;
+        }),
         contact,
       ],
     };
     this.savePersisted();
     this.recompute();
     return contact;
+  }
+
+  removeContact(prismId: string): void {
+    const next = this.state.customContacts.filter((c) => c.prismId !== prismId);
+    if (next.length === this.state.customContacts.length) return;
+    this.state = { ...this.state, customContacts: next };
+    this.savePersisted();
+    this.recompute();
   }
 
   getSpacePolicy(spaceId: string): SpaceContextPolicy {
@@ -1178,6 +1226,12 @@ export class VerdantMessagingStore {
     // Live Stitch thread membership upgrade (1-way -> 2-way -> N-way with MLS epoch bump)
     const stitchTarget = this.stitchSnap?.threads.find((t) => t.id === threadId);
     if (stitchTarget) {
+      if (isUnverifiedPhantomPrismId(contact.prismId) && !this.stitchSnap?.peerProfiles?.[contact.prismId]?.hpkePublicKey) {
+        return {
+          ok: false,
+          error: 'ERR_UNVERIFIED_CONTACT: Contact has no verified key. Ask them for a signed Contact Invite link first.',
+        };
+      }
       if (stitchTarget.participants.some((p) => p.prismId === contact.prismId)) {
         return { ok: true, epoch: stitchTarget.mlsEpoch, noticeSent: false };
       }
@@ -1480,7 +1534,7 @@ export class VerdantMessagingStore {
    * Generates a one-time signed JSContact Address Book invite URL (ZERO sync-channel leakage).
    * Accepting this invite adds the sender ONLY to the recipient's Address Book.
    */
-  async createAddressBookInviteUrl(note?: string): Promise<string> {
+  async createAddressBookInviteUrl(note?: string, inReplyTo?: string): Promise<string> {
     const localUser = this.resolveLocalUser();
     const client = getVerdantStitchSyncClient();
     const identity = await client.ensureIdentity(localUser.handle || localUser.name.replace(/ \(You\)$/, ''));
@@ -1490,7 +1544,17 @@ export class VerdantMessagingStore {
       handle: localUser.handle,
       note,
       ipnsMailbox: client.getSnapshot().localIpnsName ?? undefined,
+      ...(inReplyTo ? { inReplyTo } : {}),
     });
+    const nowMs = Date.now();
+    const activeIssued = (this.state.issuedContactInvites ?? []).filter(
+      (item) => Number.isFinite(Date.parse(item.expiresAt)) && Date.parse(item.expiresAt) > nowMs,
+    );
+    this.state = {
+      ...this.state,
+      issuedContactInvites: [...activeIssued, { inviteId: card.inviteId, expiresAt: card.expiresAt }],
+    };
+    this.savePersisted();
     const baseUrl =
       typeof window !== 'undefined'
         ? `${window.location.origin}${window.location.pathname}`
@@ -1504,6 +1568,49 @@ export class VerdantMessagingStore {
     const localUser = this.resolveLocalUser();
     if (parsed.card.uid === localUser.prismId) return false;
     if (getVerdantStitchSyncClient().isHelperRevoked(parsed.card.uid)) return false;
+
+    const nowMs = Date.now();
+    const replyToId = parsed.card.inReplyTo;
+    const issued = this.state.issuedContactInvites ?? [];
+    const matchedReturn = Boolean(
+      replyToId &&
+        issued.some(
+          (item) =>
+            item.inviteId === replyToId &&
+            Number.isFinite(Date.parse(item.expiresAt)) &&
+            Date.parse(item.expiresAt) >= nowMs,
+        ),
+    );
+    if (matchedReturn && replyToId) {
+      this.addContact({
+        name: sanitizeRemoteName(parsed.card.name.full, parsed.card.handle, parsed.card.uid),
+        kind: parsed.card.kind,
+        degree: 1,
+        handle: parsed.card.handle,
+        prismId: parsed.card.uid,
+        verified: true,
+        mutual: true,
+        tagline: parsed.card.note || 'Connected mutually via signed Address Book cards.',
+      });
+      if (parsed.card.ipnsMailbox) {
+        rememberMailbox(parsed.card.uid, parsed.card.ipnsMailbox);
+        void getVerdantStitchSyncClient().pollIpnsMailboxesNow().catch(() => undefined);
+      }
+      this.state = {
+        ...this.state,
+        issuedContactInvites: (this.state.issuedContactInvites ?? []).filter(
+          (item) => item.inviteId !== replyToId,
+        ),
+      };
+      this.pendingContactInvite = null;
+      if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      }
+      this.savePersisted();
+      this.recompute();
+      return true;
+    }
+
     this.pendingContactInvite = parsed.card;
     this.recompute();
     return true;
@@ -1523,7 +1630,9 @@ export class VerdantMessagingStore {
       degree: 1,
       handle: card.handle,
       prismId: card.uid,
-      tagline: card.note || 'Added via signed Address Book invite — nothing shared yet.',
+      verified: true,
+      mutual: Boolean(card.inReplyTo),
+      tagline: card.note || 'Waiting for them to add you back — send your return link.',
     });
     // Follow the signed sender's mailbox: their own signed profile there supplies their key.
     if (card.ipnsMailbox) {
@@ -1534,8 +1643,25 @@ export class VerdantMessagingStore {
     if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     }
+    if (!card.inReplyTo) {
+      void this.createAddressBookInviteUrl(undefined, card.inviteId)
+        .then((url) => {
+          this.pendingReturnInvite = {
+            contactName: contact.name,
+            contactPrismId: contact.prismId,
+            url,
+          };
+          this.recompute();
+        })
+        .catch(() => undefined);
+    }
     this.recompute();
     return contact;
+  }
+
+  dismissPendingReturnInvite(): void {
+    this.pendingReturnInvite = null;
+    this.recompute();
   }
 
   dismissPendingContactInvite(): void {

@@ -10,6 +10,7 @@ import {
   generateFreshDeviceSyncTopic,
   isActorInAudience,
   parseContactInviteFromHash,
+  prismIdMatchesP256Key,
   verifyContactInviteCard,
 } from './verdantAccessControl';
 
@@ -44,6 +45,34 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     const smuggleRes = await verifyContactInviteCard(smuggled);
     assert.equal(smuggleRes.ok, false);
     if (!smuggleRes.ok) assert.match(smuggleRes.reason, /Address Book card/);
+
+    // T1: Prism ID suffix binds cryptographically to P-256 public key
+    assert.equal(await prismIdMatchesP256Key(alex.prismId, alex.publicKeyJwk), true);
+    const bob = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
+    assert.equal(await prismIdMatchesP256Key(alex.prismId, bob.publicKeyJwk), false);
+
+    // Even a re-signed card whose uid carries a mismatched suffix is refused with ERR_CONTACT_KEY_MISMATCH
+    const mismatchedIdentity = { ...alex, prismId: bob.prismId };
+    const mismatchedCard = await createContactInviteCard(mismatchedIdentity, {
+      displayName: 'Alex Impostor',
+      handle: 'afflom',
+    });
+    const mismatchRes = await verifyContactInviteCard(mismatchedCard);
+    assert.equal(mismatchRes.ok, false);
+    if (!mismatchRes.ok) assert.match(mismatchRes.reason, /ERR_CONTACT_KEY_MISMATCH/);
+
+    // Mutual return card preserves valid inReplyTo and rejects malformed inReplyTo
+    const replyCard = await createContactInviteCard(bob, {
+      displayName: 'Bob',
+      inReplyTo: card.inviteId,
+    });
+    const replyRes = await verifyContactInviteCard(replyCard);
+    assert.ok(replyRes.ok);
+    assert.equal(replyRes.card.inReplyTo, card.inviteId);
+
+    const badReplyCard = { ...replyCard, inReplyTo: 'bad-id' };
+    const badReplyRes = await verifyContactInviteCard(badReplyCard);
+    assert.equal(badReplyRes.ok, false);
   });
 
   it('enforces default-deny helper permissions with revocable per-resource signed grants', async () => {

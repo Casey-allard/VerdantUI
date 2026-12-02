@@ -157,14 +157,10 @@ describe('receive-liveness gate: a person keeps seeing every member after a lost
   });
 
   it('a signed contact invite carries the mailbox, so a lost member can be followed again', async () => {
+    const { createPrismIdentity } = await import('./stitchKernelCustody');
     const { createContactInviteCard, verifyContactInviteCard } = await import('./verdantAccessControl');
-    const kpair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
-    const identity = {
-      prismId: 'prism:helper-1',
-      publicKeyJwk: await crypto.subtle.exportKey('jwk', kpair.publicKey),
-      privateKeyJwk: await crypto.subtle.exportKey('jwk', kpair.privateKey),
-    };
-    const card = await createContactInviteCard(identity as never, { displayName: 'Helper', kind: 'agent', ipnsMailbox: mb });
+    const identity = await createPrismIdentity({ slug: 'helper', carrier: 'local' });
+    const card = await createContactInviteCard(identity, { displayName: 'Helper', kind: 'agent', ipnsMailbox: mb });
     const v = await verifyContactInviteCard(JSON.parse(JSON.stringify(card)));
     assert.equal(v.ok, true);
     assert.equal(v.ok && v.card.ipnsMailbox, mb);

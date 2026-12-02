@@ -33,6 +33,8 @@ export interface SignedContactInviteCard {
   readonly version: '1.0';
   readonly uid: string;
   readonly inviteId: string;
+  /** Optional `inviteId` from the peer's initial card when sending a mutual return card. */
+  readonly inReplyTo?: string;
   readonly kind: 'human' | 'agent';
   readonly name: { readonly full: string };
   readonly handle?: string;
@@ -185,6 +187,23 @@ async function verifySignature(
 }
 
 /**
+ * Verifies that a Prism ID's 8-hex fingerprint suffix matches the SHA-256 of the
+ * canonical ECDSA P-256 public key coordinates `{ x, y }` (`T1`).
+ */
+export async function prismIdMatchesP256Key(prismId: string, jwk: JsonWebKey): Promise<boolean> {
+  if (typeof jwk?.x !== 'string' || !jwk.x.length || typeof jwk?.y !== 'string' || !jwk.y.length) {
+    return false;
+  }
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return false;
+  const match = /^prism:[a-z0-9-]+-([0-9a-f]{8})$/i.exec(prismId.trim());
+  if (!match) return false;
+  const raw = new TextEncoder().encode(JSON.stringify({ x: jwk.x, y: jwk.y }));
+  const fp = bytesToHex(new Uint8Array(await subtle.digest('SHA-256', raw))).slice(0, 8);
+  return match[1].toLowerCase() === fp;
+}
+
+/**
  * Generates a signed, one-time JSContact (RFC 9553) Address Book invite card.
  * Never embeds sync topics, relay tokens, or thread/Space access.
  */
@@ -197,6 +216,7 @@ export async function createContactInviteCard(
     readonly note?: string;
     readonly ttlHours?: number;
     readonly ipnsMailbox?: string;
+    readonly inReplyTo?: string;
   },
 ): Promise<SignedContactInviteCard> {
   const now = Date.now();
@@ -210,6 +230,7 @@ export async function createContactInviteCard(
     version: '1.0' as const,
     uid: identity.prismId,
     inviteId,
+    ...(options.inReplyTo?.trim() ? { inReplyTo: options.inReplyTo.trim() } : {}),
     kind: options.kind ?? 'human',
     name: { full: options.displayName.trim() || identity.prismId },
     ...(options.handle?.trim() ? { handle: options.handle.trim() } : {}),
@@ -262,6 +283,16 @@ export async function verifyContactInviteCard(
   const card = raw as SignedContactInviteCard;
   if (!card.uid?.startsWith('prism:') || !card.inviteId || !card.cryptoKeys?.p256) {
     return { ok: false, reason: 'refused: contact invite missing Prism ID or public key' };
+  }
+  if (card.inReplyTo !== undefined && !(typeof card.inReplyTo === 'string' && /^inv-[0-9a-f]{8,32}$/.test(card.inReplyTo))) {
+    return { ok: false, reason: 'refused: contact invite inReplyTo must be a valid inviteId' };
+  }
+  const keyBound = await prismIdMatchesP256Key(card.uid, card.cryptoKeys.p256);
+  if (!keyBound) {
+    return {
+      ok: false,
+      reason: 'refused ERR_CONTACT_KEY_MISMATCH: contact invite Prism ID does not match its P-256 public key',
+    };
   }
   if (card.ipnsMailbox !== undefined && !(typeof card.ipnsMailbox === 'string' && /^k51[0-9a-z]{50,70}$/.test(card.ipnsMailbox))) {
     return { ok: false, reason: 'refused: contact invite mailbox must be a k51 IPNS name' };

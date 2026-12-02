@@ -511,4 +511,100 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
     const ev = store.getSnapshot().activeEvents.find((e) => e.id === 'evt-hello')!;
     assert.equal(ev.senderName, remotePrism, 'remote message senderName must never be "You"');
   });
+
+  it('completes mutual return-card handshake (T4) and guards/dedupes unverified phantom contacts (T2/T3)', async () => {
+    const { VerdantMessagingStore, isUnverifiedPhantomPrismId } = await import('./verdantMessagingStore');
+    const { getVerdantStitchSyncClient } = await import('./verdantStitchSync');
+    const { createPrismIdentity } = await import('./stitchKernelCustody');
+
+    const aliceId = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
+    const bobId = await createPrismIdentity({ slug: 'owner', carrier: 'browser' });
+    const stitch = getVerdantStitchSyncClient();
+    const origEnsure = stitch.ensureIdentity.bind(stitch);
+
+    try {
+      const aliceStore = new VerdantMessagingStore({ persist: false, attachStitch: false });
+      (aliceStore as unknown as { stitchSnap: unknown }).stitchSnap = {
+        connected: false,
+        ipnsConnected: true,
+        localPrismId: aliceId.prismId,
+        linkedPrismIds: [],
+        localIpnsName: null,
+        peers: [],
+        peerProfiles: {},
+        threads: [],
+        eventsByThread: {},
+        threadSpaceMap: {},
+        heldDrafts: [],
+        config: { handle: 'afflom' },
+      };
+
+      // T2/T3: legacy 6-hex phantom contact is marked verified:false, blocked on live admission, and removable
+      const phantom = aliceStore.addContact({ name: 'Bob', kind: 'human', handle: 'owner' });
+      assert.equal(isUnverifiedPhantomPrismId(phantom.prismId), true);
+      assert.equal(phantom.verified, false);
+      const phantomInSnap = aliceStore.getSnapshot().contacts.find((c) => c.prismId === phantom.prismId)!;
+      assert.equal(phantomInSnap.verified, false);
+      assert.match(phantomInSnap.tagline, /Unverified contact/);
+
+      // Inviter issues initial Contact Invite link
+      stitch.ensureIdentity = async () => aliceId;
+      const inviteUrl = await aliceStore.createAddressBookInviteUrl();
+
+      // Invitee inspects & accepts -> gets verified non-mutual contact + pendingReturnInvite carrying inReplyTo
+      const bobStore = new VerdantMessagingStore({ persist: false, attachStitch: false });
+      (bobStore as unknown as { stitchSnap: unknown }).stitchSnap = {
+        connected: false,
+        ipnsConnected: true,
+        localPrismId: bobId.prismId,
+        linkedPrismIds: [],
+        localIpnsName: null,
+        peers: [],
+        peerProfiles: {},
+        threads: [],
+        eventsByThread: {},
+        threadSpaceMap: {},
+        heldDrafts: [],
+        config: { handle: 'owner' },
+      };
+      stitch.ensureIdentity = async () => bobId;
+      const inspected = await bobStore.inspectIncomingContactInviteHash(inviteUrl.slice(inviteUrl.indexOf('#')));
+      assert.equal(inspected, true);
+      const acceptedAlice = bobStore.acceptPendingContactInvite();
+      assert.ok(acceptedAlice);
+      assert.equal(acceptedAlice.verified, true);
+      assert.equal(acceptedAlice.mutual, false);
+
+      for (let i = 0; i < 20 && !bobStore.getSnapshot().pendingReturnInvite; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const returnInvite = bobStore.getSnapshot().pendingReturnInvite;
+      assert.ok(returnInvite, 'accepting invite must generate a mutual return link');
+      assert.equal(returnInvite.contactPrismId, aliceId.prismId);
+
+      // Inviter inspects return URL -> auto-accepts without prompt, marks mutual:true, and dedupes phantom handle
+      const returnAccepted = await aliceStore.inspectIncomingContactInviteHash(
+        returnInvite.url.slice(returnInvite.url.indexOf('#')),
+      );
+      assert.equal(returnAccepted, true);
+      assert.equal(aliceStore.getSnapshot().pendingContactInvite, null);
+      const bobContact = aliceStore.getSnapshot().contacts.find((c) => c.prismId === bobId.prismId);
+      assert.ok(bobContact);
+      assert.equal(bobContact.verified, true);
+      assert.equal(bobContact.mutual, true);
+      assert.equal(
+        aliceStore.getSnapshot().contacts.some((c) => c.prismId === phantom.prismId),
+        false,
+        'verified contact with matching handle replaces unverified phantom duplicate (T2)',
+      );
+
+      // Unverified phantom contacts can also be explicitly removed
+      const orphanPhantom = aliceStore.addContact({ name: 'Other', kind: 'human', handle: 'other' });
+      assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPhantom.prismId), true);
+      aliceStore.removeContact(orphanPhantom.prismId);
+      assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPhantom.prismId), false);
+    } finally {
+      stitch.ensureIdentity = origEnsure;
+    }
+  });
 });
