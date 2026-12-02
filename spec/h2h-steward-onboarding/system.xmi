@@ -15,6 +15,7 @@
     <packagedElement xmi:type="uml:Component" xmi:id="SpaceFounding" name="verdantSpaceProposals.spaceOfThreadEvents"><ownedComment xmi:id="SpaceFounding-c" body="Places a thread in a Space only when founded as a Space thread, preventing ordinary Messages threads from disappearing into Spaces."/></packagedElement>
     <packagedElement xmi:type="uml:Component" xmi:id="StewardTime" name="verdantStewardship.stewardsOf"><ownedComment xmi:id="StewardTime-c" body="Evaluates steward membership at the signed vote effective time (Date.parse(g.at) &lt;= at), per steward-signed sp-steward-membership-effective-time-v2 (evt-d3c263911afc)."/></packagedElement>
     <packagedElement xmi:type="uml:Component" xmi:id="RevocationFlush" name="verdantStitchSync.flushUnpublishedHelperRevocations"><ownedComment xmi:id="RevocationFlush-c" body="Re-publishes owner-signed helper revocations that were not yet confirmed on the mailbox so revoked helpers cannot linger."/></packagedElement>
+    <packagedElement xmi:type="uml:Component" xmi:id="ReturnAck" name="verdantAccessControl.verifyContactReturnAck"><ownedComment xmi:id="ReturnAck-c" body="Creates and verifies signed verdant/contact-return-ack/1 envelopes published by the inviter on matched return so the acceptor promotes awaiting-return to connected only on cryptographic proof."/></packagedElement>
     <packagedElement xmi:type="uml:Actor" xmi:id="Person" name="Person"><ownedComment xmi:id="Person-c" body="A human steward or member using VerdantUI."/></packagedElement>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Person-Accept" client="Person" supplier="Accept"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Person-Form" client="Person" supplier="Form"/>
@@ -28,5 +29,7 @@
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-RemoveContact-MailboxPoll" client="RemoveContact" supplier="MailboxPoll"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-Verify" client="Accept" supplier="Verify"/>
     <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-MailboxPoll" client="Accept" supplier="MailboxPoll"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-ReturnAck-Bind" client="ReturnAck" supplier="Bind"/>
+    <packagedElement xmi:type="uml:Dependency" xmi:id="dep-Accept-ReturnAck" client="Accept" supplier="ReturnAck"/>
   </uml:Model>
 </xmi:XMI>

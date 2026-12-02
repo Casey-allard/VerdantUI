@@ -137,6 +137,15 @@
       "mitigation": "flushUnpublishedHelperRevocations re-publishes unconfirmed owner-signed revocations once connectivity resumes.",
       "evidence": "verdantHelperOnboarding.test.ts",
       "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:L/VI:H/VA:N/SC:N/SI:N/SA:N"
+    },
+    {
+      "id": "TH-16",
+      "element": "ReturnAck",
+      "stride": "Spoofing",
+      "threat": "An awaiting-return contact is prematurely shown as Connected merely because the inviter published an HPKE profile, or from a forged return acknowledgment.",
+      "mitigation": "buildContacts keeps HPKE transport keys independent of mutual handshake state and promotes awaiting-return to connected only on a P-256 verified verdant/contact-return-ack/1 matching (inviterPrismId, acceptedInviteId, localPrismId).",
+      "evidence": "verdantAccessControl.test.ts; verdantMessagingStore.test.ts",
+      "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
     }
   ]
 }

@@ -23,6 +23,12 @@ import {
 } from './verdantIpnsMailbox';
 import { getDiscoveryIpnsGateways } from './verdantGatewayRegistry';
 import type { LiveBundleManifest } from './verdantLiveUpdater';
+import {
+  CONTACT_RETURN_ACK_SCHEMA,
+  createContactReturnAck,
+  verifyContactReturnAck,
+  type SignedContactReturnAck,
+} from './verdantAccessControl';
 import { verifyReleasePin } from './verdantReleaseDeployer';
 import {
   bootBrowserRootIdentity,
@@ -160,6 +166,7 @@ export interface StitchRelayPayload {
   readonly helperRevocation?: SignedHelperRevocation;
   readonly helperAuthorization?: SignedHelperAuthorization;
   readonly helperJoinRequest?: SignedHelperJoinRequest;
+  readonly contactReturnAck?: SignedContactReturnAck;
 }
 
 /**
@@ -206,6 +213,7 @@ export interface StitchSyncSnapshot {
   readonly pendingJoinRequests: readonly SignedHelperJoinRequest[];
   readonly helperAuthorizations: readonly SignedHelperAuthorization[];
   readonly revokedHelpers: readonly SignedHelperRevocation[];
+  readonly contactReturnAcks?: readonly SignedContactReturnAck[];
   readonly refusedCount: number;
   readonly lastRefusal: string | null;
   readonly error: string | null;
@@ -543,6 +551,7 @@ export class VerdantStitchSyncClient {
   private helperAuthorizationsMap = new Map<string, SignedHelperAuthorization>(
     loadHelperAuthorizations().map((a) => [a.helperPrismId, a]),
   );
+  private contactReturnAcksMap = new Map<string, SignedContactReturnAck>();
   private ingestQueue: Promise<void> = Promise.resolve();
   private started = false;
 
@@ -573,6 +582,7 @@ export class VerdantStitchSyncClient {
     pendingJoinRequests: loadPendingJoinRequests(),
     helperAuthorizations: loadHelperAuthorizations(),
     revokedHelpers: loadHelperRevocations(),
+    contactReturnAcks: [],
     refusedCount: 0,
     lastRefusal: null,
     error: null,
@@ -649,6 +659,7 @@ export class VerdantStitchSyncClient {
       pendingJoinRequests: Array.from(this.pendingJoinRequestsMap.values()),
       helperAuthorizations: Array.from(this.helperAuthorizationsMap.values()),
       revokedHelpers: Array.from(this.revokedHelpersMap.values()),
+      contactReturnAcks: Array.from(this.contactReturnAcksMap.values()),
     };
     for (const l of this.listeners) {
       try {
@@ -852,6 +863,43 @@ export class VerdantStitchSyncClient {
         },
       });
       this.profilePublished = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Publishes a signed `verdant/contact-return-ack/1` record to this user's own IPNS mailbox
+   * when accepting a peer's matching return card (`inReplyTo`). The peer polls this mailbox
+   * and promotes `awaiting-return` to `connected` only after verifying this signed ack (`T4`).
+   */
+  async publishContactReturnAck(params: {
+    readonly peerPrismId: string;
+    readonly inviteId: string;
+    readonly returnInviteId: string;
+  }): Promise<boolean> {
+    const id = this.identity ?? (await this.ensureIdentity(this.activeConfig?.handle || ''));
+    const ack = await createContactReturnAck(id, params);
+    this.contactReturnAcksMap.set(`${ack.inviterPrismId}::${ack.inviteId}`, ack);
+    this.emit();
+    if (!this.ipnsMailbox) {
+      this.ipnsMailbox = new VerdantIpnsMailboxClient({
+        routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
+        readGateways: getDiscoveryIpnsGateways(),
+      });
+    }
+    try {
+      await this.ipnsMailbox.publishEnvelope(id, {
+        destinationKeyId: id.prismId,
+        payloadKind: 'catalog-pin',
+        payload: {
+          relayPayload: {
+            type: CONTACT_RETURN_ACK_SCHEMA,
+            contactReturnAck: ack,
+          },
+        },
+      });
       return true;
     } catch {
       return false;
@@ -1827,6 +1875,22 @@ export class VerdantStitchSyncClient {
       saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
       rememberMailbox(authz.helperPrismId, authz.helperIpnsMailbox);
       this.registerAuthorizedHelperPeer(authz);
+      this.emit();
+      return { accepted: true };
+    }
+
+    if (payload.type === CONTACT_RETURN_ACK_SCHEMA && payload.contactReturnAck) {
+      const verdict = await verifyContactReturnAck(payload.contactReturnAck);
+      if (!verdict.ok) {
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: verdict.reason });
+        return { accepted: false, reason: verdict.reason };
+      }
+      if (revokedIds.has(verdict.ack.inviterPrismId)) {
+        const reason = `refused ERR_HELPER_REVOKED: contact return ack from revoked identity ${verdict.ack.inviterPrismId}`;
+        this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
+        return { accepted: false, reason };
+      }
+      this.contactReturnAcksMap.set(`${verdict.ack.inviterPrismId}::${verdict.ack.inviteId}`, verdict.ack);
       this.emit();
       return { accepted: true };
     }

@@ -4,6 +4,7 @@ import { createPrismIdentity } from './stitchKernelCustody';
 import {
   buildActivityStreamsAudience,
   createContactInviteCard,
+  createContactReturnAck,
   createSignedPermissionGrant,
   encodeContactInviteUrl,
   evaluateHelperAccess,
@@ -12,6 +13,7 @@ import {
   parseContactInviteFromHash,
   prismIdMatchesP256Key,
   verifyContactInviteCard,
+  verifyContactReturnAck,
 } from './verdantAccessControl';
 
 describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Audiences (DEC-028)', () => {
@@ -73,6 +75,23 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     const badReplyCard = { ...replyCard, inReplyTo: 'bad-id' };
     const badReplyRes = await verifyContactInviteCard(badReplyCard);
     assert.equal(badReplyRes.ok, false);
+
+    // Signed return-ack verifies cleanly and refuses forged/mismatched inviterPrismId
+    const ack = await createContactReturnAck(alex, {
+      peerPrismId: bob.prismId,
+      inviteId: card.inviteId,
+      returnInviteId: replyCard.inviteId,
+    });
+    const ackOk = await verifyContactReturnAck(ack);
+    assert.equal(ackOk.ok, true);
+    const forgedAck = await createContactReturnAck({ ...bob, prismId: alex.prismId }, {
+      peerPrismId: bob.prismId,
+      inviteId: card.inviteId,
+      returnInviteId: replyCard.inviteId,
+    });
+    const ackBad = await verifyContactReturnAck(forgedAck);
+    assert.equal(ackBad.ok, false);
+    if (!ackBad.ok) assert.match(ackBad.reason, /ERR_CONTACT_KEY_MISMATCH/);
   });
 
   it('enforces default-deny helper permissions with revocable per-resource signed grants', async () => {

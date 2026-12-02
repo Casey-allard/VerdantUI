@@ -50,3 +50,9 @@ Signed Grant is informatical.
 Helper Revocation Flushing is informatical.
 Helper Revocation Flushing affects Revocation Record.
 Revocation Record is informatical.
+Return Acknowledgment is informatical.
+Return Acknowledgment consists of Prism ID, Public Key and Invite ID.
+Return Accepting yields Return Acknowledgment.
+Return Ack Verifying is informatical.
+Return Ack Verifying requires Return Acknowledgment.
+Return Ack Verifying changes Address Book Entry from awaiting-return to connected.

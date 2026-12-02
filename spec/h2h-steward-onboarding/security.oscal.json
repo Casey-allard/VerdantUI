@@ -16,7 +16,7 @@
         "control-implementations": [
           {
             "uuid": "12d4af4c-0af1-56c9-a62c-96689e4a17aa",
-            "source": "ISO/IEC 27002:2022",
+            "source": "stitch://verdant/studio/model/facets/catalogs/ISO-IEC-27002-2022-PREVIEW.oscal.json",
             "description": "Controls this contribution implements.",
             "implemented-requirements": [
               {

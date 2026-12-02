@@ -18,6 +18,7 @@ import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
 import type { PrismInstanceIdentity } from './stitchKernelCustody';
 
 export const CONTACT_INVITE_SCHEMA = 'verdant/contact-invite/1' as const;
+export const CONTACT_RETURN_ACK_SCHEMA = 'verdant/contact-return-ack/1' as const;
 export const PERMISSION_GRANT_SCHEMA = 'verdant/permission-grant/1' as const;
 
 export type HelperCapability = 'read' | 'write' | 'share' | 'approve';
@@ -52,6 +53,18 @@ export interface SignedContactInviteCard {
   };
   readonly issuedAt: string;
   readonly expiresAt: string;
+  readonly digest: string;
+  readonly signatureHex: string;
+}
+
+export interface SignedContactReturnAck {
+  readonly schema: typeof CONTACT_RETURN_ACK_SCHEMA;
+  readonly inviterPrismId: string;
+  readonly peerPrismId: string;
+  readonly inviteId: string;
+  readonly returnInviteId: string;
+  readonly acknowledgedAt: string;
+  readonly publicKeyJwk: JsonWebKey;
   readonly digest: string;
   readonly signatureHex: string;
 }
@@ -186,21 +199,83 @@ async function verifySignature(
   }
 }
 
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256HexSync(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (v: number, n: number) => (v >>> n) | (v << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, '0')).join('');
+}
+
+/**
+ * Synchronous P-256 key-to-Prism-ID binding check (`T1`/`T3`): verifies the 8-hex suffix
+ * equals the first 8 hex chars of `SHA-256(JSON.stringify({ x, y }))`.
+ */
+export function prismIdMatchesP256KeySync(prismId: string, jwk: JsonWebKey): boolean {
+  if (typeof jwk?.x !== 'string' || !jwk.x.length || typeof jwk?.y !== 'string' || !jwk.y.length) {
+    return false;
+  }
+  const match = /^prism:[a-z0-9-]+-([0-9a-f]{8})$/i.exec(prismId.trim());
+  if (!match) return false;
+  const fp = sha256HexSync(JSON.stringify({ x: jwk.x, y: jwk.y })).slice(0, 8);
+  return match[1].toLowerCase() === fp;
+}
+
 /**
  * Verifies that a Prism ID's 8-hex fingerprint suffix matches the SHA-256 of the
  * canonical ECDSA P-256 public key coordinates `{ x, y }` (`T1`).
  */
 export async function prismIdMatchesP256Key(prismId: string, jwk: JsonWebKey): Promise<boolean> {
-  if (typeof jwk?.x !== 'string' || !jwk.x.length || typeof jwk?.y !== 'string' || !jwk.y.length) {
-    return false;
-  }
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return false;
-  const match = /^prism:[a-z0-9-]+-([0-9a-f]{8})$/i.exec(prismId.trim());
-  if (!match) return false;
-  const raw = new TextEncoder().encode(JSON.stringify({ x: jwk.x, y: jwk.y }));
-  const fp = bytesToHex(new Uint8Array(await subtle.digest('SHA-256', raw))).slice(0, 8);
-  return match[1].toLowerCase() === fp;
+  return prismIdMatchesP256KeySync(prismId, jwk);
 }
 
 export const prismIdBindsKey = prismIdMatchesP256Key;
@@ -442,6 +517,73 @@ export function isActorInAudience(actorPrismId: string, audience: ActivityStream
     audience.bto.includes(actorPrismId) ||
     audience.bcc.includes(actorPrismId)
   );
+}
+
+/**
+ * Creates a signed acknowledgment published to the inviter's IPNS mailbox when the inviter
+ * accepts a peer's matching return card (`inReplyTo`). The acceptor promotes `awaiting-return`
+ * to `connected` only upon verifying this signed ack (`T4`).
+ */
+export async function createContactReturnAck(
+  inviterIdentity: PrismInstanceIdentity,
+  params: {
+    readonly peerPrismId: string;
+    readonly inviteId: string;
+    readonly returnInviteId: string;
+  },
+): Promise<SignedContactReturnAck> {
+  const unsigned = {
+    schema: CONTACT_RETURN_ACK_SCHEMA,
+    inviterPrismId: inviterIdentity.prismId,
+    peerPrismId: params.peerPrismId.trim(),
+    inviteId: params.inviteId.trim(),
+    returnInviteId: params.returnInviteId.trim(),
+    acknowledgedAt: new Date().toISOString(),
+    publicKeyJwk: inviterIdentity.publicKeyJwk,
+  };
+  const { digest, signatureHex } = await signPayload(inviterIdentity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex,
+  };
+}
+
+export async function verifyContactReturnAck(
+  raw: unknown,
+): Promise<{ readonly ok: true; readonly ack: SignedContactReturnAck } | { readonly ok: false; readonly reason: string }> {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, reason: 'refused: contact return ack must be a JSON object' };
+  }
+  const ack = raw as SignedContactReturnAck;
+  if (ack.schema !== CONTACT_RETURN_ACK_SCHEMA) {
+    return { ok: false, reason: 'refused: unsupported contact return ack schema' };
+  }
+  if (
+    !ack.inviterPrismId?.startsWith('prism:') ||
+    !ack.peerPrismId?.startsWith('prism:') ||
+    !/^inv-[0-9a-f]{8,32}$/.test(ack.inviteId || '') ||
+    !/^inv-[0-9a-f]{8,32}$/.test(ack.returnInviteId || '') ||
+    !ack.publicKeyJwk
+  ) {
+    return { ok: false, reason: 'refused: contact return ack missing required fields' };
+  }
+  if (!prismIdMatchesP256KeySync(ack.inviterPrismId, ack.publicKeyJwk)) {
+    return {
+      ok: false,
+      reason: 'refused ERR_CONTACT_KEY_MISMATCH: contact return ack inviterPrismId does not match public key',
+    };
+  }
+  const { digest, signatureHex, ...unsigned } = ack;
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  if (digest !== expectedDigest) {
+    return { ok: false, reason: 'refused: contact return ack digest mismatch' };
+  }
+  const sigOk = await verifySignature(ack.publicKeyJwk, digest, signatureHex);
+  if (!sigOk) {
+    return { ok: false, reason: 'refused: contact return ack signature failed verification' };
+  }
+  return { ok: true, ack };
 }
 
 /**

@@ -441,7 +441,8 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       assert.ok(accepted);
       assert.equal(accepted.name, remoteId.prismId);
 
-      // Existing legacy customContact saved with name "You" sanitizes on read & upgrades once HPKE key arrives
+      // Existing legacy customContact saved with name "You" sanitizes on read;
+      // published HPKE profile alone must NOT promote awaiting-return to connected (T4)
       const state = (store as unknown as {
         state: { customContacts: Array<Record<string, unknown>> };
         stitchSnap: Record<string, unknown>;
@@ -457,9 +458,26 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
         },
       };
       state.recompute();
-      const contact = store.getSnapshot().contacts.find((c) => c.prismId === remoteId.prismId)!;
-      assert.equal(contact.name, remoteId.prismId);
-      assert.equal(contact.tagline, 'Encrypted messaging ready.');
+      const awaitingContact = store.getSnapshot().contacts.find((c) => c.prismId === remoteId.prismId)!;
+      assert.equal(awaitingContact.name, remoteId.prismId);
+      assert.equal(awaitingContact.handshake, 'awaiting-return');
+      assert.equal(awaitingContact.mutual, false);
+      assert.notEqual(awaitingContact.tagline, 'Encrypted messaging ready.');
+
+      // Only once a verified signed return-ack matching (inviterPrismId, acceptedInviteId, localPrismId) arrives
+      // does awaiting-return promote to connected + Encrypted messaging ready.
+      const { createContactReturnAck } = await import('./verdantAccessControl');
+      const ack = await createContactReturnAck(remoteId, {
+        peerPrismId: localId.prismId,
+        inviteId: cardFromSteward.inviteId,
+        returnInviteId: 'inv-0123456789abcdef',
+      });
+      state.stitchSnap.contactReturnAcks = [ack];
+      state.recompute();
+      const connectedContact = store.getSnapshot().contacts.find((c) => c.prismId === remoteId.prismId)!;
+      assert.equal(connectedContact.handshake, 'connected');
+      assert.equal(connectedContact.mutual, true);
+      assert.equal(connectedContact.tagline, 'Encrypted messaging ready.');
     } finally {
       stitch.ensureIdentity = origEnsure;
     }
@@ -664,14 +682,43 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       assert.equal(aliceStore.getSnapshot().contacts.some((c) => c.prismId === orphanPrismId), false);
 
       // Idempotent return-card replay: re-opening Bob's return card does not downgrade connected -> awaiting-return
+      // and surfaces a dismissible "already connected" notice for the UI
       const replayed = await aliceStore.inspectIncomingContactInviteHash(
         returnInvite.url.slice(returnInvite.url.indexOf('#')),
       );
       assert.equal(replayed, true);
       assert.equal(aliceStore.getSnapshot().pendingContactInvite, null);
+      assert.match(aliceStore.getSnapshot().contactInviteNotice ?? '', /already connected/i);
+      aliceStore.dismissContactInviteNotice();
+      assert.equal(aliceStore.getSnapshot().contactInviteNotice, null);
       const bobAfterReplay = aliceStore.getSnapshot().contacts.find((c) => c.prismId === bobId.prismId)!;
       assert.equal(bobAfterReplay.mutual, true);
       assert.equal(bobAfterReplay.handshake, 'connected');
+
+      // createThread enforces exact P-256 key-to-prismId binding (rejects mismatched 8-hex key)
+      const forgedPrismId = 'prism:forged-deadbeef';
+      aliceInternal.state.customContacts = [
+        ...aliceInternal.state.customContacts,
+        {
+          id: `contact-${forgedPrismId}`,
+          prismId: forgedPrismId,
+          name: 'Forged',
+          kind: 'human',
+          degree: 1,
+          p256: bobId.publicKeyJwk,
+          tagline: '1st-degree direct contact.',
+          online: true,
+        },
+      ];
+      aliceInternal.recompute();
+      assert.throws(
+        () =>
+          aliceStore.createThread({
+            title: 'Forged Room',
+            participants: [{ prismId: forgedPrismId, name: 'Forged', kind: 'human' }],
+          }),
+        /ERR_UNVERIFIED_CONTACT/,
+      );
       assert.equal(
         ((bobStore as unknown as { state: { issuedContactInvites?: unknown[] } }).state.issuedContactInvites ?? [])
           .length,

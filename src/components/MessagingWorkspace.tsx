@@ -1154,6 +1154,24 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
         </div>
       )}
 
+      {snap.contactInviteNotice && (
+        <div
+          data-testid="contact-invite-notice-banner"
+          className="border-b border-emerald-200 bg-emerald-50/90 px-4 py-2 text-xs text-emerald-950 sm:px-6 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-100"
+        >
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+            <span>{snap.contactInviteNotice}</span>
+            <button
+              type="button"
+              onClick={() => store.dismissContactInviteNotice()}
+              className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-[#0F141C] dark:text-emerald-200"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Message Timeline */}
       <div
         ref={scrollRef}
@@ -1944,6 +1962,11 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                           {(c.handshake === 'connected' || c.mutual) && (
                             <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
                               Connected
+                            </span>
+                          )}
+                          {c.handshake === 'awaiting-return' && !c.mutual && (
+                            <span className="rounded-full bg-slate-200 px-1.5 py-0.2 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                              Waiting to be added back
                             </span>
                           )}
                           {c.verified === false && (

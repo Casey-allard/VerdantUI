@@ -24,6 +24,7 @@ import {
   generateFreshDeviceSyncTopic,
   parseContactInviteFromHash,
   prismIdMatchesP256Key,
+  prismIdMatchesP256KeySync,
   type HelperAccessDecision,
   type HelperCapability,
   type ProtectedResourceKind,
@@ -156,6 +157,7 @@ export interface MessagingSnapshot {
     readonly contactPrismId: string;
     readonly url: string;
   } | null;
+  readonly contactInviteNotice: string | null;
   readonly helperGrants: readonly SignedPermissionGrant[];
   readonly totalUnread: number;
   readonly totalPendingApprovals: number;
@@ -431,6 +433,7 @@ export class VerdantMessagingStore {
     readonly contactPrismId: string;
     readonly url: string;
   } | null = null;
+  private contactInviteNotice: string | null = null;
   private transientAssistantDrafts = new Map<string, MessagingEvent>();
   private snapshot: MessagingSnapshot;
   private usePersistence: boolean;
@@ -568,6 +571,19 @@ export class VerdantMessagingStore {
         this.stitchSnap?.peerProfiles?.[custom.prismId]?.hpkePublicKey ||
           existing?.tagline === 'Encrypted messaging ready.',
       );
+      const hasVerifiedReturnAck = Boolean(
+        custom.acceptedInviteId &&
+          (this.stitchSnap?.contactReturnAcks ?? []).some(
+            (ack) =>
+              ack.inviterPrismId === custom.prismId &&
+              ack.inviteId === custom.acceptedInviteId &&
+              localIds.has(ack.peerPrismId),
+          ),
+      );
+      const isMutuallyConnected = Boolean(
+        custom.mutual || custom.handshake === 'connected' || hasVerifiedReturnAck,
+      );
+      const isAwaitingReturn = custom.handshake === 'awaiting-return' && !isMutuallyConnected;
       const existingName =
         existing && !isSelfPlaceholderName(existing.name) ? existing.name : undefined;
       const sanitizedName = !isSelfPlaceholderName(custom.name) && custom.name.trim()
@@ -576,22 +592,33 @@ export class VerdantMessagingStore {
       byPrismId.set(custom.prismId, {
         ...custom,
         name: sanitizedName,
-        ...(hasHpke
+        ...(isMutuallyConnected
           ? {
               verified: true,
               mutual: true,
               handshake: 'connected' as const,
-              tagline: 'Encrypted messaging ready.',
-              online: true,
+              ...(hasHpke
+                ? { tagline: 'Encrypted messaging ready.', online: true }
+                : existing?.online
+                  ? { online: true }
+                  : {}),
             }
-          : isUnverifiedPhantomPrismId(custom.prismId)
+          : isAwaitingReturn
             ? {
-                verified: false,
-                tagline: 'Unverified contact (no key) — remove and invite with a signed link.',
+                handshake: 'awaiting-return' as const,
+                mutual: false,
+                ...(hasHpke || existing?.online ? { online: true } : {}),
               }
-            : existing?.online
-              ? { online: true }
-              : {}),
+            : isUnverifiedPhantomPrismId(custom.prismId)
+              ? {
+                  verified: false,
+                  tagline: 'Unverified contact (no key) — remove and invite with a signed link.',
+                }
+              : hasHpke
+                ? { tagline: 'Encrypted messaging ready.', online: true }
+                : existing?.online
+                  ? { online: true }
+                  : {}),
       });
     }
     return Array.from(byPrismId.values());
@@ -852,6 +879,7 @@ export class VerdantMessagingStore {
       inviteUrl,
       pendingContactInvite: this.pendingContactInvite,
       pendingReturnInvite: this.pendingReturnInvite,
+      contactInviteNotice: this.contactInviteNotice,
       helperGrants: this.state.helperGrants ?? [],
       totalUnread,
       totalPendingApprovals,
@@ -1160,7 +1188,7 @@ export class VerdantMessagingStore {
       if (p.kind !== 'human' || p.prismId === localUser.prismId) continue;
       const stored = this.state.customContacts.find((c) => c.prismId === p.prismId);
       const hasBoundKey =
-        Boolean(stored?.p256 && !isUnverifiedPhantomPrismId(p.prismId)) ||
+        Boolean(stored?.p256 && prismIdMatchesP256KeySync(p.prismId, stored.p256)) ||
         Boolean(this.stitchSnap?.peerProfiles?.[p.prismId]?.hpkePublicKey);
       if (!hasBoundKey) {
         throw new Error(
@@ -1659,6 +1687,7 @@ export class VerdantMessagingStore {
         void getVerdantStitchSyncClient().pollIpnsMailboxesNow().catch(() => undefined);
       }
       this.pendingContactInvite = null;
+      this.contactInviteNotice = `${existingConnected.name} is already connected in your Address Book.`;
       if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
       }
@@ -1695,6 +1724,13 @@ export class VerdantMessagingStore {
         rememberMailbox(parsed.card.uid, parsed.card.ipnsMailbox);
         void getVerdantStitchSyncClient().pollIpnsMailboxesNow().catch(() => undefined);
       }
+      void getVerdantStitchSyncClient()
+        .publishContactReturnAck({
+          peerPrismId: parsed.card.uid,
+          inviteId: replyToId,
+          returnInviteId: parsed.card.inviteId,
+        })
+        .catch(() => undefined);
       this.state = {
         ...this.state,
         issuedContactInvites: (this.state.issuedContactInvites ?? []).filter(
@@ -1702,6 +1738,7 @@ export class VerdantMessagingStore {
         ),
       };
       this.pendingContactInvite = null;
+      this.contactInviteNotice = null;
       if (typeof window !== 'undefined' && window.location.hash.includes('contact-invite=')) {
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
       }
@@ -1710,9 +1747,15 @@ export class VerdantMessagingStore {
       return true;
     }
 
+    this.contactInviteNotice = null;
     this.pendingContactInvite = parsed.card;
     this.recompute();
     return true;
+  }
+
+  dismissContactInviteNotice(): void {
+    this.contactInviteNotice = null;
+    this.recompute();
   }
 
   async createReturnInviteUrl(inReplyTo?: string): Promise<string> {
