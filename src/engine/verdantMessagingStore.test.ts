@@ -45,12 +45,18 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
     assert.equal(initial.activeThread?.topology, '1-way');
     assert.equal(initial.activeThread?.actorMatrix, 'Self');
 
-    const assistant = initial.contacts.find((c) => c.prismId === VERDANT_LOCAL_ASSISTANT_PRISM_ID)!;
-    assert.ok(assistant, 'VerdantUI Assistant must be a built-in contact');
+    // Zero built-in default accounts/contacts (parametric-ratchet max_default_account_count = 0)
+    assert.equal(initial.contacts.length, 0, 'fresh profile must start with zero built-in contacts');
+    const helper = store.addContact({
+      name: 'Local Helper',
+      kind: 'agent',
+      prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
+      tagline: 'On-device helper',
+    });
 
     // Upgrade 1-way -> 2-way H2M
     const selfThreadId = initial.activeThread!.id;
-    await store.addParticipantToThread(selfThreadId, assistant);
+    await store.addParticipantToThread(selfThreadId, helper);
     assert.equal(store.getSnapshot().activeThread?.topology, '2-way');
     assert.equal(store.getSnapshot().activeThread?.actorMatrix, 'H2M');
     assert.equal(store.getSnapshot().activeThread?.mlsEpoch, 2);
@@ -103,7 +109,7 @@ describe('VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)',
       title: 'Agent Build Handoff',
       includeSelf: false,
       participants: [
-        { prismId: assistant.prismId, name: assistant.name, kind: 'agent' },
+        { prismId: helper.prismId, name: helper.name, kind: 'agent' },
         { prismId: reviewer.prismId, name: reviewer.name, kind: 'agent' },
       ],
     });
@@ -431,10 +437,12 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       // Accepting a remote contact invite whose card has name.full = "You" stores uid/handle, never "You"
       const remoteId = await createPrismIdentity({ slug: 'owner', carrier: 'browser' });
       const { createContactInviteCard } = await import('./verdantAccessControl');
+      const { createEd25519IpnsKeypair } = await import('./verdantOpenTransport');
+      const remoteMailbox = (await createEd25519IpnsKeypair()).ipnsName;
       const cardFromSteward = await createContactInviteCard(remoteId, {
         displayName: 'You',
         kind: 'human',
-        ipnsMailbox: 'k51qzi5uqu5dk7fqek9yfx6uwbrlq7tklzzy44gi7e1mcj8407cvevogujgunl',
+        ipnsMailbox: remoteMailbox,
       });
       (store as unknown as { pendingContactInvite: unknown }).pendingContactInvite = cardFromSteward;
       const accepted = store.acceptPendingContactInvite();
@@ -454,7 +462,7 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
           prismId: remoteId.prismId,
           kind: 'human',
           hpkePublicKey: 'test-hpke-key',
-          ipnsMailbox: 'k51qzi5uqu5dk7fqek9yfx6uwbrlq7tklzzy44gi7e1mcj8407cvevogujgunl',
+          ipnsMailbox: remoteMailbox,
         },
       };
       state.recompute();
@@ -508,15 +516,18 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
 
   it('never renders a remote participant or 2-way thread as "You" or the local user handle', async () => {
     const { VerdantMessagingStore } = await import('./verdantMessagingStore');
+    const { createPrismIdentity } = await import('./stitchKernelCustody');
     const store = new VerdantMessagingStore({ persist: false, attachStitch: false });
-    const remotePrism = 'prism:owner-5e211a40';
+    const localId = await createPrismIdentity({ slug: 'inviter', carrier: 'browser' });
+    const remoteId = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
+    const remotePrism = remoteId.prismId;
     (store as unknown as {
       stitchSnap: unknown;
       recompute: () => void;
     }).stitchSnap = {
       connected: true,
       ipnsConnected: true,
-      localPrismId: 'prism:afflom-27bcb0c3',
+      localPrismId: localId.prismId,
       linkedPrismIds: [],
       localIpnsName: null,
       peers: [],
@@ -526,12 +537,12 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       threads: [
         {
           id: 'thr-remote-2way',
-          title: 'afflom',
+          title: 'inviter',
           cardinality: 'dyadic',
           mlsEpoch: 2,
           participants: [
             { prismId: remotePrism, kind: 'human', label: 'You' },
-            { prismId: 'prism:afflom-27bcb0c3', kind: 'human', label: 'afflom' },
+            { prismId: localId.prismId, kind: 'human', label: 'inviter' },
           ],
           createdAt: '2026-12-02T02:23:00.000Z',
           updatedAt: '2026-12-02T02:26:00.000Z',
@@ -553,7 +564,7 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
       },
       threadSpaceMap: {},
       heldDrafts: [],
-      config: { handle: 'afflom' },
+      config: { handle: 'inviter' },
     };
     (store as unknown as { recompute: () => void }).recompute();
     const snap = store.getSnapshot();
@@ -571,8 +582,8 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
     const { getVerdantStitchSyncClient } = await import('./verdantStitchSync');
     const { createPrismIdentity } = await import('./stitchKernelCustody');
 
-    const aliceId = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
-    const bobId = await createPrismIdentity({ slug: 'owner', carrier: 'browser' });
+    const aliceId = await createPrismIdentity({ slug: 'inviter', carrier: 'browser' });
+    const bobId = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
     const stitch = getVerdantStitchSyncClient();
     const origEnsure = stitch.ensureIdentity.bind(stitch);
 
@@ -590,17 +601,17 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
         eventsByThread: {},
         threadSpaceMap: {},
         heldDrafts: [],
-        config: { handle: 'afflom' },
+        config: { handle: 'inviter' },
       };
 
       // T1: addContact refuses minting a made-up Prism ID for a human
       assert.throws(
-        () => aliceStore.addContact({ name: 'Bob', kind: 'human', handle: 'owner' }),
+        () => aliceStore.addContact({ name: 'Steward', kind: 'human', handle: 'steward' }),
         /refused/,
       );
 
       // T2/T3: legacy persisted 6-hex phantom contact is marked verified:false, blocked from admission, and removable
-      const phantomPrismId = 'prism:owner-18e6bf';
+      const phantomPrismId = bobId.prismId.slice(0, -2);
       assert.equal(isUnverifiedPhantomPrismId(phantomPrismId), true);
       const aliceInternal = aliceStore as unknown as {
         state: { customContacts: Array<Record<string, unknown>> };
@@ -613,7 +624,7 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
           name: 'Bob',
           kind: 'human',
           degree: 1,
-          handle: 'owner',
+          handle: 'steward',
           tagline: '1st-degree direct contact.',
           online: true,
         },
@@ -641,7 +652,7 @@ describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE t
         eventsByThread: {},
         threadSpaceMap: {},
         heldDrafts: [],
-        config: { handle: 'owner' },
+        config: { handle: 'steward' },
       };
       stitch.ensureIdentity = async () => bobId;
       const inspected = await bobStore.inspectIncomingContactInviteHash(inviteUrl.slice(inviteUrl.indexOf('#')));

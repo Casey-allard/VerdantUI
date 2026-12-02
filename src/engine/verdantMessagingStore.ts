@@ -239,17 +239,7 @@ function isLocalUserCurrentMember(
   );
 }
 
-export const BUILTIN_CONTACTS: readonly MessagingContact[] = [
-  {
-    id: 'contact-verdant-assistant',
-    prismId: VERDANT_LOCAL_ASSISTANT_PRISM_ID,
-    name: 'VerdantUI Assistant',
-    kind: 'agent',
-    tagline: 'Private on-device helper — add to any thread for replies and creation.',
-    builtIn: true,
-    online: true,
-  },
-];
+export const BUILTIN_CONTACTS: readonly MessagingContact[] = [];
 
 const STORAGE_KEY = 'verdant_messaging_platform_v1';
 

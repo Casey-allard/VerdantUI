@@ -794,12 +794,12 @@ export class VerdantStitchSyncClient {
     if (changed) this.emit();
   }
 
-  async ensureIdentity(handle = 'owner'): Promise<PrismInstanceIdentity> {
+  async ensureIdentity(handle = ''): Promise<PrismInstanceIdentity> {
     if (this.identity && this.bootedRoot) return this.identity;
-    const slug = handle.replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'owner';
+    const slug = handle.replace(/[^a-z0-9-]/gi, '').toLowerCase();
     try {
       const booted = await bootBrowserRootIdentity({
-        slug,
+        ...(slug ? { slug } : {}),
         routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
       });
       this.bootedRoot = booted;
@@ -1168,16 +1168,16 @@ export class VerdantStitchSyncClient {
     // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online,
     // then flush any locally signed helper authorizations sequentially on the IPNS mailbox queue.
     const shouldPublishProfile = !this.profilePublished && Boolean(this.bootedRoot?.keys.hpke?.x) && anyOk;
-    if (anyOk) void this.flushContactReturnAcks().catch(() => undefined);
     const shouldFlushGrants = !this.helperGrantsFlushed && anyOk && this.helperAuthorizationsMap.size > 0;
     if (shouldFlushGrants) this.helperGrantsFlushed = true;
     const shouldFlushRevocations = !this.helperRevocationsFlushed && anyOk && this.revokedHelpersMap.size > 0;
     if (shouldFlushRevocations) this.helperRevocationsFlushed = true;
-    if (shouldPublishProfile || shouldFlushGrants || shouldFlushRevocations) {
+    if (shouldPublishProfile || shouldFlushGrants || shouldFlushRevocations || anyOk) {
       void (async () => {
         if (shouldPublishProfile) await this.publishOwnProfile().catch(() => {});
         if (shouldFlushGrants) await this.flushUnpublishedHelperGrants().catch(() => {});
         if (shouldFlushRevocations) await this.flushUnpublishedHelperRevocations().catch(() => {});
+        if (anyOk) await this.flushContactReturnAcks().catch(() => undefined);
       })();
     }
     return ingested;
@@ -2095,7 +2095,7 @@ export class VerdantStitchSyncClient {
     readonly participants: readonly StitchParticipant[];
   }): Promise<{ readonly ok: boolean; readonly thread?: StitchThread; readonly error?: string }> {
     const cfg = this.snapshot.config;
-    const id = await this.ensureIdentity(cfg?.handle || 'owner');
+    const id = await this.ensureIdentity(cfg?.handle || '');
     const now = new Date().toISOString();
     const cardinality: StitchThreadCardinality =
       params.participants.length <= 1
@@ -2164,7 +2164,7 @@ export class VerdantStitchSyncClient {
     thread: StitchThread,
   ): Promise<{ readonly ok: boolean; readonly error?: string }> {
     const cfg = this.snapshot.config;
-    const id = await this.ensureIdentity(cfg?.handle || 'owner');
+    const id = await this.ensureIdentity(cfg?.handle || '');
     thread = { ...thread, participants: this.withMailboxHints(thread.participants) };
     try {
       const pub = await this.publishToTransports(cfg, id, {
@@ -2190,7 +2190,7 @@ export class VerdantStitchSyncClient {
     readonly senderOverride?: { readonly prismId: string; readonly kind: 'human' | 'agent' };
   }): Promise<{ readonly ok: boolean; readonly error?: string; readonly event?: StitchThreadEvent }> {
     const cfg = this.snapshot.config;
-    const id = await this.ensureIdentity(cfg?.handle || 'owner');
+    const id = await this.ensureIdentity(cfg?.handle || '');
     const thread = this.threadsMap.get(params.threadId);
     const unsigned = {
       schema: 'verdant/thread-event/1' as const,
@@ -2233,7 +2233,7 @@ export class VerdantStitchSyncClient {
     readonly baseUrl?: string;
   }): Promise<{ readonly url: string; readonly record: PendingHelperInviteRecord }> {
     const cfg = this.snapshot.config;
-    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || '');
     const ownerIpnsMailbox = this.ipnsMailbox?.getLocalIpnsName() ?? this.snapshot.localIpnsName;
     if (!ownerIpnsMailbox) {
       throw new Error('Local IPNS mailbox is not initialized yet.');
@@ -2278,7 +2278,7 @@ export class VerdantStitchSyncClient {
       return { ok: false, error: 'Invite is no longer pending (already used, rejected, or revoked).' };
     }
     const cfg = this.snapshot.config;
-    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || '');
     const authorization = await createSignedHelperAuthorization({
       ownerIdentity,
       joinRequest: req,
@@ -2368,7 +2368,7 @@ export class VerdantStitchSyncClient {
 
   private async flushUnpublishedHelperGrants(): Promise<void> {
     const cfg = this.snapshot.config;
-    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || '');
     const published = this.publishedHelperGrants();
     const revoked = this.getRevokedPrismIds();
     for (const authz of this.helperAuthorizationsMap.values()) {
@@ -2412,7 +2412,7 @@ export class VerdantStitchSyncClient {
    */
   private async flushUnpublishedHelperRevocations(): Promise<void> {
     const cfg = this.snapshot.config;
-    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || '');
     const me = new Set([ownerIdentity.prismId, ...(this.bootedRoot?.linked ?? [])]);
     const published = this.publishedHelperRevocations();
     for (const rev of this.revokedHelpersMap.values()) {
@@ -2455,7 +2455,7 @@ export class VerdantStitchSyncClient {
     readonly reason?: string;
   }): Promise<{ readonly ok: boolean; readonly revocation?: SignedHelperRevocation; readonly evictedThreads: number; readonly error?: string }> {
     const cfg = this.snapshot.config;
-    const ownerIdentity = await this.ensureIdentity(cfg?.handle || 'owner');
+    const ownerIdentity = await this.ensureIdentity(cfg?.handle || '');
     const resolvedMailbox =
       params.targetIpnsMailbox ??
       this.peerProfilesMap.get(params.targetPrismId)?.ipnsMailbox ??

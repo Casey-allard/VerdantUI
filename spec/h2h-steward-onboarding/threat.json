@@ -25,7 +25,7 @@
       "id": "TH-3",
       "element": "AddContact",
       "stride": "Tampering",
-      "threat": "A typed name or handle creates a contact with a minted ID and no key (prism:afflom-18e6bf), which then sits beside the real person.",
+      "threat": "A typed name or handle creates a contact with a minted ID and no bound public key, which then sits beside the real person.",
       "mitigation": "addContact refuses a human without a card Prism ID; the add-contact form no longer creates people.",
       "evidence": "T1 (no made-up ID)",
       "cvss": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"

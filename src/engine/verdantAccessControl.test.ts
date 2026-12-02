@@ -19,25 +19,25 @@ import {
 
 describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Audiences (DEC-028)', () => {
   it('issues and verifies signed JSContact Address Book invites with zero sync-channel leakage', async () => {
-    const alex = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
-    const card = await createContactInviteCard(alex, {
-      displayName: 'Alex Flom',
-      handle: 'afflom',
+    const inviter = await createPrismIdentity({ slug: 'inviter', carrier: 'browser' });
+    const card = await createContactInviteCard(inviter, {
+      displayName: 'Inviter One',
+      handle: 'inviter',
       note: 'Connect on Verdant',
     });
 
     assert.equal(card['@type'], 'Card');
-    assert.equal(card.uid, alex.prismId);
+    assert.equal(card.uid, inviter.prismId);
     assert.equal('syncTopic' in (card as unknown as Record<string, unknown>), false);
 
-    const url = encodeContactInviteUrl('https://afflom.github.io/VerdantUI/', card);
+    const url = encodeContactInviteUrl('https://example.invalid/verdant/', card);
     assert.ok(url.includes('#contact-invite='));
     assert.equal(url.includes('sync='), false);
 
     const parsed = await parseContactInviteFromHash(new URL(url).hash);
     assert.ok(parsed && parsed.ok);
-    assert.equal(parsed.card.uid, alex.prismId);
-    assert.equal(parsed.card.name.full, 'Alex Flom');
+    assert.equal(parsed.card.uid, inviter.prismId);
+    assert.equal(parsed.card.name.full, 'Inviter One');
 
     // Refuses tampered card or smuggled syncTopic
     const tampered = { ...card, name: { full: 'Impostor' } };
@@ -60,23 +60,23 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     );
 
     // T1: Prism ID suffix binds cryptographically to P-256 public key
-    assert.equal(await prismIdMatchesP256Key(alex.prismId, alex.publicKeyJwk), true);
-    const bob = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
-    assert.equal(await prismIdMatchesP256Key(alex.prismId, bob.publicKeyJwk), false);
+    assert.equal(await prismIdMatchesP256Key(inviter.prismId, inviter.publicKeyJwk), true);
+    const peer = await createPrismIdentity({ slug: 'inviter', carrier: 'browser' });
+    assert.equal(await prismIdMatchesP256Key(inviter.prismId, peer.publicKeyJwk), false);
 
     // Even a re-signed card whose uid carries a mismatched suffix is refused with ERR_CONTACT_KEY_MISMATCH
-    const mismatchedIdentity = { ...alex, prismId: bob.prismId };
+    const mismatchedIdentity = { ...inviter, prismId: peer.prismId };
     const mismatchedCard = await createContactInviteCard(mismatchedIdentity, {
-      displayName: 'Alex Impostor',
-      handle: 'afflom',
+      displayName: 'Impostor One',
+      handle: 'inviter',
     });
     const mismatchRes = await verifyContactInviteCard(mismatchedCard);
     assert.equal(mismatchRes.ok, false);
     if (!mismatchRes.ok) assert.match(mismatchRes.reason, /ERR_CONTACT_KEY_MISMATCH/);
 
     // Mutual return card preserves valid inReplyTo and rejects malformed inReplyTo
-    const replyCard = await createContactInviteCard(bob, {
-      displayName: 'Bob',
+    const replyCard = await createContactInviteCard(peer, {
+      displayName: 'Peer One',
       inReplyTo: card.inviteId,
     });
     const replyRes = await verifyContactInviteCard(replyCard);
@@ -89,20 +89,22 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
 
     // Signed return-ack verifies cleanly, passes verdant/envelope/2 JCS key-order verification,
     // and refuses forged/mismatched issuerPrismId
-    const ack = await createContactReturnAck(alex, {
-      peerPrismId: bob.prismId,
+    const ack = await createContactReturnAck(inviter, {
+      peerPrismId: peer.prismId,
       inviteId: card.inviteId,
       returnInviteId: replyCard.inviteId,
     });
     const ackOk = await verifyContactReturnAck(ack);
     assert.equal(ackOk.ok, true);
     const { createSignedEnvelopeV2, verifyEnvelopeV2 } = await import('./verdantEnvelopeV2');
-    const ackEnv = await createSignedEnvelopeV2(alex, {
+    const { createEd25519IpnsKeypair } = await import('./verdantOpenTransport');
+    const testMailbox = await createEd25519IpnsKeypair();
+    const ackEnv = await createSignedEnvelopeV2(inviter, {
       deliveryClass: 'persistent',
       payloadKind: 'ack',
-      destinationKeyId: alex.prismId,
+      destinationKeyId: inviter.prismId,
       payload: {
-        ipnsMailbox: 'k51qzi5uqu5dk7fqek9yfx6uwbrlq7tklzzy44gi7e1mcj8407cvevogujgunl',
+        ipnsMailbox: testMailbox.ipnsName,
         relayPayload: {
           type: 'verdant/contact-return-ack/1',
           contactReturnAck: ack,
@@ -111,8 +113,8 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     });
     const envOk = await verifyEnvelopeV2(ackEnv, { seenNonces: new Set() });
     assert.equal(envOk.ok, true, `contact-return-ack/1 inside verdant/envelope/2 must pass verifyEnvelopeV2 (got: ${envOk.ok ? 'ok' : `${envOk.code}: ${envOk.reason}`})`);
-    const forgedAck = await createContactReturnAck({ ...bob, prismId: alex.prismId }, {
-      peerPrismId: bob.prismId,
+    const forgedAck = await createContactReturnAck({ ...peer, prismId: inviter.prismId }, {
+      peerPrismId: peer.prismId,
       inviteId: card.inviteId,
       returnInviteId: replyCard.inviteId,
     });
@@ -122,7 +124,7 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
   });
 
   it('enforces default-deny helper permissions with revocable per-resource signed grants', async () => {
-    const alex = await createPrismIdentity({ slug: 'afflom', carrier: 'browser' });
+    const inviter = await createPrismIdentity({ slug: 'inviter', carrier: 'browser' });
     const helper = await createPrismIdentity({ slug: 'agent', carrier: 'local' });
 
     // Default-deny: zero access before any grant
@@ -136,7 +138,7 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     assert.match(initial.reason, /refused:/);
 
     // Grant read + write on thr-private-1 ONLY (still denied share, approve, and other threads)
-    const grant = await createSignedPermissionGrant(alex, {
+    const grant = await createSignedPermissionGrant(inviter, {
       delegatePrismId: helper.prismId,
       resourceKind: 'thread',
       resourceId: 'thr-private-1',

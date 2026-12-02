@@ -1501,10 +1501,10 @@ export async function createPrismIdentity(options?: {
     throw new Error('refused: WebCrypto SubtleCrypto unavailable for Prism identity generation');
   }
   const carrier: HostCarrierKind = options?.carrier ?? 'browser';
-  const cleanSlug = (options?.slug ?? 'owner')
+  const cleanSlug = (options?.slug ?? '')
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'owner';
+    .replace(/^-+|-+$/g, '');
 
   const keyPair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const publicKeyJwk = await subtle.exportKey('jwk', keyPair.publicKey);
@@ -1513,7 +1513,7 @@ export async function createPrismIdentity(options?: {
 
   return {
     schema: 'verdant/prism-identity/1',
-    prismId: `prism:${cleanSlug}-${fp}`,
+    prismId: cleanSlug ? `prism:${cleanSlug}-${fp}` : `prism:${fp}`,
     serviceInstanceId: `${carrier}-${fp}`,
     carrier,
     publicKeyJwk,

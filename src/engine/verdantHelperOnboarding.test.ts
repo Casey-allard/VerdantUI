@@ -31,7 +31,7 @@ import { blake3 as studioBlake3, jcs as studioJcs } from '../generated/studio/hi
 
 describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster authority (CIA)', () => {
   it('completes the full 8-step invite -> join -> approve -> authorize flow and refuses replay or tampering', async () => {
-    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const owner = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
     const ownerMb = await createEd25519IpnsKeypair();
     const helper = await createPrismIdentity({ slug: 'claude', carrier: 'local' });
     const helperMb = await createEd25519IpnsKeypair();
@@ -112,7 +112,7 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
   });
 
   it('wraps join request, authorization, and revocation in verdant/envelope/2 without ERR_KEY_ORDER', async () => {
-    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const owner = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
     const ownerMb = await createEd25519IpnsKeypair();
     const helper = await createPrismIdentity({ slug: 'claude-1', carrier: 'local' });
     const helperMb = await createEd25519IpnsKeypair();
@@ -186,7 +186,7 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
   });
 
   it('publishes helper-authorization and helper-revocation to the owner IPNS mailbox via publishToTransports', async () => {
-    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const owner = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
     const ownerMb = await createEd25519IpnsKeypair();
     const helper = await createPrismIdentity({ slug: 'claude-2', carrier: 'local' });
     const helperMb = await createEd25519IpnsKeypair();
@@ -254,7 +254,7 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
   it('re-publishes an owner-signed revocation that never reached the mailbox, once, and never re-broadcasts a foreign one', async () => {
     // Regression: Claude-1's revocation (hrev-bde190877eaa3f46) was signed while v0.18.26 dropped
     // revocations from IPNS; it stayed on the owner's device and no other node enforced it.
-    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const owner = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
     const otherOwner = await createPrismIdentity({ slug: 'someone-else', carrier: 'browser' });
     const ownRev = await createSignedHelperRevocation({ ownerIdentity: owner, targetPrismId: 'prism:claude-1-4eb87d7d', reason: 'Revoked by owner from Settings' });
     const foreignRev = await createSignedHelperRevocation({ ownerIdentity: otherOwner, targetPrismId: 'prism:x-1', reason: 'not ours' });
@@ -307,7 +307,7 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
   });
 
   it('enforces cryptographic revocation dominance across grants, joins, roster updates, and StitchSync ingest', async () => {
-    const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+    const owner = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
     const ownerMb = await createEd25519IpnsKeypair();
     const helper = await createPrismIdentity({ slug: 'claude', carrier: 'local' });
     const otherAgent = await createPrismIdentity({ slug: 'codex', carrier: 'local' });
@@ -439,7 +439,7 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
   it('pulls verified MCP runtime through invite link and submits signed join request via shim --join', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'verdant-join-test-'));
     try {
-      const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+      const owner = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
       const ownerMb = await createEd25519IpnsKeypair();
       const fakeMcpBytes = new TextEncoder().encode('// verified verdant mcp runtime\n');
       const fakeMcpSha = await sha256Hex(fakeMcpBytes);
@@ -539,7 +539,7 @@ describe('Sovereign 8-step helper onboarding, cryptographic revocation & roster 
     const tmp = mkdtempSync(join(tmpdir(), 'verdant-e2e-onboarding-'));
     try {
       const ipnsRouter = new Map<string, Uint8Array>();
-      const owner = await createPrismIdentity({ slug: 'alex', carrier: 'browser' });
+      const owner = await createPrismIdentity({ slug: 'steward', carrier: 'browser' });
       const ownerKp = await createEd25519IpnsKeypair();
       const fakeMcpBytes = new TextEncoder().encode('// verified verdant mcp runtime v0.18.28\n');
       const fakeMcpSha = await sha256Hex(fakeMcpBytes);

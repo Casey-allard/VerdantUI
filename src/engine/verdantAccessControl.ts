@@ -265,7 +265,7 @@ export function prismIdMatchesP256KeySync(prismId: string, jwk: JsonWebKey): boo
   if (typeof jwk?.x !== 'string' || !jwk.x.length || typeof jwk?.y !== 'string' || !jwk.y.length) {
     return false;
   }
-  const match = /^prism:[a-z0-9-]+-([0-9a-f]{8})$/i.exec(prismId.trim());
+  const match = /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.exec(prismId.trim());
   if (!match) return false;
   const fp = sha256HexSync(JSON.stringify({ x: jwk.x, y: jwk.y })).slice(0, 8);
   return match[1].toLowerCase() === fp;

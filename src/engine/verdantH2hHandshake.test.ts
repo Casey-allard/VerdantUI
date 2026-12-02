@@ -7,6 +7,7 @@
 //     its key, or a second entry for a known handle or key; contacts carry handshake 'awaiting-return' | 'connected';
 //     addParticipantToThread refuses a human contact without a bound key; createReturnInviteUrl() after accept.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { createPrismIdentity } from './stitchKernelCustody';
 import * as access from './verdantAccessControl';
@@ -18,58 +19,66 @@ type AnyStore = VerdantMessagingStore & Record<string, any>;
 
 describe('H2H onboarding T1..T5 (v0.18.29)', () => {
   it('T1 a Prism ID binds its key: suffix is the first 8 hex of sha256({x,y})', async () => {
+    const fixtureHandle = randomUUID();
     assert.equal(typeof bindsKey, 'function', 'prismIdBindsKey must be exported');
-    const alex = await createPrismIdentity({ slug: 'afflom' });
-    const other = await createPrismIdentity({ slug: 'afflom' });
-    assert.equal(await bindsKey!(alex.prismId, alex.publicKeyJwk), true);
-    assert.equal(await bindsKey!(other.prismId, alex.publicKeyJwk), false, 'another key under the same slug');
-    assert.equal(await bindsKey!('prism:afflom-18e6bf', alex.publicKeyJwk), false, '6-hex phantom shape');
-    assert.equal(await bindsKey!(alex.prismId.replace(/-[0-9a-f]{8}$/, '-00000000'), alex.publicKeyJwk), false);
+    const inviter = await createPrismIdentity({ slug: fixtureHandle });
+    const other = await createPrismIdentity({ slug: fixtureHandle });
+    assert.equal(await bindsKey!(inviter.prismId, inviter.publicKeyJwk), true);
+    assert.equal(await bindsKey!(other.prismId, inviter.publicKeyJwk), false, 'another key under the same slug');
+    assert.equal(await bindsKey!(inviter.prismId.slice(0, -2), inviter.publicKeyJwk), false, '6-hex phantom shape');
+    assert.equal(await bindsKey!(inviter.prismId.replace(/-[0-9a-f]{8}$/, '-00000000'), inviter.publicKeyJwk), false);
   });
 
   it('T1 a contact card claiming a Prism ID that is not its key is refused (impersonation)', async () => {
-    const alex = await createPrismIdentity({ slug: 'afflom' });
-    const mallory = await createPrismIdentity({ slug: 'afflom' });
-    const forged = await access.createContactInviteCard({ ...mallory, prismId: alex.prismId }, { displayName: 'Alex' });
+    const fixtureHandle = randomUUID();
+    const inviter = await createPrismIdentity({ slug: fixtureHandle });
+    const mallory = await createPrismIdentity({ slug: fixtureHandle });
+    const forged = await access.createContactInviteCard({ ...mallory, prismId: inviter.prismId }, { displayName: 'Inviter' });
     const res = await access.verifyContactInviteCard(forged);
     assert.equal(res.ok, false);
-    const honest = await access.verifyContactInviteCard(await access.createContactInviteCard(alex, { displayName: 'Alex' }));
+    const honest = await access.verifyContactInviteCard(await access.createContactInviteCard(inviter, { displayName: 'Inviter' }));
     assert.equal(honest.ok, true);
   });
 
   it('T1 a human contact is never given a made-up Prism ID', () => {
+    const fixtureHandle = randomUUID();
     const s = store();
-    assert.throws(() => s.addContact({ name: 'afflom', kind: 'human', handle: 'afflom' }), /refused/);
-    assert.equal(s.getSnapshot().contacts.some((c) => /^prism:afflom-[0-9a-f]{6}$/.test(c.prismId)), false);
+    const existingIds = s.getSnapshot().contacts.map((c) => c.prismId);
+    assert.throws(() => s.addContact({ name: fixtureHandle, kind: 'human', handle: fixtureHandle }), /refused/);
+    assert.deepEqual(s.getSnapshot().contacts.map((c) => c.prismId), existingIds);
   });
 
   it('T2 one Address Book entry per handle and per key', async () => {
+    const fixtureHandle = randomUUID();
     const s = store() as AnyStore;
-    const alex = await createPrismIdentity({ slug: 'afflom' });
-    const second = await createPrismIdentity({ slug: 'afflom' });
-    s.addContact({ name: 'Alex', kind: 'human', handle: 'afflom', prismId: alex.prismId, p256: alex.publicKeyJwk });
-    assert.throws(() => s.addContact({ name: 'Alex 2', kind: 'human', handle: 'afflom', prismId: second.prismId, p256: second.publicKeyJwk }), /refused/);
-    assert.throws(() => s.addContact({ name: 'Alex', kind: 'human', prismId: alex.prismId.replace(/-[0-9a-f]{8}$/, '-ffffffff'), p256: alex.publicKeyJwk }), /refused/);
-    const humans = s.getSnapshot().contacts.filter((c: { handle?: string }) => c.handle === 'afflom');
+    const inviter = await createPrismIdentity({ slug: fixtureHandle });
+    const second = await createPrismIdentity({ slug: fixtureHandle });
+    s.addContact({ name: 'Inviter', kind: 'human', handle: fixtureHandle, prismId: inviter.prismId, p256: inviter.publicKeyJwk });
+    assert.throws(() => s.addContact({ name: 'Second inviter', kind: 'human', handle: fixtureHandle, prismId: second.prismId, p256: second.publicKeyJwk }), /refused/);
+    assert.throws(() => s.addContact({ name: 'Inviter', kind: 'human', prismId: inviter.prismId.replace(/-[0-9a-f]{8}$/, '-ffffffff'), p256: inviter.publicKeyJwk }), /refused/);
+    const humans = s.getSnapshot().contacts.filter((c: { handle?: string }) => c.handle === fixtureHandle);
     assert.equal(humans.length, 1);
   });
 
   it('T3 a human participant without a bound key is never admitted to a thread', async () => {
+    const fixtureHandle = randomUUID();
     const s = store() as AnyStore;
     const threadId = s.getSnapshot().activeThread!.id;
-    const phantom = { id: 'contact-prism:afflom-18e6bf', prismId: 'prism:afflom-18e6bf', name: 'afflom', kind: 'human' as const, tagline: '' };
+    const inviter = await createPrismIdentity({ slug: fixtureHandle });
+    const incompleteId = inviter.prismId.slice(0, -2);
+    const phantom = { id: `contact-${incompleteId}`, prismId: incompleteId, name: fixtureHandle, kind: 'human' as const, tagline: '' };
     const res = await s.addParticipantToThread(threadId, phantom);
     assert.equal(res.ok, false);
     assert.equal(s.getSnapshot().activeThread!.participants.some((p: { prismId: string }) => p.prismId === phantom.prismId), false);
-    const alex = await createPrismIdentity({ slug: 'afflom' });
-    const real = s.addContact({ name: 'Alex', kind: 'human', handle: 'afflom', prismId: alex.prismId, p256: alex.publicKeyJwk });
+    const real = s.addContact({ name: 'Inviter', kind: 'human', handle: fixtureHandle, prismId: inviter.prismId, p256: inviter.publicKeyJwk });
     assert.equal((await s.addParticipantToThread(threadId, real)).ok, true);
   });
 
   it('T4 accepting an invite is not "connected" until the inviter holds the return card', async () => {
+    const fixtureHandle = randomUUID();
     const s = store() as AnyStore;
-    const alex = await createPrismIdentity({ slug: 'afflom' });
-    const card = await access.createContactInviteCard(alex, { displayName: 'Alex', handle: 'afflom' });
+    const inviter = await createPrismIdentity({ slug: fixtureHandle });
+    const card = await access.createContactInviteCard(inviter, { displayName: 'Inviter', handle: fixtureHandle });
     assert.equal(await s.inspectIncomingContactInviteHash(access.encodeContactInviteUrl('verdant://invite', card).split('#')[1]), true);
     const contact = s.acceptPendingContactInvite();
     assert.ok(contact);
@@ -79,7 +88,7 @@ describe('H2H onboarding T1..T5 (v0.18.29)', () => {
   });
 
   it('T4 a return card names the invite it answers and carries no key material beyond the public key', async () => {
-    const steward = await createPrismIdentity({ slug: 'steward' });
+    const steward = await createPrismIdentity({ slug: randomUUID() });
     const ret = await (access.createContactInviteCard as any)(steward, { displayName: 'Steward', inReplyTo: 'inv-0123456789abcdef' });
     assert.equal(ret.inReplyTo, 'inv-0123456789abcdef');
     assert.equal((await access.verifyContactInviteCard(ret)).ok, true);
@@ -89,13 +98,14 @@ describe('H2H onboarding T1..T5 (v0.18.29)', () => {
   });
 
   it('T5 a remote Prism ID is never displayed as "You"', async () => {
+    const fixtureHandle = randomUUID();
     const s = store() as AnyStore;
-    const alex = await createPrismIdentity({ slug: 'afflom' });
-    const card = await access.createContactInviteCard(alex, { displayName: 'You' });
+    const inviter = await createPrismIdentity({ slug: fixtureHandle });
+    const card = await access.createContactInviteCard(inviter, { displayName: 'You' });
     await s.inspectIncomingContactInviteHash(access.encodeContactInviteUrl('verdant://invite', card).split('#')[1]);
     const contact = s.acceptPendingContactInvite();
     assert.ok(contact);
     assert.notEqual(contact!.name, 'You');
-    assert.equal(s.getSnapshot().contacts.some((c: { prismId: string; name: string }) => c.prismId === alex.prismId && c.name === 'You'), false);
+    assert.equal(s.getSnapshot().contacts.some((c: { prismId: string; name: string }) => c.prismId === inviter.prismId && c.name === 'You'), false);
   });
 });
