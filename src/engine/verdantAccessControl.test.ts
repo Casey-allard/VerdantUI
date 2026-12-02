@@ -12,6 +12,7 @@ import {
   isActorInAudience,
   parseContactInviteFromHash,
   prismIdMatchesP256Key,
+  sha256HexSync,
   verifyContactInviteCard,
   verifyContactReturnAck,
 } from './verdantAccessControl';
@@ -47,6 +48,16 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     const smuggleRes = await verifyContactInviteCard(smuggled);
     assert.equal(smuggleRes.ok, false);
     if (!smuggleRes.ok) assert.match(smuggleRes.reason, /Address Book card/);
+
+    // FIPS 180-4 SHA-256 known-answer tests for sha256HexSync
+    assert.equal(
+      sha256HexSync(''),
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    assert.equal(
+      sha256HexSync('abc'),
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
 
     // T1: Prism ID suffix binds cryptographically to P-256 public key
     assert.equal(await prismIdMatchesP256Key(alex.prismId, alex.publicKeyJwk), true);

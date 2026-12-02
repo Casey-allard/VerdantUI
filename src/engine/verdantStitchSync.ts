@@ -925,7 +925,7 @@ export class VerdantStitchSyncClient {
       }
       await this.ipnsMailbox.publishEnvelope(id, {
         destinationKeyId: id.prismId,
-        payloadKind: 'catalog-pin',
+        payloadKind: 'ack',
         payload: {
           relayPayload: {
             type: CONTACT_RETURN_ACK_SCHEMA,

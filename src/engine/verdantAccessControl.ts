@@ -210,7 +210,8 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-function sha256HexSync(input: string): string {
+/** Pure-JS FIPS 180-4 SHA-256 hex digest for synchronous key-to-Prism-ID binding. */
+export function sha256HexSync(input: string): string {
   const bytes = new TextEncoder().encode(input);
   const bitLen = bytes.length * 8;
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
