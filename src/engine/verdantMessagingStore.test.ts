@@ -379,3 +379,136 @@ describe('unread badge scoping & superseded release proposals (CIA availability)
     assert.equal(snap.totalPendingApprovals, 1, 'Superseded v0.18.23 release proposal must not count as pending');
   });
 });
+
+describe('H2H steward invite sanitization, 2-way self-titled threads, and HPKE tagline upgrade', () => {
+  it('sanitizes remote "You" names from contact invites, emits prismId instead of "You", and upgrades tagline on HPKE profile', async () => {
+    const { VerdantMessagingStore } = await import('./verdantMessagingStore');
+    const { parseContactInviteFromHash } = await import('./verdantAccessControl');
+    const { getVerdantStitchSyncClient } = await import('./verdantStitchSync');
+    const { createPrismIdentity } = await import('./stitchKernelCustody');
+
+    const localId = await createPrismIdentity({ slug: 'owner', carrier: 'browser' });
+    const stitch = getVerdantStitchSyncClient();
+    const origEnsure = stitch.ensureIdentity.bind(stitch);
+    stitch.ensureIdentity = async () => localId;
+    try {
+      const store = new VerdantMessagingStore({ persist: false, attachStitch: false });
+      (store as unknown as { stitchSnap: unknown }).stitchSnap = {
+        connected: false,
+        ipnsConnected: true,
+        localPrismId: localId.prismId,
+        linkedPrismIds: [],
+        localIpnsName: null,
+        peers: [],
+        peerProfiles: {},
+        threads: [],
+        eventsByThread: {},
+        threadSpaceMap: {},
+        heldDrafts: [],
+        config: { handle: '' },
+      };
+
+      // Local user without handle must not emit displayName "You" in contact invite URL
+      const inviteUrl = await store.createAddressBookInviteUrl();
+      const hash = inviteUrl.slice(inviteUrl.indexOf('#'));
+      const parsedOut = await parseContactInviteFromHash(hash);
+      assert.ok(parsedOut && parsedOut.ok);
+      assert.equal(parsedOut.card.name.full, localId.prismId);
+
+      // Accepting a remote contact invite whose card has name.full = "You" stores uid/handle, never "You"
+      const remoteId = await createPrismIdentity({ slug: 'owner', carrier: 'browser' });
+      const { createContactInviteCard } = await import('./verdantAccessControl');
+      const cardFromSteward = await createContactInviteCard(remoteId, {
+        displayName: 'You',
+        kind: 'human',
+        ipnsMailbox: 'k51qzi5uqu5dk7fqek9yfx6uwbrlq7tklzzy44gi7e1mcj8407cvevogujgunl',
+      });
+      (store as unknown as { pendingContactInvite: unknown }).pendingContactInvite = cardFromSteward;
+      const accepted = store.acceptPendingContactInvite();
+      assert.ok(accepted);
+      assert.equal(accepted.name, remoteId.prismId);
+
+      // Existing legacy customContact saved with name "You" sanitizes on read & upgrades once HPKE key arrives
+      const state = (store as unknown as {
+        state: { customContacts: Array<Record<string, unknown>> };
+        stitchSnap: Record<string, unknown>;
+        recompute: () => void;
+      });
+      state.state.customContacts[0]!.name = 'You';
+      state.stitchSnap.peerProfiles = {
+        [remoteId.prismId]: {
+          prismId: remoteId.prismId,
+          kind: 'human',
+          hpkePublicKey: 'test-hpke-key',
+          ipnsMailbox: 'k51qzi5uqu5dk7fqek9yfx6uwbrlq7tklzzy44gi7e1mcj8407cvevogujgunl',
+        },
+      };
+      state.recompute();
+      const contact = store.getSnapshot().contacts.find((c) => c.prismId === remoteId.prismId)!;
+      assert.equal(contact.name, remoteId.prismId);
+      assert.equal(contact.tagline, 'Encrypted messaging ready.');
+    } finally {
+      stitch.ensureIdentity = origEnsure;
+    }
+  });
+
+  it('never renders a remote participant or 2-way thread as "You" or the local user handle', async () => {
+    const { VerdantMessagingStore } = await import('./verdantMessagingStore');
+    const store = new VerdantMessagingStore({ persist: false, attachStitch: false });
+    const remotePrism = 'prism:owner-5e211a40';
+    (store as unknown as {
+      stitchSnap: unknown;
+      recompute: () => void;
+    }).stitchSnap = {
+      connected: true,
+      ipnsConnected: true,
+      localPrismId: 'prism:afflom-27bcb0c3',
+      linkedPrismIds: [],
+      localIpnsName: null,
+      peers: [],
+      peerProfiles: {
+        [remotePrism]: { prismId: remotePrism, label: 'You', hpkePublicKey: 'pk-remote' },
+      },
+      threads: [
+        {
+          id: 'thr-remote-2way',
+          title: 'afflom',
+          cardinality: 'dyadic',
+          mlsEpoch: 2,
+          participants: [
+            { prismId: remotePrism, kind: 'human', label: 'You' },
+            { prismId: 'prism:afflom-27bcb0c3', kind: 'human', label: 'afflom' },
+          ],
+          createdAt: '2026-12-02T02:23:00.000Z',
+          updatedAt: '2026-12-02T02:26:00.000Z',
+        },
+      ],
+      eventsByThread: {
+        'thr-remote-2way': [
+          {
+            id: 'evt-hello',
+            threadId: 'thr-remote-2way',
+            kind: 'message',
+            at: '2026-12-02T02:23:18.000Z',
+            senderPrismId: remotePrism,
+            senderKind: 'human',
+            mlsEpoch: 2,
+            body: 'hello',
+          },
+        ],
+      },
+      threadSpaceMap: {},
+      heldDrafts: [],
+      config: { handle: 'afflom' },
+    };
+    (store as unknown as { recompute: () => void }).recompute();
+    const snap = store.getSnapshot();
+    const thread = snap.threads.find((t) => t.id === 'thr-remote-2way')!;
+    assert.equal(thread.title, remotePrism, '2-way thread titled with local handle resolves to remote peer name');
+    const remoteParticipant = thread.participants.find((p) => p.prismId === remotePrism)!;
+    assert.equal(remoteParticipant.name, remotePrism);
+    store.selectThread('thr-remote-2way');
+    const ev = store.getSnapshot().activeEvents.find((e) => e.id === 'evt-hello')!;
+    assert.equal(ev.senderName, remotePrism, 'remote message senderName must never be "You"');
+  });
+});

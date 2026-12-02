@@ -267,6 +267,18 @@ export function deriveTopology(participantCount: number): MessagingTopology {
   return 'n-way';
 }
 
+function isSelfPlaceholderName(label: unknown): boolean {
+  return typeof label === 'string' && /^you(\s*\(you\))?$/i.test(label.trim());
+}
+
+function sanitizeRemoteName(label: unknown, handle: string | undefined, prismId: string): string {
+  if (typeof label === 'string') {
+    const trimmed = label.replace(/\s*\(You\)$/i, '').trim();
+    if (trimmed && !isSelfPlaceholderName(trimmed)) return trimmed;
+  }
+  return handle?.trim() || prismId;
+}
+
 /**
  * A join notice is sent only after the roster update is committed: the update succeeded and the
  * committed thread lists the contact. Its epoch is the committed epoch, never the proposed one, so a
@@ -528,19 +540,42 @@ export class VerdantMessagingStore {
     }
     for (const custom of this.state.customContacts) {
       if (localIds.has(custom.prismId)) continue;
-      byPrismId.set(custom.prismId, custom);
+      const existing = byPrismId.get(custom.prismId);
+      const hasHpke = Boolean(
+        this.stitchSnap?.peerProfiles?.[custom.prismId]?.hpkePublicKey ||
+          existing?.tagline === 'Encrypted messaging ready.',
+      );
+      const existingName =
+        existing && !isSelfPlaceholderName(existing.name) ? existing.name : undefined;
+      const sanitizedName = !isSelfPlaceholderName(custom.name) && custom.name.trim()
+        ? custom.name.trim()
+        : existingName || custom.handle?.trim() || custom.prismId;
+      byPrismId.set(custom.prismId, {
+        ...custom,
+        name: sanitizedName,
+        ...(hasHpke
+          ? { tagline: 'Encrypted messaging ready.', online: true }
+          : existing?.online
+            ? { online: true }
+            : {}),
+      });
     }
     return Array.from(byPrismId.values());
   }
 
   /**
    * One display name per Prism ID. A specific label (from the event's participant record or
-   * the peer's signed substrate profile) wins; the generic agent label never replaces a
-   * specific one. No name is built in.
+   * the peer's signed substrate profile) wins; generic agent or self placeholder labels never
+   * replace a specific one.
    */
   private displayName(prismId: string, label: string | undefined, kind: string): string {
     const specific = (l: unknown): string | null =>
-      typeof l === 'string' && l.trim() && l.trim() !== GENERIC_AGENT_LABEL ? l.trim() : null;
+      typeof l === 'string' &&
+      l.trim() &&
+      l.trim() !== GENERIC_AGENT_LABEL &&
+      !isSelfPlaceholderName(l)
+        ? l.trim()
+        : null;
     const profileLabel = (this.stitchSnap?.peerProfiles?.[prismId] as { label?: unknown } | undefined)?.label;
     return (
       specific(label) ??
@@ -673,9 +708,25 @@ export class VerdantMessagingStore {
         this.stitchSnap?.threadSpaceMap[st.id] ??
         this.state.threadSpaceMap?.[st.id] ??
         spaceOfThreadEvents(rawEvs, participants.map((p) => p.prismId));
+      const localIdSet = new Set([localUser.prismId, ...linkedPrismIds]);
+      const localSelfLabels = new Set(
+        [localUser.handle, localUser.name.replace(/\s*\(You\)$/i, ''), localUser.name]
+          .filter((x): x is string => Boolean(x && x.trim()))
+          .map((x) => x.trim().toLowerCase()),
+      );
+      const otherInTwoWay =
+        participants.length === 2
+          ? participants.find((p) => !localIdSet.has(p.prismId))
+          : undefined;
+      const rawTitle = st.title.trim();
+      const resolvedTitle =
+        otherInTwoWay &&
+        (!rawTitle || isSelfPlaceholderName(rawTitle) || localSelfLabels.has(rawTitle.toLowerCase()))
+          ? otherInTwoWay.name
+          : st.title;
       threads.push({
         id: st.id,
-        title: st.title,
+        title: resolvedTitle,
         source: 'stitch',
         ...(mappedSpaceId ? { spaceId: mappedSpaceId } : {}),
         topology: deriveTopology(participants.length),
@@ -1025,7 +1076,7 @@ export class VerdantMessagingStore {
       const stitchParticipants: StitchParticipant[] = list.map((p) => ({
         prismId: p.prismId,
         kind: p.kind,
-        label: p.name.replace(/ \(You\)$/, ''),
+        label: sanitizeRemoteName(p.name, p.handle, p.prismId),
         ...(p.handle ? { githubHandle: p.handle } : {}),
       }));
       void getVerdantStitchSyncClient()
@@ -1434,7 +1485,7 @@ export class VerdantMessagingStore {
     const client = getVerdantStitchSyncClient();
     const identity = await client.ensureIdentity(localUser.handle || localUser.name.replace(/ \(You\)$/, ''));
     const card = await createContactInviteCard(identity, {
-      displayName: localUser.name.replace(/ \(You\)$/, ''),
+      displayName: sanitizeRemoteName(localUser.name, localUser.handle, identity.prismId),
       kind: 'human',
       handle: localUser.handle,
       note,
@@ -1467,7 +1518,7 @@ export class VerdantMessagingStore {
       return null;
     }
     const contact = this.addContact({
-      name: card.name.full,
+      name: sanitizeRemoteName(card.name.full, card.handle, card.uid),
       kind: card.kind,
       degree: 1,
       handle: card.handle,

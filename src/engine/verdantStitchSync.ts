@@ -898,16 +898,21 @@ export class VerdantStitchSyncClient {
     for (const rec of loadMintedAgentRecords()) {
       if (rec.revokedAt && rec.ipnsName) revokedMailboxes.add(rec.ipnsName);
     }
+    const revokedIds = this.getRevokedPrismIds();
     const authorizedHelperMailboxes = Array.from(this.helperAuthorizationsMap.values())
-      .filter((a) => !this.getRevokedPrismIds().has(a.helperPrismId))
+      .filter((a) => !revokedIds.has(a.helperPrismId))
       .map((a) => a.helperIpnsMailbox)
       .filter((mb) => IPNS_NAME_RE.test(mb));
+    const rememberedContactMailboxes = Array.from(rememberedMailboxes().entries())
+      .filter(([pid, mb]) => !revokedIds.has(pid) && IPNS_NAME_RE.test(mb))
+      .map(([, mb]) => mb);
     const configuredPeers = [
       ...new Set([
         ...(this.activeConfig?.ipnsPeerMailboxes ?? []),
         ...this.memberMailboxes(),
         ...this.pendingInviteDropMailboxes(),
         ...authorizedHelperMailboxes,
+        ...rememberedContactMailboxes,
       ]),
     ].filter((mb) => !revokedMailboxes.has(mb));
     // Always include our own local mailbox so the user's own sent history is recovered on refresh!
@@ -1112,10 +1117,10 @@ export class VerdantStitchSyncClient {
     await this.ensureIdentity().catch(() => {});
     this.startIpnsPolling();
 
-    // 1. Check URL hash params (`#sync=prism-sync-...&handle=afflom&mailbox=https://...`) for 1-click pairing
+    // 1. Check URL hash params (`#sync=prism-sync-...&handle=...&mailbox=https://...`) for 1-click pairing
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const hashTopic = hashParams.get('sync');
-    const hashHandle = hashParams.get('handle') || 'afflom';
+    const hashHandle = hashParams.get('handle') || '';
     const hashMailbox = hashParams.get('mailbox') || undefined;
     if (hashTopic && /^prism-sync-[0-9a-f]{12,64}$/.test(hashTopic)) {
       await this.connect({
@@ -1149,7 +1154,7 @@ export class VerdantStitchSyncClient {
     }
     const normalized: StitchStreamConfig = {
       provider: config.provider,
-      handle: config.handle.trim() || 'afflom',
+      handle: config.handle.trim(),
       syncTopic: cleanTopic,
       relayUrl: (config.relayUrl || DEFAULT_RELAY).replace(/\/+$/, ''),
       ...(config.openMailboxUrl?.trim()

@@ -1171,8 +1171,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
             </div>
           ) : (
             visibleEvents.map((ev) => {
-              const isYou =
-                ev.senderPrismId === snap.localUser.prismId || ev.senderName === 'You';
+              const isYou = ev.senderPrismId === snap.localUser.prismId;
               const propDigest =
                 typeof ev.data?.proposalDigest === 'string' && ev.data.proposalDigest.trim()
                   ? ev.data.proposalDigest

@@ -298,4 +298,56 @@ describe('receive-liveness gate: host readers never share a browser cache key', 
     assert.ok(reads.length > 1);
     assert.deepEqual([...new Set(reads)], [IPNS_READ_VIA_HOST]);
   });
+
+  it('pollIpnsMailboxesNow polls non-revoked remembered contact mailboxes even before a thread exists', async () => {
+    const store = new Map<string, string>();
+    const g = globalThis as { localStorage?: unknown };
+    const prevStorage = g.localStorage;
+    g.localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    try {
+      const contactMb = 'k51qzi5uqu5dk7fqek9yfx6uwbrlq7tklzzy44gi7e1mcj8407cvevogujgunl';
+      const revokedMb = 'k51qzi5uqu5dm3jzoyidm4pzoxn3y3qprn57bpd5z42lcfy4gkw6dp9ynkmwjz';
+      const { rememberMailbox } = await import('./verdantStitchSync');
+      rememberMailbox('prism:owner-5e211a40', contactMb);
+      rememberMailbox('prism:revoked-helper', revokedMb);
+
+      const client = new VerdantStitchSyncClient();
+      const c = client as unknown as {
+        identity: { prismId: string };
+        revokedHelpersMap: Map<string, { targetPrismId: string; targetIpnsMailbox?: string }>;
+        ipnsMailbox: {
+          setReadGateways: () => void;
+          getLocalIpnsName: () => string | null;
+          pollPeerMailbox: (peer: string) => Promise<{ headSeq: number; envelopes: unknown[] }>;
+          retryUnresolvedRelayPayloads: () => Promise<unknown[]>;
+        };
+      };
+      c.identity = { prismId: 'prism:owner-self' };
+      c.revokedHelpersMap.set('prism:revoked-helper', {
+        targetPrismId: 'prism:revoked-helper',
+        targetIpnsMailbox: revokedMb,
+      });
+
+      const polledPeers: string[] = [];
+      c.ipnsMailbox = {
+        setReadGateways: () => {},
+        getLocalIpnsName: () => null,
+        pollPeerMailbox: async (peer: string) => {
+          polledPeers.push(peer);
+          return { headSeq: 0, envelopes: [] };
+        },
+        retryUnresolvedRelayPayloads: async () => [],
+      };
+
+      await client.pollIpnsMailboxesNow();
+      assert.equal(polledPeers.includes(contactMb), true, 'remembered human contact mailbox must be polled');
+      assert.equal(polledPeers.includes(revokedMb), false, 'revoked helper mailbox must remain excluded');
+    } finally {
+      g.localStorage = prevStorage;
+    }
+  });
 });
