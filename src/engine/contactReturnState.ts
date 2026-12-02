@@ -16,7 +16,7 @@ type Contact = {
   readonly pendingContactReturn?: PendingContactReturn;
 };
 type VerifiedAck = {
-  readonly inviterPrismId: string;
+  readonly issuerPrismId: string;
   readonly peerPrismId: string;
   readonly inviteId: string;
   readonly returnInviteId: string;
@@ -30,7 +30,7 @@ export function matchingReturnAck<T extends VerifiedAck>(contact: Contact, local
   if (contact.handshake !== 'awaiting-return' || !pair || !contact.p256?.x || !contact.p256.y ||
       pair.originalInviteId !== contact.acceptedInviteId || !localIds.has(pair.localPrismId)) return undefined;
   return acks.find(ack =>
-    ack.inviterPrismId === contact.prismId && ack.peerPrismId === pair.localPrismId &&
+    ack.issuerPrismId === contact.prismId && ack.peerPrismId === pair.localPrismId &&
     ack.inviteId === pair.originalInviteId && ack.returnInviteId === pair.returnInviteId &&
     ack.publicKeyJwk.x === contact.p256!.x && ack.publicKeyJwk.y === contact.p256!.y
   );

@@ -1,7 +1,7 @@
 // Outgoing contact receipts are signed once and retried unchanged under the issuing profile.
 export interface ContactReturnAckAddress {
   readonly digest: string;
-  readonly inviterPrismId: string;
+  readonly issuerPrismId: string;
   readonly peerPrismId: string;
   readonly inviteId: string;
   readonly returnInviteId: string;
@@ -24,7 +24,7 @@ function committed(state: ReturnAckStoreState | null, ack: ContactReturnAckAddre
 
 type Kv = Pick<Storage, 'length' | 'key' | 'getItem' | 'setItem' | 'removeItem'>;
 const prefix = (owner: string) => 'verdant.contact-return-ack.v1.' + encodeURIComponent(owner) + '/';
-const keyFor = (ack: ContactReturnAckAddress) => prefix(ack.inviterPrismId) +
+const keyFor = (ack: ContactReturnAckAddress) => prefix(ack.issuerPrismId) +
   [ack.peerPrismId, ack.inviteId, ack.returnInviteId].map(encodeURIComponent).join('/');
 
 export class ContactReturnAckOutbox<T extends ContactReturnAckAddress> {
@@ -99,7 +99,7 @@ export class ContactReturnAckOutbox<T extends ContactReturnAckAddress> {
           if (!current) continue;
           try { if (!committed(JSON.parse(current), ack)) continue; } catch { continue; }
         } else if (!this.transientConfirmed.has(ack.digest)) continue;
-        if (ack.inviterPrismId !== owner || keyFor(ack) !== key) continue;
+        if (ack.issuerPrismId !== owner || keyFor(ack) !== key) continue;
         let sent = false;
         try { sent = await publish(ack); } catch { /* Retry on the next normal poll. */ }
         if (!sent) continue;

@@ -59,7 +59,7 @@ export interface SignedContactInviteCard {
 
 export interface SignedContactReturnAck {
   readonly schema: typeof CONTACT_RETURN_ACK_SCHEMA;
-  readonly inviterPrismId: string;
+  readonly issuerPrismId: string;
   readonly peerPrismId: string;
   readonly inviteId: string;
   readonly returnInviteId: string;
@@ -535,7 +535,7 @@ export async function createContactReturnAck(
 ): Promise<SignedContactReturnAck> {
   const unsigned = {
     schema: CONTACT_RETURN_ACK_SCHEMA,
-    inviterPrismId: inviterIdentity.prismId,
+    issuerPrismId: inviterIdentity.prismId,
     peerPrismId: params.peerPrismId.trim(),
     inviteId: params.inviteId.trim(),
     returnInviteId: params.returnInviteId.trim(),
@@ -561,7 +561,7 @@ export async function verifyContactReturnAck(
     return { ok: false, reason: 'refused: unsupported contact return ack schema' };
   }
   if (
-    !ack.inviterPrismId?.startsWith('prism:') ||
+    !ack.issuerPrismId?.startsWith('prism:') ||
     !ack.peerPrismId?.startsWith('prism:') ||
     !/^inv-[0-9a-f]{8,32}$/.test(ack.inviteId || '') ||
     !/^inv-[0-9a-f]{8,32}$/.test(ack.returnInviteId || '') ||
@@ -569,10 +569,10 @@ export async function verifyContactReturnAck(
   ) {
     return { ok: false, reason: 'refused: contact return ack missing required fields' };
   }
-  if (!prismIdMatchesP256KeySync(ack.inviterPrismId, ack.publicKeyJwk)) {
+  if (!prismIdMatchesP256KeySync(ack.issuerPrismId, ack.publicKeyJwk)) {
     return {
       ok: false,
-      reason: 'refused ERR_CONTACT_KEY_MISMATCH: contact return ack inviterPrismId does not match public key',
+      reason: 'refused ERR_CONTACT_KEY_MISMATCH: contact return ack issuerPrismId does not match public key',
     };
   }
   const { digest, signatureHex, ...unsigned } = ack;

@@ -913,7 +913,7 @@ export class VerdantStitchSyncClient {
 
   private async sendSignedContactReturnAck(ack: SignedContactReturnAck): Promise<boolean> {
     const id = this.identity ?? (await this.ensureIdentity(this.activeConfig?.handle || ''));
-    if (ack.inviterPrismId !== id.prismId || this.isHelperRevoked(ack.peerPrismId)) return false;
+    if (ack.issuerPrismId !== id.prismId || this.isHelperRevoked(ack.peerPrismId)) return false;
     const checked = await verifyContactReturnAck(ack);
     if (!checked.ok) return false;
     try {
@@ -933,7 +933,7 @@ export class VerdantStitchSyncClient {
           },
         },
       });
-      this.contactReturnAcksMap.set(`${ack.inviterPrismId}::${ack.inviteId}::${ack.returnInviteId}`, ack);
+      this.contactReturnAcksMap.set(`${ack.issuerPrismId}::${ack.inviteId}::${ack.returnInviteId}`, ack);
       this.emit();
       return true;
     } catch {
@@ -1921,12 +1921,12 @@ export class VerdantStitchSyncClient {
         this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: verdict.reason });
         return { accepted: false, reason: verdict.reason };
       }
-      if (revokedIds.has(verdict.ack.inviterPrismId)) {
-        const reason = `refused ERR_HELPER_REVOKED: contact return ack from revoked identity ${verdict.ack.inviterPrismId}`;
+      if (revokedIds.has(verdict.ack.issuerPrismId)) {
+        const reason = `refused ERR_HELPER_REVOKED: contact return ack from revoked identity ${verdict.ack.issuerPrismId}`;
         this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: reason });
         return { accepted: false, reason };
       }
-      this.contactReturnAcksMap.set(`${verdict.ack.inviterPrismId}::${verdict.ack.inviteId}::${verdict.ack.returnInviteId}`, verdict.ack);
+      this.contactReturnAcksMap.set(`${verdict.ack.issuerPrismId}::${verdict.ack.inviteId}::${verdict.ack.returnInviteId}`, verdict.ack);
       this.emit();
       return { accepted: true };
     }

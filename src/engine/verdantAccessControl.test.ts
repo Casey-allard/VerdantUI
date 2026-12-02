@@ -87,7 +87,8 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     const badReplyRes = await verifyContactInviteCard(badReplyCard);
     assert.equal(badReplyRes.ok, false);
 
-    // Signed return-ack verifies cleanly and refuses forged/mismatched inviterPrismId
+    // Signed return-ack verifies cleanly, passes verdant/envelope/2 JCS key-order verification,
+    // and refuses forged/mismatched issuerPrismId
     const ack = await createContactReturnAck(alex, {
       peerPrismId: bob.prismId,
       inviteId: card.inviteId,
@@ -95,6 +96,21 @@ describe('Verdant Access Control — Contact Invites, Helper Delegation & AS2 Au
     });
     const ackOk = await verifyContactReturnAck(ack);
     assert.equal(ackOk.ok, true);
+    const { createSignedEnvelopeV2, verifyEnvelopeV2 } = await import('./verdantEnvelopeV2');
+    const ackEnv = await createSignedEnvelopeV2(alex, {
+      deliveryClass: 'persistent',
+      payloadKind: 'ack',
+      destinationKeyId: alex.prismId,
+      payload: {
+        ipnsMailbox: 'k51qzi5uqu5dk7fqek9yfx6uwbrlq7tklzzy44gi7e1mcj8407cvevogujgunl',
+        relayPayload: {
+          type: 'verdant/contact-return-ack/1',
+          contactReturnAck: ack,
+        },
+      },
+    });
+    const envOk = await verifyEnvelopeV2(ackEnv, { seenNonces: new Set() });
+    assert.equal(envOk.ok, true, `contact-return-ack/1 inside verdant/envelope/2 must pass verifyEnvelopeV2 (got: ${envOk.ok ? 'ok' : `${envOk.code}: ${envOk.reason}`})`);
     const forgedAck = await createContactReturnAck({ ...bob, prismId: alex.prismId }, {
       peerPrismId: bob.prismId,
       inviteId: card.inviteId,
