@@ -3718,6 +3718,479 @@ var init_studioGeneratorCatalog = __esm({
   }
 });
 
+// src/engine/verdantAccessControl.ts
+var verdantAccessControl_exports = {};
+__export(verdantAccessControl_exports, {
+  CONTACT_INVITE_SCHEMA: () => CONTACT_INVITE_SCHEMA,
+  CONTACT_RETURN_ACK_SCHEMA: () => CONTACT_RETURN_ACK_SCHEMA,
+  PERMISSION_GRANT_SCHEMA: () => PERMISSION_GRANT_SCHEMA,
+  buildActivityStreamsAudience: () => buildActivityStreamsAudience,
+  createContactInviteCard: () => createContactInviteCard,
+  createContactReturnAck: () => createContactReturnAck,
+  createSignedPermissionGrant: () => createSignedPermissionGrant,
+  encodeContactInviteUrl: () => encodeContactInviteUrl,
+  evaluateHelperAccess: () => evaluateHelperAccess,
+  generateFreshDeviceSyncTopic: () => generateFreshDeviceSyncTopic,
+  isActorInAudience: () => isActorInAudience,
+  parseContactInviteFromHash: () => parseContactInviteFromHash,
+  prismIdBindsKey: () => prismIdBindsKey,
+  prismIdMatchesP256Key: () => prismIdMatchesP256Key,
+  prismIdMatchesP256KeySync: () => prismIdMatchesP256KeySync,
+  sha256HexSync: () => sha256HexSync2,
+  verifyContactInviteCard: () => verifyContactInviteCard,
+  verifyContactReturnAck: () => verifyContactReturnAck
+});
+function bytesToHex2(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+function hexToBytes2(hex3) {
+  const clean = hex3.trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
+    throw new Error("invalid hex encoding");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+function toBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+function fromBase64Url(b64u2) {
+  const padded = b64u2.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64u2.length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+async function signPayload(identity, payload) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    throw new Error("refused: SubtleCrypto unavailable for signing");
+  }
+  const canonical = canonicalJson2(payload);
+  const digest = blake3Digest(canonical);
+  const privateKey = await subtle2.importKey(
+    "jwk",
+    identity.privateKeyJwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const sig = new Uint8Array(
+    await subtle2.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      privateKey,
+      new TextEncoder().encode(digest)
+    )
+  );
+  return { digest, signatureHex: bytesToHex2(sig) };
+}
+async function verifySignature(publicKeyJwk, digest, signatureHex) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) return false;
+  try {
+    const verifyKey = await subtle2.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: publicKeyJwk.x, y: publicKeyJwk.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = hexToBytes2(signatureHex);
+    const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
+    return await subtle2.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      verifyKey,
+      sigBuf,
+      new TextEncoder().encode(digest)
+    );
+  } catch {
+    return false;
+  }
+}
+function sha256HexSync2(input) {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 4294967296), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+  let h0 = 1779033703;
+  let h1 = 3144134277;
+  let h2 = 1013904242;
+  let h3 = 2773480762;
+  let h4 = 1359893119;
+  let h5 = 2600822924;
+  let h6 = 528734635;
+  let h7 = 1541459225;
+  const w = new Uint32Array(64);
+  const rotr2 = (v, n) => v >>> n | v << 32 - n;
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr2(w[i - 15], 7) ^ rotr2(w[i - 15], 18) ^ w[i - 15] >>> 3;
+      const s1 = rotr2(w[i - 2], 17) ^ rotr2(w[i - 2], 19) ^ w[i - 2] >>> 10;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g2 = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr2(e, 6) ^ rotr2(e, 11) ^ rotr2(e, 25);
+      const ch = e & f ^ ~e & g2;
+      const temp1 = h + S1 + ch + SHA256_K[i] + w[i] >>> 0;
+      const S0 = rotr2(a, 2) ^ rotr2(a, 13) ^ rotr2(a, 22);
+      const maj = a & b ^ a & c ^ b & c;
+      const temp2 = S0 + maj >>> 0;
+      h = g2;
+      g2 = f;
+      f = e;
+      e = d + temp1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2 >>> 0;
+    }
+    h0 = h0 + a >>> 0;
+    h1 = h1 + b >>> 0;
+    h2 = h2 + c >>> 0;
+    h3 = h3 + d >>> 0;
+    h4 = h4 + e >>> 0;
+    h5 = h5 + f >>> 0;
+    h6 = h6 + g2 >>> 0;
+    h7 = h7 + h >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
+}
+function prismIdMatchesP256KeySync(prismId, jwk) {
+  if (typeof jwk?.x !== "string" || !jwk.x.length || typeof jwk?.y !== "string" || !jwk.y.length) {
+    return false;
+  }
+  const match = /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.exec(prismId.trim());
+  if (!match) return false;
+  const fp = sha256HexSync2(JSON.stringify({ x: jwk.x, y: jwk.y })).slice(0, 8);
+  return match[1].toLowerCase() === fp;
+}
+async function prismIdMatchesP256Key(prismId, jwk) {
+  return prismIdMatchesP256KeySync(prismId, jwk);
+}
+async function createContactInviteCard(identity, options) {
+  const now = Date.now();
+  const ttlMs = Math.max(1, options.ttlHours ?? 72) * 36e5;
+  const randBytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(randBytes);
+  const inviteId = `inv-${bytesToHex2(randBytes)}`;
+  const unsigned = {
+    schema: CONTACT_INVITE_SCHEMA,
+    "@type": "Card",
+    version: "1.0",
+    uid: identity.prismId,
+    inviteId,
+    ...options.inReplyTo?.trim() ? { inReplyTo: options.inReplyTo.trim() } : {},
+    kind: options.kind ?? "human",
+    name: { full: options.displayName.trim() || identity.prismId },
+    ...options.handle?.trim() ? { handle: options.handle.trim() } : {},
+    ...options.note?.trim() ? { note: options.note.trim().slice(0, 160) } : {},
+    ...options.ipnsMailbox && /^k51[0-9a-z]{50,70}$/.test(options.ipnsMailbox) ? { ipnsMailbox: options.ipnsMailbox } : {},
+    onlineServices: {
+      verdant: {
+        service: "verdant",
+        user: identity.prismId
+      }
+    },
+    cryptoKeys: {
+      p256: identity.publicKeyJwk
+    },
+    issuedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttlMs).toISOString()
+  };
+  const { digest, signatureHex } = await signPayload(identity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+function encodeContactInviteUrl(baseUrl, card) {
+  const cleanBase = baseUrl.split("#")[0];
+  const encoded = toBase64Url(JSON.stringify(card));
+  return `${cleanBase}#contact-invite=${encoded}`;
+}
+async function verifyContactInviteCard(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, reason: "refused: contact invite must be a JSON object" };
+  }
+  const obj = raw;
+  if ("syncTopic" in obj || "relayUrl" in obj || "threadId" in obj || "spaceId" in obj) {
+    return {
+      ok: false,
+      reason: "refused: contact invite must carry only an Address Book card (no sync channel or resource grants)"
+    };
+  }
+  if (obj.schema !== CONTACT_INVITE_SCHEMA || obj["@type"] !== "Card" || obj.version !== "1.0") {
+    return { ok: false, reason: "refused: unsupported contact invite card schema" };
+  }
+  const card = raw;
+  if (!card.uid?.startsWith("prism:") || !card.inviteId || !card.cryptoKeys?.p256) {
+    return { ok: false, reason: "refused: contact invite missing Prism ID or public key" };
+  }
+  if (card.inReplyTo !== void 0 && !(typeof card.inReplyTo === "string" && /^inv-[0-9a-f]{8,32}$/.test(card.inReplyTo))) {
+    return { ok: false, reason: "refused: contact invite inReplyTo must be a valid inviteId" };
+  }
+  const keyBound = await prismIdMatchesP256Key(card.uid, card.cryptoKeys.p256);
+  if (!keyBound) {
+    return {
+      ok: false,
+      reason: "refused ERR_CONTACT_KEY_MISMATCH: contact invite Prism ID does not match its P-256 public key"
+    };
+  }
+  if (card.ipnsMailbox !== void 0 && !(typeof card.ipnsMailbox === "string" && /^k51[0-9a-z]{50,70}$/.test(card.ipnsMailbox))) {
+    return { ok: false, reason: "refused: contact invite mailbox must be a k51 IPNS name" };
+  }
+  const expMs = Date.parse(card.expiresAt);
+  if (!Number.isFinite(expMs) || expMs < nowMs) {
+    return { ok: false, reason: "refused: contact invite has expired" };
+  }
+  const { digest, signatureHex, ...unsigned } = card;
+  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
+  if (digest !== expectedDigest) {
+    return { ok: false, reason: "refused: contact invite digest mismatch" };
+  }
+  const sigOk = await verifySignature(card.cryptoKeys.p256, digest, signatureHex);
+  if (!sigOk) {
+    return { ok: false, reason: "refused: contact invite signature failed verification" };
+  }
+  return { ok: true, card };
+}
+async function parseContactInviteFromHash(hash, nowMs = Date.now()) {
+  const clean = hash.replace(/^#/, "");
+  const params = new URLSearchParams(clean);
+  const encoded = params.get("contact-invite");
+  if (!encoded) return null;
+  try {
+    const parsed = JSON.parse(fromBase64Url(encoded));
+    return await verifyContactInviteCard(parsed, nowMs);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `refused: malformed contact invite link (${err instanceof Error ? err.message : String(err)})`
+    };
+  }
+}
+async function createSignedPermissionGrant(humanIdentity, params) {
+  const delegate = params.delegatePrismId.trim();
+  if (!delegate.startsWith("prism:") || delegate === humanIdentity.prismId) {
+    throw new Error("refused: delegatePrismId must be a distinct Prism ID");
+  }
+  const caps = Array.from(
+    new Set(params.capabilities.filter((c) => VALID_CAPABILITIES.has(c)))
+  ).sort();
+  const rand = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(rand);
+  const unsigned = {
+    schema: PERMISSION_GRANT_SCHEMA,
+    grantId: `grt-${bytesToHex2(rand)}`,
+    delegatorPrismId: humanIdentity.prismId,
+    delegatePrismId: delegate,
+    resourceKind: params.resourceKind,
+    resourceId: params.resourceId.trim(),
+    capabilities: caps,
+    grantedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    ...params.expiresAt ? { expiresAt: params.expiresAt } : {},
+    publicKeyJwk: humanIdentity.publicKeyJwk
+  };
+  const { digest, signatureHex } = await signPayload(humanIdentity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+function evaluateHelperAccess(grants, query) {
+  const now = query.nowMs ?? Date.now();
+  for (const g2 of grants) {
+    if (g2.revokedAt) continue;
+    if (g2.expiresAt && Date.parse(g2.expiresAt) < now) continue;
+    if (g2.delegatePrismId !== query.delegatePrismId) continue;
+    if (g2.resourceKind !== query.resourceKind) continue;
+    if (g2.resourceId !== query.resourceId) continue;
+    if (g2.capabilities.includes(query.capability)) {
+      return {
+        allowed: true,
+        grantId: g2.grantId,
+        reason: `granted by ${g2.grantId}`
+      };
+    }
+  }
+  return {
+    allowed: false,
+    reason: `refused: helper ${query.delegatePrismId} lacks "${query.capability}" grant on ${query.resourceKind}:${query.resourceId}`
+  };
+}
+function buildActivityStreamsAudience(params) {
+  const owner = params.ownerPrismId;
+  if (params.scope === "private") {
+    return { to: [owner], cc: [], bto: [], bcc: [] };
+  }
+  const direct = Array.from(/* @__PURE__ */ new Set([owner, ...params.firstDegreeMembers ?? []]));
+  if (params.scope === "first-degree") {
+    return { to: direct, cc: [], bto: [], bcc: [] };
+  }
+  const indirect = Array.from(
+    new Set((params.secondDegreeMembers ?? []).filter((id) => !direct.includes(id)))
+  );
+  return { to: direct, cc: indirect, bto: [], bcc: [] };
+}
+function isActorInAudience(actorPrismId, audience) {
+  return audience.to.includes(actorPrismId) || audience.cc.includes(actorPrismId) || audience.bto.includes(actorPrismId) || audience.bcc.includes(actorPrismId);
+}
+async function createContactReturnAck(inviterIdentity, params) {
+  const unsigned = {
+    schema: CONTACT_RETURN_ACK_SCHEMA,
+    issuerPrismId: inviterIdentity.prismId,
+    peerPrismId: params.peerPrismId.trim(),
+    inviteId: params.inviteId.trim(),
+    returnInviteId: params.returnInviteId.trim(),
+    acknowledgedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    publicKeyJwk: inviterIdentity.publicKeyJwk
+  };
+  const { digest, signatureHex } = await signPayload(inviterIdentity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+async function verifyContactReturnAck(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, reason: "refused: contact return ack must be a JSON object" };
+  }
+  const ack = raw;
+  if (ack.schema !== CONTACT_RETURN_ACK_SCHEMA) {
+    return { ok: false, reason: "refused: unsupported contact return ack schema" };
+  }
+  if (!ack.issuerPrismId?.startsWith("prism:") || !ack.peerPrismId?.startsWith("prism:") || !/^inv-[0-9a-f]{8,32}$/.test(ack.inviteId || "") || !/^inv-[0-9a-f]{8,32}$/.test(ack.returnInviteId || "") || !ack.publicKeyJwk) {
+    return { ok: false, reason: "refused: contact return ack missing required fields" };
+  }
+  if (!prismIdMatchesP256KeySync(ack.issuerPrismId, ack.publicKeyJwk)) {
+    return {
+      ok: false,
+      reason: "refused ERR_CONTACT_KEY_MISMATCH: contact return ack issuerPrismId does not match public key"
+    };
+  }
+  const { digest, signatureHex, ...unsigned } = ack;
+  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
+  if (digest !== expectedDigest) {
+    return { ok: false, reason: "refused: contact return ack digest mismatch" };
+  }
+  const sigOk = await verifySignature(ack.publicKeyJwk, digest, signatureHex);
+  if (!sigOk) {
+    return { ok: false, reason: "refused: contact return ack signature failed verification" };
+  }
+  return { ok: true, ack };
+}
+function generateFreshDeviceSyncTopic() {
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return `prism-sync-${bytesToHex2(bytes)}`;
+}
+var CONTACT_INVITE_SCHEMA, CONTACT_RETURN_ACK_SCHEMA, PERMISSION_GRANT_SCHEMA, VALID_CAPABILITIES, SHA256_K, prismIdBindsKey;
+var init_verdantAccessControl = __esm({
+  "src/engine/verdantAccessControl.ts"() {
+    init_studioGeneratorCatalog();
+    CONTACT_INVITE_SCHEMA = "verdant/contact-invite/1";
+    CONTACT_RETURN_ACK_SCHEMA = "verdant/contact-return-ack/1";
+    PERMISSION_GRANT_SCHEMA = "verdant/permission-grant/1";
+    VALID_CAPABILITIES = /* @__PURE__ */ new Set([
+      "read",
+      "write",
+      "share",
+      "approve"
+    ]);
+    SHA256_K = new Uint32Array([
+      1116352408,
+      1899447441,
+      3049323471,
+      3921009573,
+      961987163,
+      1508970993,
+      2453635748,
+      2870763221,
+      3624381080,
+      310598401,
+      607225278,
+      1426881987,
+      1925078388,
+      2162078206,
+      2614888103,
+      3248222580,
+      3835390401,
+      4022224774,
+      264347078,
+      604807628,
+      770255983,
+      1249150122,
+      1555081692,
+      1996064986,
+      2554220882,
+      2821834349,
+      2952996808,
+      3210313671,
+      3336571891,
+      3584528711,
+      113926993,
+      338241895,
+      666307205,
+      773529912,
+      1294757372,
+      1396182291,
+      1695183700,
+      1986661051,
+      2177026350,
+      2456956037,
+      2730485921,
+      2820302411,
+      3259730800,
+      3345764771,
+      3516065817,
+      3600352804,
+      4094571909,
+      275423344,
+      430227734,
+      506948616,
+      659060556,
+      883997877,
+      958139571,
+      1322822218,
+      1537002063,
+      1747873779,
+      1955562222,
+      2024104815,
+      2227730452,
+      2361852424,
+      2428436474,
+      2756734187,
+      3204031479,
+      3329325298
+    ]);
+    prismIdBindsKey = prismIdMatchesP256Key;
+  }
+});
+
 // src/engine/verdantReleaseDeployer.ts
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
@@ -4365,281 +4838,6 @@ var init_mirror_publish = __esm({
         process.exit(1);
       });
     }
-  }
-});
-
-// src/engine/verdantAccessControl.ts
-var verdantAccessControl_exports = {};
-__export(verdantAccessControl_exports, {
-  CONTACT_INVITE_SCHEMA: () => CONTACT_INVITE_SCHEMA,
-  PERMISSION_GRANT_SCHEMA: () => PERMISSION_GRANT_SCHEMA,
-  buildActivityStreamsAudience: () => buildActivityStreamsAudience,
-  createContactInviteCard: () => createContactInviteCard,
-  createSignedPermissionGrant: () => createSignedPermissionGrant,
-  encodeContactInviteUrl: () => encodeContactInviteUrl,
-  evaluateHelperAccess: () => evaluateHelperAccess,
-  generateFreshDeviceSyncTopic: () => generateFreshDeviceSyncTopic,
-  isActorInAudience: () => isActorInAudience,
-  parseContactInviteFromHash: () => parseContactInviteFromHash,
-  verifyContactInviteCard: () => verifyContactInviteCard
-});
-function bytesToHex2(bytes) {
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, "0");
-  }
-  return out;
-}
-function hexToBytes3(hex3) {
-  const clean = hex3.trim().toLowerCase();
-  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
-    throw new Error("invalid hex encoding");
-  }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-function toBase64Url(text) {
-  const bytes = new TextEncoder().encode(text);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-function fromBase64Url(b64u2) {
-  const padded = b64u2.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64u2.length + 3) % 4);
-  const bin = atob(padded);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return new TextDecoder().decode(bytes);
-}
-async function signPayload(identity, payload) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    throw new Error("refused: SubtleCrypto unavailable for signing");
-  }
-  const canonical = canonicalJson2(payload);
-  const digest = blake3Digest(canonical);
-  const privateKey = await subtle2.importKey(
-    "jwk",
-    identity.privateKeyJwk,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"]
-  );
-  const sig = new Uint8Array(
-    await subtle2.sign(
-      { name: "ECDSA", hash: "SHA-256" },
-      privateKey,
-      new TextEncoder().encode(digest)
-    )
-  );
-  return { digest, signatureHex: bytesToHex2(sig) };
-}
-async function verifySignature(publicKeyJwk, digest, signatureHex) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) return false;
-  try {
-    const verifyKey = await subtle2.importKey(
-      "jwk",
-      { kty: "EC", crv: "P-256", x: publicKeyJwk.x, y: publicKeyJwk.y, ext: true },
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["verify"]
-    );
-    const sigBytes = hexToBytes3(signatureHex);
-    const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
-    return await subtle2.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      verifyKey,
-      sigBuf,
-      new TextEncoder().encode(digest)
-    );
-  } catch {
-    return false;
-  }
-}
-async function createContactInviteCard(identity, options) {
-  const now = Date.now();
-  const ttlMs = Math.max(1, options.ttlHours ?? 72) * 36e5;
-  const randBytes = new Uint8Array(8);
-  globalThis.crypto.getRandomValues(randBytes);
-  const inviteId = `inv-${bytesToHex2(randBytes)}`;
-  const unsigned = {
-    schema: CONTACT_INVITE_SCHEMA,
-    "@type": "Card",
-    version: "1.0",
-    uid: identity.prismId,
-    inviteId,
-    kind: options.kind ?? "human",
-    name: { full: options.displayName.trim() || identity.prismId },
-    ...options.handle?.trim() ? { handle: options.handle.trim() } : {},
-    ...options.note?.trim() ? { note: options.note.trim().slice(0, 160) } : {},
-    ...options.ipnsMailbox && /^k51[0-9a-z]{50,70}$/.test(options.ipnsMailbox) ? { ipnsMailbox: options.ipnsMailbox } : {},
-    onlineServices: {
-      verdant: {
-        service: "verdant",
-        user: identity.prismId
-      }
-    },
-    cryptoKeys: {
-      p256: identity.publicKeyJwk
-    },
-    issuedAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + ttlMs).toISOString()
-  };
-  const { digest, signatureHex } = await signPayload(identity, unsigned);
-  return {
-    ...unsigned,
-    digest,
-    signatureHex
-  };
-}
-function encodeContactInviteUrl(baseUrl, card) {
-  const cleanBase = baseUrl.split("#")[0];
-  const encoded = toBase64Url(JSON.stringify(card));
-  return `${cleanBase}#contact-invite=${encoded}`;
-}
-async function verifyContactInviteCard(raw, nowMs = Date.now()) {
-  if (!raw || typeof raw !== "object") {
-    return { ok: false, reason: "refused: contact invite must be a JSON object" };
-  }
-  const obj = raw;
-  if ("syncTopic" in obj || "relayUrl" in obj || "threadId" in obj || "spaceId" in obj) {
-    return {
-      ok: false,
-      reason: "refused: contact invite must carry only an Address Book card (no sync channel or resource grants)"
-    };
-  }
-  if (obj.schema !== CONTACT_INVITE_SCHEMA || obj["@type"] !== "Card" || obj.version !== "1.0") {
-    return { ok: false, reason: "refused: unsupported contact invite card schema" };
-  }
-  const card = raw;
-  if (!card.uid?.startsWith("prism:") || !card.inviteId || !card.cryptoKeys?.p256) {
-    return { ok: false, reason: "refused: contact invite missing Prism ID or public key" };
-  }
-  if (card.ipnsMailbox !== void 0 && !(typeof card.ipnsMailbox === "string" && /^k51[0-9a-z]{50,70}$/.test(card.ipnsMailbox))) {
-    return { ok: false, reason: "refused: contact invite mailbox must be a k51 IPNS name" };
-  }
-  const expMs = Date.parse(card.expiresAt);
-  if (!Number.isFinite(expMs) || expMs < nowMs) {
-    return { ok: false, reason: "refused: contact invite has expired" };
-  }
-  const { digest, signatureHex, ...unsigned } = card;
-  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
-  if (digest !== expectedDigest) {
-    return { ok: false, reason: "refused: contact invite digest mismatch" };
-  }
-  const sigOk = await verifySignature(card.cryptoKeys.p256, digest, signatureHex);
-  if (!sigOk) {
-    return { ok: false, reason: "refused: contact invite signature failed verification" };
-  }
-  return { ok: true, card };
-}
-async function parseContactInviteFromHash(hash, nowMs = Date.now()) {
-  const clean = hash.replace(/^#/, "");
-  const params = new URLSearchParams(clean);
-  const encoded = params.get("contact-invite");
-  if (!encoded) return null;
-  try {
-    const parsed = JSON.parse(fromBase64Url(encoded));
-    return await verifyContactInviteCard(parsed, nowMs);
-  } catch (err) {
-    return {
-      ok: false,
-      reason: `refused: malformed contact invite link (${err instanceof Error ? err.message : String(err)})`
-    };
-  }
-}
-async function createSignedPermissionGrant(humanIdentity, params) {
-  const delegate = params.delegatePrismId.trim();
-  if (!delegate.startsWith("prism:") || delegate === humanIdentity.prismId) {
-    throw new Error("refused: delegatePrismId must be a distinct Prism ID");
-  }
-  const caps = Array.from(
-    new Set(params.capabilities.filter((c) => VALID_CAPABILITIES.has(c)))
-  ).sort();
-  const rand = new Uint8Array(6);
-  globalThis.crypto.getRandomValues(rand);
-  const unsigned = {
-    schema: PERMISSION_GRANT_SCHEMA,
-    grantId: `grt-${bytesToHex2(rand)}`,
-    delegatorPrismId: humanIdentity.prismId,
-    delegatePrismId: delegate,
-    resourceKind: params.resourceKind,
-    resourceId: params.resourceId.trim(),
-    capabilities: caps,
-    grantedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    ...params.expiresAt ? { expiresAt: params.expiresAt } : {},
-    publicKeyJwk: humanIdentity.publicKeyJwk
-  };
-  const { digest, signatureHex } = await signPayload(humanIdentity, unsigned);
-  return {
-    ...unsigned,
-    digest,
-    signatureHex
-  };
-}
-function evaluateHelperAccess(grants, query) {
-  const now = query.nowMs ?? Date.now();
-  for (const g2 of grants) {
-    if (g2.revokedAt) continue;
-    if (g2.expiresAt && Date.parse(g2.expiresAt) < now) continue;
-    if (g2.delegatePrismId !== query.delegatePrismId) continue;
-    if (g2.resourceKind !== query.resourceKind) continue;
-    if (g2.resourceId !== query.resourceId) continue;
-    if (g2.capabilities.includes(query.capability)) {
-      return {
-        allowed: true,
-        grantId: g2.grantId,
-        reason: `granted by ${g2.grantId}`
-      };
-    }
-  }
-  return {
-    allowed: false,
-    reason: `refused: helper ${query.delegatePrismId} lacks "${query.capability}" grant on ${query.resourceKind}:${query.resourceId}`
-  };
-}
-function buildActivityStreamsAudience(params) {
-  const owner = params.ownerPrismId;
-  if (params.scope === "private") {
-    return { to: [owner], cc: [], bto: [], bcc: [] };
-  }
-  const direct = Array.from(/* @__PURE__ */ new Set([owner, ...params.firstDegreeMembers ?? []]));
-  if (params.scope === "first-degree") {
-    return { to: direct, cc: [], bto: [], bcc: [] };
-  }
-  const indirect = Array.from(
-    new Set((params.secondDegreeMembers ?? []).filter((id) => !direct.includes(id)))
-  );
-  return { to: direct, cc: indirect, bto: [], bcc: [] };
-}
-function isActorInAudience(actorPrismId, audience) {
-  return audience.to.includes(actorPrismId) || audience.cc.includes(actorPrismId) || audience.bto.includes(actorPrismId) || audience.bcc.includes(actorPrismId);
-}
-function generateFreshDeviceSyncTopic() {
-  const bytes = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(bytes);
-  return `prism-sync-${bytesToHex2(bytes)}`;
-}
-var CONTACT_INVITE_SCHEMA, PERMISSION_GRANT_SCHEMA, VALID_CAPABILITIES;
-var init_verdantAccessControl = __esm({
-  "src/engine/verdantAccessControl.ts"() {
-    init_studioGeneratorCatalog();
-    CONTACT_INVITE_SCHEMA = "verdant/contact-invite/1";
-    PERMISSION_GRANT_SCHEMA = "verdant/permission-grant/1";
-    VALID_CAPABILITIES = /* @__PURE__ */ new Set([
-      "read",
-      "write",
-      "share",
-      "approve"
-    ]);
   }
 });
 
@@ -5526,14 +5724,14 @@ async function createPrismIdentity(options) {
     throw new Error("refused: WebCrypto SubtleCrypto unavailable for Prism identity generation");
   }
   const carrier = options?.carrier ?? "browser";
-  const cleanSlug = (options?.slug ?? "owner").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "owner";
+  const cleanSlug = (options?.slug ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
   const keyPair = await subtle2.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const publicKeyJwk = await subtle2.exportKey("jwk", keyPair.publicKey);
   const privateKeyJwk = await subtle2.exportKey("jwk", keyPair.privateKey);
   const fp = (await sha256Hex(te4.encode(JSON.stringify({ x: publicKeyJwk.x, y: publicKeyJwk.y })))).slice(0, 8);
   return {
     schema: "verdant/prism-identity/1",
-    prismId: `prism:${cleanSlug}-${fp}`,
+    prismId: cleanSlug ? `prism:${cleanSlug}-${fp}` : `prism:${fp}`,
     serviceInstanceId: `${carrier}-${fp}`,
     carrier,
     publicKeyJwk,
@@ -5714,6 +5912,7 @@ init_studioGeneratorCatalog();
 // src/engine/verdantStitchSync.ts
 init_history_envelope();
 init_studioGeneratorCatalog();
+init_verdantAccessControl();
 init_verdantReleaseDeployer();
 
 // src/engine/verdantEncryptedChat.ts
@@ -5776,7 +5975,7 @@ init_verdantOpenTransport();
 var HELPER_AUTHORIZATION_SCHEMA = "verdant/helper-authorization/1";
 var HELPER_REVOCATION_SCHEMA = "verdant/helper-revocation/1";
 var te7 = new TextEncoder();
-function hexToBytes2(hex3) {
+function hexToBytes3(hex3) {
   const clean = hex3.trim();
   if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
     throw new Error("Invalid hex signature");
@@ -5798,7 +5997,7 @@ async function verifyDigestP256(publicKeyJwk, digest, signatureHex) {
       false,
       ["verify"]
     );
-    const sig = hexToBytes2(signatureHex);
+    const sig = hexToBytes3(signatureHex);
     const sigArr = new Uint8Array(sig.byteLength);
     sigArr.set(sig);
     return await subtle2.verify(
@@ -5929,33 +6128,12 @@ async function verifyStitchThreadEvent(params) {
       reason: `refused: sender ${ev.senderPrismId} is not a member of thread ${thread.id}`
     };
   }
-  if (ev.senderPrismId === "prism:verdant-assistant") {
-    const humanMemberKeys = /* @__PURE__ */ new Set();
-    for (const p of thread.participants) {
-      if (p.kind !== "human") continue;
-      const direct = pinnedKeys.get(p.prismId);
-      if (direct) humanMemberKeys.add(direct);
-      if (p.githubHandle) {
-        for (const alias of humanHandleAliases?.get(p.githubHandle) ?? []) {
-          const aliasKey = pinnedKeys.get(alias);
-          if (aliasKey) humanMemberKeys.add(aliasKey);
-        }
-      }
-    }
-    if (humanMemberKeys.size > 0 && !humanMemberKeys.has(thumb)) {
-      return {
-        ok: false,
-        reason: "refused: prism:verdant-assistant event not signed by a human thread member"
-      };
-    }
-  } else {
-    const pinned = pinnedKeys.get(ev.senderPrismId);
-    if (pinned && pinned !== thumb) {
-      return {
-        ok: false,
-        reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`
-      };
-    }
+  const pinned = pinnedKeys.get(ev.senderPrismId);
+  if (pinned && pinned !== thumb) {
+    return {
+      ok: false,
+      reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`
+    };
   }
   const unsigned = {
     schema: "verdant/thread-event/1",
@@ -9890,7 +10068,7 @@ var STEWARD_ENROLLMENT_SCHEMA = "verdant-ui/steward-enrollment/1";
 var STEWARD_GRANT_SCHEMA = "verdant-ui/steward-grant/1";
 var live = (g2, at) => !g2.revokedAt || Date.parse(g2.revokedAt) > at;
 function stewardsOf(grants, context, at) {
-  return [...new Set(grants.filter((g2) => g2.context === context && live(g2, at)).map((g2) => g2.subject))];
+  return [...new Set(grants.filter((g2) => g2.context === context && Date.parse(g2.at) <= at && live(g2, at)).map((g2) => g2.subject))];
 }
 function mayAct(grants, subject, context, action, at) {
   const held = grants.filter((g2) => g2.subject === subject && g2.context === context && live(g2, at) && Date.parse(g2.at) <= at);
