@@ -68,12 +68,14 @@ export const ROOT = 'verdant/root-identity/1';
 export const LEGACY = { identity: ['verdant-ui:device-identity:v1', 'verdant_browser_prism_identity_v1'], mailbox: 'verdant_public_ipns_mailbox_v1', history: 'verdant_messaging_platform_v1' };
 const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 async function fingerprint(jwk) { return hexOf(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', te.encode(JSON.stringify({ x: jwk.x, y: jwk.y }))))).slice(0, 8); }
-export async function mintRoot(slug = 'owner') {
+export async function mintRoot(slug = '') {
   const kp = await globalThis.crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const privateKeyJwk = await globalThis.crypto.subtle.exportKey('jwk', kp.privateKey);
-  return { schema: ROOT, prismId: 'prism:' + slug + '-' + (await fingerprint(privateKeyJwk)), privateKeyJwk, linked: [], boundKeys: {} };
+  const fp = await fingerprint(privateKeyJwk);
+  const clean = typeof slug === 'string' ? slug.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') : '';
+  return { schema: ROOT, prismId: clean ? 'prism:' + clean + '-' + fp : 'prism:' + fp, privateKeyJwk, linked: [], boundKeys: {} };
 }
-export async function bootIdentity({ custody, legacy, chainSigner = null, threadsHeld = false, storage, slug = 'owner' }) {
+export async function bootIdentity({ custody, legacy, chainSigner = null, threadsHeld = false, storage, slug = '' }) {
   let root = null;
   try { root = await custody.get(ROOT); } catch { root = null; }
   const records = LEGACY.identity.map((k) => parse(legacy.getItem(k))).filter((r) => r && typeof r.prismId === 'string' && r.prismId.startsWith('prism:') && r.privateKeyJwk);

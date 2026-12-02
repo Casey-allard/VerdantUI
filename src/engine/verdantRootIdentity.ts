@@ -412,7 +412,7 @@ export async function bootBrowserRootIdentity(
       chainSigner,
       threadsHeld,
       storage,
-      slug: opts.slug ?? 'owner',
+      slug: opts.slug ?? '',
     })) as {
       prismId: string;
       linked: string[];
