@@ -1,24 +1,24 @@
 {
   "schema": "verdant-ui/live-bundle/1",
-  "rev": "a6a2728cd9a8",
-  "version": "0.18.29",
+  "rev": "3d91890d6eb4",
+  "version": "0.18.30",
   "commit": "local",
-  "kernelKappa": "fd31f96fa2638c49110f3de3965ba1543c40bdcdf0a96e6a7dd751b8aa5aa620",
-  "entryJs": "./assets/appEntry-DuzZuKHI.js",
-  "entryJsSha256": "e06f8ad9cec379c11e4a531fc6c140473494ef54ec4c3ff52fa1a3f381694e5e",
+  "kernelKappa": "c7c238703aea3867818f8c759f2ced0b7582e1d4b8f43726da1626afcebd2b6c",
+  "entryJs": "./assets/appEntry-O8yXZOr5.js",
+  "entryJsSha256": "51d128792bc509fa4c0543a68c95af90bc023c05c1dcb6cf4427dd09981d3960",
   "entryCss": [
-    "./assets/appEntry-tg9ZVEdn.css"
+    "./assets/appEntry-zklPX2_5.css"
   ],
   "cssSha256": {
-    "./assets/appEntry-tg9ZVEdn.css": "130ee2a94d664fbbd2527bdf3dc91f28a1378552657f4e224b5798a7bfe9df5c"
+    "./assets/appEntry-zklPX2_5.css": "e0bd5a94e4f2433b42a48406c9fcac78bb4bb1fe01cb9eee69f1edee9f7c1c2e"
   },
   "workerSha256": "0d6eb8b3e6e17c608d6460eee81c388ab66a44aa41ada29ce61fc19842ef3515",
   "precacheManifest": "./precache-manifest.json",
-  "builtAt": "2026-12-02T18:53:41.343Z",
+  "builtAt": "2026-12-03T18:33:47.312Z",
   "mcp": {
     "path": "./mcp/verdant-mcp.mjs",
-    "sha256": "86aa28d7fc87a379840bfeeb39e43e71b1ecdd62e209331148d7ba1befa26d25",
-    "bytes": 550021,
+    "sha256": "a77fc99c2ebcd24ff1df71585d0e474d9bf411f4ce45dade56c02dd26a8bfa1d",
+    "bytes": 530412,
     "shimPath": "./mcp/verdant-mcp-shim.mjs",
     "shimSha256": "e53707abacce41b9e024bd8e3f89c3c96ff5fe62340c077b383d3bdd04ca58cb"
   }

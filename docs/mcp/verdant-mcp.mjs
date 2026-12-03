@@ -15,682 +15,6 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// src/engine/verdantLiveUpdater.ts
-function parseLiveBundleManifest(input) {
-  if (!input || typeof input !== "object") {
-    throw new Error("refused: live-bundle manifest must be an object");
-  }
-  const m = input;
-  if (m.schema !== LIVE_BUNDLE_SCHEMA) {
-    throw new Error(`refused: unsupported live-bundle schema ${String(m.schema ?? "")}`);
-  }
-  const rev = typeof m.rev === "string" ? m.rev.trim() : "";
-  const version = typeof m.version === "string" ? m.version.trim() : "";
-  const entryJs = typeof m.entryJs === "string" ? m.entryJs.trim() : "";
-  const entryJsSha256 = typeof m.entryJsSha256 === "string" ? m.entryJsSha256.trim().toLowerCase() : "";
-  if (!rev || !version || !entryJs || !HEX64_RE.test(entryJsSha256)) {
-    throw new Error("refused: live-bundle manifest missing rev, version, entryJs, or SHA-256");
-  }
-  if (/^https?:\/\//i.test(entryJs) || entryJs.startsWith("//") || entryJs.includes("..")) {
-    throw new Error(`refused: live-bundle entryJs must be same-origin relative (${entryJs})`);
-  }
-  const entryCss = Array.isArray(m.entryCss) ? m.entryCss.filter((u) => typeof u === "string" && !/^https?:\/\//i.test(u) && !u.includes("..")) : [];
-  const rawCssSha = m.cssSha256 && typeof m.cssSha256 === "object" ? m.cssSha256 : {};
-  const cssSha256 = {};
-  for (const cssUrl of entryCss) {
-    const digest = typeof rawCssSha[cssUrl] === "string" ? String(rawCssSha[cssUrl]).toLowerCase() : "";
-    if (!HEX64_RE.test(digest)) {
-      throw new Error(`refused: live-bundle missing valid SHA-256 for CSS ${cssUrl}`);
-    }
-    cssSha256[cssUrl] = digest;
-  }
-  return {
-    schema: LIVE_BUNDLE_SCHEMA,
-    rev,
-    version,
-    commit: typeof m.commit === "string" ? m.commit : void 0,
-    kernelKappa: typeof m.kernelKappa === "string" ? m.kernelKappa : void 0,
-    entryJs,
-    entryJsSha256,
-    entryCss,
-    cssSha256,
-    workerSha256: typeof m.workerSha256 === "string" && HEX64_RE.test(m.workerSha256) ? m.workerSha256.toLowerCase() : void 0,
-    precacheManifest: typeof m.precacheManifest === "string" ? m.precacheManifest : void 0,
-    builtAt: typeof m.builtAt === "string" ? m.builtAt : void 0
-  };
-}
-var LIVE_BUNDLE_SCHEMA, HEX64_RE;
-var init_verdantLiveUpdater = __esm({
-  "src/engine/verdantLiveUpdater.ts"() {
-    LIVE_BUNDLE_SCHEMA = "verdant-ui/live-bundle/1";
-    HEX64_RE = /^[0-9a-f]{64}$/i;
-  }
-});
-
-// src/engine/verdantOpenTransport.ts
-async function sha256Bytes(bytes) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    throw new Error("refused: SubtleCrypto unavailable for CIDv1 verification");
-  }
-  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Uint8Array(await subtle2.digest("SHA-256", buf));
-}
-function encodeVarint(n) {
-  if (!Number.isInteger(n) || n < 0) {
-    throw new Error(`refused: invalid unsigned varint ${n}`);
-  }
-  const out = [];
-  let v = n;
-  while (v >= 128) {
-    out.push(v & 127 | 128);
-    v = Math.floor(v / 128);
-  }
-  out.push(v);
-  return new Uint8Array(out);
-}
-function decodeVarint(bytes, offset) {
-  let value = 0;
-  let shift = 1;
-  let pos = offset;
-  while (pos < bytes.byteLength) {
-    const b = bytes[pos++];
-    value += (b & 127) * shift;
-    if ((b & 128) === 0) {
-      return { value, nextOffset: pos };
-    }
-    shift *= 128;
-    if (shift > Number.MAX_SAFE_INTEGER) {
-      throw new Error("refused: varint overflow");
-    }
-  }
-  throw new Error("refused: truncated varint");
-}
-function base32EncodeLower(bytes) {
-  let out = "";
-  let bits = 0;
-  let buffer = 0;
-  for (let i = 0; i < bytes.byteLength; i++) {
-    buffer = buffer << 8 | bytes[i];
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      out += BASE32_ALPHABET[buffer >>> bits & 31];
-    }
-  }
-  if (bits > 0) {
-    out += BASE32_ALPHABET[buffer << 5 - bits & 31];
-  }
-  return out;
-}
-function base32DecodeLower(str2) {
-  const out = [];
-  let bits = 0;
-  let buffer = 0;
-  for (let i = 0; i < str2.length; i++) {
-    const val = BASE32_LOOKUP.get(str2[i]);
-    if (val === void 0) {
-      throw new Error(`refused: invalid base32 character "${str2[i]}"`);
-    }
-    buffer = buffer << 5 | val;
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      out.push(buffer >>> bits & 255);
-    }
-  }
-  return new Uint8Array(out);
-}
-function bytesEqual(a, b) {
-  if (a.byteLength !== b.byteLength) return false;
-  for (let i = 0; i < a.byteLength; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-function decodeCidV1Raw(cid) {
-  const trimmed = cid.trim();
-  if (!trimmed.startsWith("b")) {
-    throw new Error(`refused: unsupported CID multibase prefix in "${cid}" (expected base32lower "b")`);
-  }
-  const cidBytes = base32DecodeLower(trimmed.slice(1));
-  if (cidBytes.byteLength !== 4 + SHA256_LEN || cidBytes[0] !== 1 || cidBytes[1] !== MULTICODEC_RAW || cidBytes[2] !== MULTIHASH_SHA2_256 || cidBytes[3] !== SHA256_LEN) {
-    throw new Error(`refused: unsupported CIDv1 format in "${cid}" (expected raw + sha2-256)`);
-  }
-  return { cidBytes, digestBytes: cidBytes.subarray(4) };
-}
-async function verifyCidV1RawBytes(expectedCid, bytes) {
-  try {
-    const { digestBytes } = decodeCidV1Raw(expectedCid);
-    const actual = await sha256Bytes(bytes);
-    return bytesEqual(digestBytes, actual);
-  } catch {
-    return false;
-  }
-}
-function concatBytes(parts) {
-  const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const p of parts) {
-    out.set(p, pos);
-    pos += p.byteLength;
-  }
-  return out;
-}
-async function publishIpnsRecordDelegated(routingBaseUrl, ipnsName, signedRecordBytes, fetchImpl = globalThis.fetch.bind(globalThis)) {
-  const base = routingBaseUrl.replace(/\/+$/, "");
-  const url = `${base}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
-  const bodyBuf = signedRecordBytes.buffer.slice(
-    signedRecordBytes.byteOffset,
-    signedRecordBytes.byteOffset + signedRecordBytes.byteLength
-  );
-  const res = await fetchImpl(url, {
-    method: "PUT",
-    headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
-    body: bodyBuf
-  });
-  if (!res.ok) {
-    throw new Error(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`);
-  }
-}
-function pbVarintField(fieldNumber, value) {
-  const tag2 = encodeVarint(fieldNumber << 3 | 0);
-  const v = typeof value === "bigint" ? encodeBigVarint(value) : encodeVarint(value);
-  return concatBytes([tag2, v]);
-}
-function pbBytesField(fieldNumber, payload) {
-  return concatBytes([encodeVarint(fieldNumber << 3 | 2), encodeVarint(payload.byteLength), payload]);
-}
-function encodeBigVarint(value) {
-  if (value < 0n) throw new Error("refused: negative bigint varint");
-  const out = [];
-  let v = value;
-  while (v >= 0x80n) {
-    out.push(Number(v & 0x7fn | 0x80n));
-    v >>= 7n;
-  }
-  out.push(Number(v));
-  return new Uint8Array(out);
-}
-function encodeCborBigUint(major, value) {
-  const v = typeof value === "bigint" ? value : BigInt(value);
-  if (v < 24n) return new Uint8Array([major << 5 | Number(v)]);
-  if (v < 256n) return new Uint8Array([major << 5 | 24, Number(v)]);
-  if (v < 65536n) {
-    const b2 = new Uint8Array(3);
-    b2[0] = major << 5 | 25;
-    new DataView(b2.buffer).setUint16(1, Number(v), false);
-    return b2;
-  }
-  if (v < 0x100000000n) {
-    const b2 = new Uint8Array(5);
-    b2[0] = major << 5 | 26;
-    new DataView(b2.buffer).setUint32(1, Number(v), false);
-    return b2;
-  }
-  const b = new Uint8Array(9);
-  b[0] = major << 5 | 27;
-  new DataView(b.buffer).setBigUint64(1, v, false);
-  return b;
-}
-function encodeCborText(s) {
-  const b = textEncoder.encode(s);
-  return concatBytes([encodeCborBigUint(3, b.byteLength), b]);
-}
-function encodeCborBytes(b) {
-  return concatBytes([encodeCborBigUint(2, b.byteLength), b]);
-}
-function encodeIdentityCidV1(bytes) {
-  if (bytes.byteLength > 8192) {
-    throw new Error(`refused: identity CID payload ${bytes.byteLength} exceeds 8192-byte limit`);
-  }
-  const cidBytes = concatBytes([
-    new Uint8Array([1, MULTICODEC_RAW, MULTIHASH_IDENTITY]),
-    encodeVarint(bytes.byteLength),
-    bytes
-  ]);
-  return `b${base32EncodeLower(cidBytes)}`;
-}
-function decodeIdentityCidV1(cid) {
-  const clean = cid.trim();
-  if (!clean.startsWith("b")) throw new Error("refused: identity CID must be base32lower");
-  const raw = base32DecodeLower(clean.slice(1));
-  if (raw.byteLength < 4 || raw[0] !== 1 || raw[1] !== MULTICODEC_RAW || raw[2] !== MULTIHASH_IDENTITY) {
-    throw new Error("refused: not a CIDv1 raw+identity CID");
-  }
-  const len = decodeVarint(raw, 3);
-  const start = len.nextOffset;
-  if (start + len.value !== raw.byteLength) {
-    throw new Error("refused: identity CID length mismatch");
-  }
-  return raw.slice(start);
-}
-function base36DecodeLower(str2) {
-  const clean = str2.toLowerCase();
-  let val = 0n;
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean.charCodeAt(i);
-    let digit = -1;
-    if (ch >= 48 && ch <= 57) digit = ch - 48;
-    else if (ch >= 97 && ch <= 122) digit = ch - 87;
-    if (digit < 0 || digit >= 36) throw new Error("refused: invalid base36 character");
-    val = val * 36n + BigInt(digit);
-  }
-  const hex3 = val === 0n ? "00" : val.toString(16);
-  const padded = hex3.length % 2 === 1 ? `0${hex3}` : hex3;
-  const out = new Uint8Array(padded.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = Number.parseInt(padded.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-function base36EncodeLower(bytes) {
-  let val = 0n;
-  for (let i = 0; i < bytes.length; i++) {
-    val = val << 8n | BigInt(bytes[i]);
-  }
-  return val.toString(36);
-}
-function deriveEd25519IpnsName(rawPublicKey32, encoding = "base36") {
-  if (rawPublicKey32.byteLength !== 32) {
-    throw new Error("refused: Ed25519 raw public key must be 32 bytes");
-  }
-  const pbPub = concatBytes([pbVarintField(1, 1), pbBytesField(2, rawPublicKey32)]);
-  const cidBytes = concatBytes([
-    new Uint8Array([1, MULTICODEC_LIBP2P_KEY, MULTIHASH_IDENTITY]),
-    encodeVarint(pbPub.byteLength),
-    pbPub
-  ]);
-  return encoding === "base36" ? `k${base36EncodeLower(cidBytes)}` : `b${base32EncodeLower(cidBytes)}`;
-}
-function extractEd25519PubKeyFromIpnsName(ipnsName) {
-  const clean = ipnsName.trim();
-  let raw;
-  if (clean.startsWith("k")) {
-    raw = base36DecodeLower(clean.slice(1));
-  } else if (clean.startsWith("b")) {
-    raw = base32DecodeLower(clean.slice(1));
-  } else {
-    throw new Error("refused: IPNS CIDv1 name must start with k (base36) or b (base32lower)");
-  }
-  if (raw.byteLength < 40 || raw[0] !== 1 || raw[1] !== MULTICODEC_LIBP2P_KEY || raw[2] !== MULTIHASH_IDENTITY) {
-    throw new Error("refused: IPNS name is not an Ed25519 identity libp2p-key CIDv1");
-  }
-  const len = decodeVarint(raw, 3);
-  const pb = raw.subarray(len.nextOffset, len.nextOffset + len.value);
-  if (pb.byteLength !== 36 || pb[0] !== 8 || pb[1] !== 1 || pb[2] !== 18 || pb[3] !== 32) {
-    throw new Error("refused: unexpected libp2p Ed25519 PublicKey protobuf layout");
-  }
-  return pb.slice(4, 36);
-}
-async function createEd25519IpnsKeypair() {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
-  const kp = await subtle2.generateKey("Ed25519", true, ["sign", "verify"]);
-  const rawPub = new Uint8Array(await subtle2.exportKey("raw", kp.publicKey));
-  const publicKeyJwk = await subtle2.exportKey("jwk", kp.publicKey);
-  const privateKeyJwk = await subtle2.exportKey("jwk", kp.privateKey);
-  return {
-    schema: "verdant/ipns-ed25519-key/1",
-    ipnsName: deriveEd25519IpnsName(rawPub),
-    publicKeyJwk,
-    privateKeyJwk
-  };
-}
-async function createSignedIpnsV2Record(opts) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
-  const key = await subtle2.importKey("jwk", opts.privateKeyJwk, "Ed25519", false, ["sign"]);
-  const now = opts.nowMs ?? Date.now();
-  const validityIso = new Date(now + (opts.validityMs ?? 24 * 36e5)).toISOString().replace("Z", "000000Z");
-  const valueBuf = textEncoder.encode(opts.value);
-  const validityBuf = textEncoder.encode(validityIso);
-  const seq = BigInt(opts.sequence);
-  const ttlNs = BigInt(Math.max(1e3, opts.ttlMs ?? 3e5)) * 1000000n;
-  const cborData = concatBytes([
-    encodeCborBigUint(5, 5),
-    encodeCborText("TTL"),
-    encodeCborBigUint(0, ttlNs),
-    encodeCborText("Value"),
-    encodeCborBytes(valueBuf),
-    encodeCborText("Sequence"),
-    encodeCborBigUint(0, seq),
-    encodeCborText("Validity"),
-    encodeCborBytes(validityBuf),
-    encodeCborText("ValidityType"),
-    encodeCborBigUint(0, 0)
-  ]);
-  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
-  const sigBuf = new Uint8Array(
-    await subtle2.sign(
-      "Ed25519",
-      key,
-      sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
-    )
-  );
-  if (opts.v2Only) {
-    return concatBytes([pbBytesField(8, sigBuf), pbBytesField(9, cborData)]);
-  }
-  return concatBytes([
-    pbBytesField(1, valueBuf),
-    pbVarintField(3, 0),
-    pbBytesField(4, validityBuf),
-    pbVarintField(5, seq),
-    pbVarintField(6, ttlNs),
-    pbBytesField(8, sigBuf),
-    pbBytesField(9, cborData)
-  ]);
-}
-function decodeCborMap(bytes) {
-  let pos = 0;
-  const readLen = (additional) => {
-    if (additional < 24) return additional;
-    if (additional === 24) return bytes[pos++];
-    if (additional === 25) {
-      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 2).getUint16(0, false);
-      pos += 2;
-      return v;
-    }
-    if (additional === 26) {
-      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 4).getUint32(0, false);
-      pos += 4;
-      return v;
-    }
-    if (additional === 27) {
-      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 8).getBigUint64(0, false);
-      pos += 8;
-      return Number(v);
-    }
-    throw new Error(`refused: unsupported CBOR length info ${additional}`);
-  };
-  const readVal = () => {
-    const hdr = bytes[pos++];
-    const major = hdr >>> 5;
-    const info = hdr & 31;
-    if (major === 0) return readLen(info);
-    if (major === 1) return -1 - readLen(info);
-    if (major === 2) {
-      const len = readLen(info);
-      const slice = bytes.slice(pos, pos + len);
-      pos += len;
-      return slice;
-    }
-    if (major === 3) {
-      const len = readLen(info);
-      const text = new TextDecoder().decode(bytes.subarray(pos, pos + len));
-      pos += len;
-      return text;
-    }
-    if (major === 4) {
-      const len = readLen(info);
-      const arr = [];
-      for (let i = 0; i < len; i++) arr.push(readVal());
-      return arr;
-    }
-    if (major === 5) {
-      const len = readLen(info);
-      const obj = {};
-      for (let i = 0; i < len; i++) {
-        const k = String(readVal());
-        obj[k] = readVal();
-      }
-      return obj;
-    }
-    throw new Error(`refused: unsupported CBOR major type ${major}`);
-  };
-  const parsed = readVal();
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("refused: IPNS V2 CBOR data must be a map");
-  }
-  return parsed;
-}
-async function verifyAndDecodeIpnsV2Record(ipnsName, recordBytes) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) return { ok: false, reason: "WebCrypto unavailable", ipnsName };
-  let rawPub;
-  try {
-    rawPub = extractEd25519PubKeyFromIpnsName(ipnsName);
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : "invalid IPNS name", ipnsName };
-  }
-  let pos = 0;
-  let valueBytes = null;
-  let validityBytes = null;
-  let seq = 0;
-  let sigV2 = null;
-  let cborData = null;
-  try {
-    while (pos < recordBytes.byteLength) {
-      const tag2 = decodeVarint(recordBytes, pos);
-      pos = tag2.nextOffset;
-      const fieldNum = tag2.value >>> 3;
-      const wireType = tag2.value & 7;
-      if (wireType === 0) {
-        let val = 0n;
-        let shift = 0n;
-        while (pos < recordBytes.byteLength) {
-          const b = recordBytes[pos++];
-          val |= BigInt(b & 127) << shift;
-          if ((b & 128) === 0) break;
-          shift += 7n;
-        }
-        if (fieldNum === 5) seq = Number(val);
-      } else if (wireType === 2) {
-        const len = decodeVarint(recordBytes, pos);
-        pos = len.nextOffset;
-        if (pos + len.value > recordBytes.byteLength) {
-          return { ok: false, reason: "truncated protobuf field", ipnsName };
-        }
-        const slice = recordBytes.subarray(pos, pos + len.value);
-        pos += len.value;
-        if (fieldNum === 1) valueBytes = slice;
-        else if (fieldNum === 4) validityBytes = slice;
-        else if (fieldNum === 8) sigV2 = slice;
-        else if (fieldNum === 9) cborData = slice;
-      } else {
-        return { ok: false, reason: `unsupported protobuf wire type ${wireType}`, ipnsName };
-      }
-    }
-  } catch {
-    return { ok: false, reason: "malformed IPNS protobuf", ipnsName };
-  }
-  if (!sigV2 || !cborData) {
-    return { ok: false, reason: "missing required IPNS V2 fields (signatureV2, data)", ipnsName };
-  }
-  const pubKey = await subtle2.importKey(
-    "raw",
-    rawPub.buffer.slice(rawPub.byteOffset, rawPub.byteOffset + rawPub.byteLength),
-    "Ed25519",
-    false,
-    ["verify"]
-  );
-  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
-  const valid = await subtle2.verify(
-    "Ed25519",
-    pubKey,
-    sigV2.buffer.slice(sigV2.byteOffset, sigV2.byteOffset + sigV2.byteLength),
-    sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
-  );
-  if (!valid) {
-    return { ok: false, reason: "IPNS V2 Ed25519 signature invalid", ipnsName };
-  }
-  let cborMap;
-  try {
-    cborMap = decodeCborMap(cborData);
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : "malformed IPNS V2 CBOR data", ipnsName };
-  }
-  const cborVal = cborMap.Value;
-  const effectiveValueBytes = cborVal instanceof Uint8Array ? cborVal : typeof cborVal === "string" ? textEncoder.encode(cborVal) : valueBytes;
-  if (!effectiveValueBytes) {
-    return { ok: false, reason: "missing Value in IPNS V2 record", ipnsName };
-  }
-  const cborSeq = typeof cborMap.Sequence === "number" ? cborMap.Sequence : seq;
-  const cborValidity = cborMap.Validity;
-  const validity = cborValidity instanceof Uint8Array ? new TextDecoder().decode(cborValidity) : typeof cborValidity === "string" ? cborValidity : validityBytes ? new TextDecoder().decode(validityBytes) : void 0;
-  const value = new TextDecoder().decode(effectiveValueBytes);
-  let embeddedBytes;
-  if (value.startsWith("/ipfs/bafkq")) {
-    try {
-      embeddedBytes = decodeIdentityCidV1(value.slice("/ipfs/".length));
-    } catch {
-      return { ok: false, reason: "malformed embedded identity-CIDv1 in IPNS value", ipnsName };
-    }
-  }
-  return {
-    ok: true,
-    reason: "ok",
-    ipnsName,
-    value,
-    sequence: cborSeq,
-    validity,
-    embeddedBytes
-  };
-}
-var BASE32_ALPHABET, BASE32_LOOKUP, MULTICODEC_RAW, MULTIHASH_SHA2_256, SHA256_LEN, textEncoder, MULTICODEC_LIBP2P_KEY, MULTIHASH_IDENTITY;
-var init_verdantOpenTransport = __esm({
-  "src/engine/verdantOpenTransport.ts"() {
-    BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
-    BASE32_LOOKUP = new Map(
-      Array.from(BASE32_ALPHABET).map((ch, idx) => [ch, idx])
-    );
-    MULTICODEC_RAW = 85;
-    MULTIHASH_SHA2_256 = 18;
-    SHA256_LEN = 32;
-    textEncoder = new TextEncoder();
-    MULTICODEC_LIBP2P_KEY = 114;
-    MULTIHASH_IDENTITY = 0;
-  }
-});
-
-// src/generated/studio/history-envelope.mjs
-function compress(cv, m, counter, len, flags) {
-  const v = new Uint32Array(16);
-  v.set(cv);
-  v.set(IV.subarray(0, 4), 8);
-  v[12] = counter >>> 0;
-  v[13] = Math.floor(counter / 4294967296) >>> 0;
-  v[14] = len;
-  v[15] = flags;
-  const rot = (x, n) => x >>> n | x << 32 - n;
-  const g2 = (a, b, c, d, x, y) => {
-    v[a] = v[a] + v[b] + x >>> 0;
-    v[d] = rot(v[d] ^ v[a], 16);
-    v[c] = v[c] + v[d] >>> 0;
-    v[b] = rot(v[b] ^ v[c], 12);
-    v[a] = v[a] + v[b] + y >>> 0;
-    v[d] = rot(v[d] ^ v[a], 8);
-    v[c] = v[c] + v[d] >>> 0;
-    v[b] = rot(v[b] ^ v[c], 7);
-  };
-  let w = Uint32Array.from(m);
-  for (let r = 0; r < 7; r++) {
-    g2(0, 4, 8, 12, w[0], w[1]);
-    g2(1, 5, 9, 13, w[2], w[3]);
-    g2(2, 6, 10, 14, w[4], w[5]);
-    g2(3, 7, 11, 15, w[6], w[7]);
-    g2(0, 5, 10, 15, w[8], w[9]);
-    g2(1, 6, 11, 12, w[10], w[11]);
-    g2(2, 7, 8, 13, w[12], w[13]);
-    g2(3, 4, 9, 14, w[14], w[15]);
-    w = Uint32Array.from(PERM, (i) => w[i]);
-  }
-  for (let i = 0; i < 8; i++) {
-    v[i] ^= v[i + 8];
-    v[i + 8] ^= cv[i];
-  }
-  return v;
-}
-function blake3(bytes) {
-  const stack = [];
-  const chunks = Math.max(1, Math.ceil(bytes.length / 1024));
-  let out;
-  for (let c = 0; c < chunks; c++) {
-    const start = c * 1024, end = Math.min(start + 1024, bytes.length), blocks = Math.max(1, Math.ceil((end - start) / 64));
-    let cv = IV;
-    for (let b = 0; b < blocks; b++) {
-      const o2 = start + b * 64, len = Math.min(64, end - o2);
-      let flags = (b === 0 ? CHUNK_START : 0) | (b === blocks - 1 ? CHUNK_END : 0);
-      if (c === chunks - 1 && b === blocks - 1 && stack.length === 0) flags |= ROOT;
-      cv = compress(cv, words(bytes, o2), c, len, flags).slice(0, 8);
-    }
-    if (c === chunks - 1) {
-      out = cv;
-      break;
-    }
-    let total = c + 1;
-    while ((total & 1) === 0) {
-      const left = stack.pop();
-      const m = new Uint32Array(16);
-      m.set(left);
-      m.set(cv, 8);
-      cv = compress(IV, m, 0, 64, PARENT).slice(0, 8);
-      total >>= 1;
-    }
-    stack.push(cv);
-  }
-  while (stack.length) {
-    const left = stack.pop();
-    const m = new Uint32Array(16);
-    m.set(left);
-    m.set(out, 8);
-    out = compress(IV, m, 0, 64, PARENT | (stack.length === 0 ? ROOT : 0)).slice(0, 8);
-  }
-  const o = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) o[i] = out[i >> 2] >>> 8 * (i & 3) & 255;
-  return Array.from(o, (x) => x.toString(16).padStart(2, "0")).join("");
-}
-function ambiguous(a, b) {
-  const n = Math.min(a.length, b.length);
-  for (let i = 0; i < n; i++) {
-    const x = a.charCodeAt(i), y = b.charCodeAt(i);
-    if (x !== y) return !(cls(x) && cls(x) === cls(y));
-  }
-  return false;
-}
-function keyOrderConflict(value) {
-  if (value === null || typeof value !== "object") return null;
-  if (Array.isArray(value)) {
-    for (const x of value) {
-      const c = keyOrderConflict(x);
-      if (c) return c;
-    }
-    return null;
-  }
-  const keys2 = Object.keys(value);
-  for (let i = 0; i < keys2.length; i++) for (let j = i + 1; j < keys2.length; j++) if (ambiguous(keys2[i], keys2[j])) return [keys2[i], keys2[j]];
-  for (const k of keys2) {
-    const c = keyOrderConflict(value[k]);
-    if (c) return c;
-  }
-  return null;
-}
-function jcs(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(jcs).join(",") + "]";
-  return "{" + Object.keys(value).sort(units).map((k) => JSON.stringify(k) + ":" + jcs(value[k])).join(",") + "}";
-}
-var IV, PERM, CHUNK_START, CHUNK_END, PARENT, ROOT, words, cls, units, te;
-var init_history_envelope = __esm({
-  "src/generated/studio/history-envelope.mjs"() {
-    IV = new Uint32Array([1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]);
-    PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-    CHUNK_START = 1;
-    CHUNK_END = 2;
-    PARENT = 4;
-    ROOT = 8;
-    words = (b, o) => {
-      const w = new Uint32Array(16);
-      for (let i = 0; i < 64 && o + i < b.length; i++) w[i >> 2] |= b[o + i] << 8 * (i & 3);
-      return w;
-    };
-    cls = (u) => u >= 97 && u <= 122 ? 1 : u >= 65 && u <= 90 ? 2 : u >= 48 && u <= 57 ? 3 : 0;
-    units = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-    te = new TextEncoder();
-  }
-});
-
 // src/generated/studio/push-engine.mjs
 var push_engine_exports = {};
 __export(push_engine_exports, {
@@ -1070,2477 +394,6 @@ var init_push_engine = __esm({
         return m && m.schema === "verdant/file-manifest/1" && Array.isArray(m.chunks) ? m : null;
       } catch {
         return null;
-      }
-    };
-  }
-});
-
-// src/engine/observerStreamBus.ts
-function randomHex(byteCount) {
-  const bytes = new Uint8Array(byteCount);
-  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    let seed = (Date.now() ^ fallbackCounter++ * 2654435761) >>> 0;
-    for (let i = 0; i < byteCount; i++) {
-      seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
-      bytes[i] = seed >>> 24 & 255;
-    }
-  }
-  let hex3 = "";
-  let allZero = true;
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] !== 0) allZero = false;
-    hex3 += bytes[i].toString(16).padStart(2, "0");
-  }
-  if (allZero) {
-    return `${hex3.slice(0, -1)}1`;
-  }
-  return hex3;
-}
-function createTraceId() {
-  return randomHex(16);
-}
-function createSpanId() {
-  return randomHex(8);
-}
-function createTraceContext(parent) {
-  return {
-    traceId: parent?.traceId ?? createTraceId(),
-    spanId: createSpanId(),
-    parentSpanId: parent?.spanId,
-    traceFlags: parent?.traceFlags ?? 1
-  };
-}
-function sanitizeAttributes(attrs) {
-  const out = {};
-  if (!attrs) return out;
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === void 0 || v === null) continue;
-    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-function toOtlpAttributes(attrs) {
-  const out = [];
-  for (const [key, val] of Object.entries(attrs)) {
-    if (val === void 0 || val === null) continue;
-    if (typeof val === "string") {
-      out.push({ key, value: { stringValue: val } });
-    } else if (typeof val === "boolean") {
-      out.push({ key, value: { boolValue: val } });
-    } else if (typeof val === "number" && Number.isFinite(val)) {
-      out.push({
-        key,
-        value: Number.isInteger(val) ? { intValue: String(val) } : { doubleValue: val }
-      });
-    }
-  }
-  return out;
-}
-function msToUnixNano(ms) {
-  return `${Math.max(0, Math.round(ms))}000000`;
-}
-function spanKindCode(kind) {
-  switch (kind) {
-    case "INTERNAL":
-      return 1;
-    case "SERVER":
-      return 2;
-    case "CLIENT":
-      return 3;
-    case "PRODUCER":
-      return 4;
-    case "CONSUMER":
-      return 5;
-  }
-}
-var MAX_EVENTS, MAX_SPANS, fallbackCounter, ObserverStreamBus;
-var init_observerStreamBus = __esm({
-  "src/engine/observerStreamBus.ts"() {
-    MAX_EVENTS = 512;
-    MAX_SPANS = 256;
-    fallbackCounter = 1;
-    ObserverStreamBus = class {
-      constructor() {
-        this.events = [];
-        this.spans = [];
-        this.listeners = /* @__PURE__ */ new Set();
-        this.spanListeners = /* @__PURE__ */ new Set();
-        this.endpoints = /* @__PURE__ */ new Map();
-        this.eventSeq = 1;
-      }
-      setActiveTraceContext(ctx) {
-        this.activeTraceContext = ctx;
-      }
-      getActiveTraceContext() {
-        return this.activeTraceContext;
-      }
-      async runWithTraceContext(ctx, fn) {
-        const prev = this.activeTraceContext;
-        this.activeTraceContext = ctx;
-        try {
-          return await fn();
-        } finally {
-          this.activeTraceContext = prev;
-        }
-      }
-      emit(input) {
-        const ctx = input.traceContext ?? createTraceContext();
-        const event = {
-          id: `evt_${this.eventSeq++}`,
-          name: input.name,
-          timestampMs: Date.now(),
-          traceId: ctx.traceId,
-          spanId: ctx.spanId,
-          endpointKind: input.endpointKind,
-          endpointId: input.endpointId,
-          status: input.status ?? "ok",
-          attributes: sanitizeAttributes(input.attributes),
-          body: input.body
-        };
-        this.events.push(event);
-        if (this.events.length > MAX_EVENTS) {
-          this.events.shift();
-        }
-        for (const sub of this.listeners) {
-          if (sub.filter) {
-            if (sub.filter.endpointKind && sub.filter.endpointKind !== event.endpointKind) continue;
-            if (sub.filter.endpointId && sub.filter.endpointId !== event.endpointId) continue;
-            if (sub.filter.namePrefix && !event.name.startsWith(sub.filter.namePrefix)) continue;
-          }
-          try {
-            sub.fn(event);
-          } catch {
-          }
-        }
-        return event;
-      }
-      startSpan(name, opts) {
-        const context = createTraceContext(opts.parentContext);
-        const startTimeMs = Date.now();
-        const mutableAttrs = sanitizeAttributes(opts.attributes);
-        const spanEvents = [];
-        let ended = false;
-        const recordSpan = (span) => {
-          const idx = this.spans.findIndex((s) => s.spanId === span.spanId);
-          if (idx >= 0) {
-            this.spans[idx] = span;
-          } else {
-            this.spans.push(span);
-            if (this.spans.length > MAX_SPANS) {
-              this.spans.shift();
-            }
-          }
-          for (const listener of this.spanListeners) {
-            try {
-              listener(span);
-            } catch {
-            }
-          }
-        };
-        const initialSpan = {
-          traceId: context.traceId,
-          spanId: context.spanId,
-          parentSpanId: context.parentSpanId,
-          name,
-          kind: opts.kind ?? "INTERNAL",
-          endpointKind: opts.endpointKind,
-          endpointId: opts.endpointId,
-          startTimeMs,
-          status: "unset",
-          attributes: { ...mutableAttrs },
-          events: []
-        };
-        recordSpan(initialSpan);
-        return {
-          context,
-          addEvent: (eventName, attributes, body, status = "ok") => {
-            const ev = this.emit({
-              name: eventName,
-              endpointKind: opts.endpointKind,
-              endpointId: opts.endpointId,
-              traceContext: context,
-              status,
-              attributes,
-              body
-            });
-            spanEvents.push(ev);
-            return ev;
-          },
-          setAttributes: (attrs) => {
-            Object.assign(mutableAttrs, sanitizeAttributes(attrs));
-          },
-          end: (status = "ok", errorMessage) => {
-            const endTimeMs = Math.max(startTimeMs, Date.now());
-            if (status === "error" && !mutableAttrs["error.type"]) {
-              mutableAttrs["error.type"] = errorMessage?.startsWith("refused:") ? "refusal" : "runtime_error";
-            }
-            const finalSpan = {
-              traceId: context.traceId,
-              spanId: context.spanId,
-              parentSpanId: context.parentSpanId,
-              name,
-              kind: opts.kind ?? "INTERNAL",
-              endpointKind: opts.endpointKind,
-              endpointId: opts.endpointId,
-              startTimeMs,
-              endTimeMs,
-              durationMs: Math.max(0, endTimeMs - startTimeMs),
-              status,
-              ...errorMessage ? { errorMessage } : {},
-              attributes: { ...mutableAttrs },
-              events: [...spanEvents]
-            };
-            if (!ended) {
-              ended = true;
-              recordSpan(finalSpan);
-            }
-            return finalSpan;
-          }
-        };
-      }
-      subscribe(listener, filter) {
-        const entry = { filter, fn: listener };
-        this.listeners.add(entry);
-        return () => {
-          this.listeners.delete(entry);
-        };
-      }
-      subscribeSpans(listener) {
-        this.spanListeners.add(listener);
-        return () => {
-          this.spanListeners.delete(listener);
-        };
-      }
-      getRecentEvents(filter) {
-        if (!filter) return [...this.events];
-        return this.events.filter((event) => {
-          if (filter.endpointKind && filter.endpointKind !== event.endpointKind) return false;
-          if (filter.endpointId && filter.endpointId !== event.endpointId) return false;
-          if (filter.namePrefix && !event.name.startsWith(filter.namePrefix)) return false;
-          return true;
-        });
-      }
-      getRecentSpans(endpointId) {
-        if (!endpointId) return [...this.spans];
-        return this.spans.filter((s) => s.endpointId === endpointId);
-      }
-      registerEndpoint(handler) {
-        const list = this.endpoints.get(handler.endpointId) ?? [];
-        list.push(handler);
-        list.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-        this.endpoints.set(handler.endpointId, list);
-        return () => {
-          const curr = this.endpoints.get(handler.endpointId);
-          if (!curr) return;
-          const next = curr.filter((h) => h !== handler);
-          if (next.length === 0) {
-            this.endpoints.delete(handler.endpointId);
-          } else {
-            this.endpoints.set(handler.endpointId, next);
-          }
-        };
-      }
-      hasEndpoint(endpointId) {
-        const list = this.endpoints.get(endpointId);
-        return Boolean(list && list.length > 0);
-      }
-      async dispatchToEndpoint(endpointId, payload, opts) {
-        const registered = this.endpoints.get(endpointId)?.[0] ?? opts?.fallbackHandler;
-        const parentContext = opts?.parentContext ?? this.activeTraceContext;
-        const spanHandle = this.startSpan(`endpoint.dispatch:${endpointId}`, {
-          endpointKind: registered?.endpointKind ?? "prism",
-          endpointId,
-          kind: "CLIENT",
-          parentContext,
-          attributes: {
-            "verdant.endpoint.id": endpointId
-          }
-        });
-        if (!registered) {
-          const errMsg = `No active stream endpoint registered for "${endpointId}".`;
-          spanHandle.addEvent("endpoint.missing", { "error.message": errMsg }, void 0, "error");
-          spanHandle.end("error", errMsg);
-          throw new Error(errMsg);
-        }
-        const timeoutMs = opts?.timeoutMs ?? 15e3;
-        let timer = null;
-        const abortCtrl = new AbortController();
-        const onOuterAbort = () => abortCtrl.abort();
-        if (opts?.signal) {
-          if (opts.signal.aborted) {
-            abortCtrl.abort();
-          } else {
-            opts.signal.addEventListener("abort", onOuterAbort, { once: true });
-          }
-        }
-        try {
-          const dispatchPromise = registered.dispatch(
-            payload,
-            spanHandle.context,
-            abortCtrl.signal,
-            opts?.callChain
-          );
-          const result = await new Promise((resolve6, reject) => {
-            if (abortCtrl.signal.aborted) {
-              reject(new Error(`Stream dispatch to "${endpointId}" aborted.`));
-              return;
-            }
-            timer = setTimeout(() => {
-              abortCtrl.abort();
-              reject(new Error(`Stream dispatch to "${endpointId}" timed out after ${timeoutMs}ms.`));
-            }, timeoutMs);
-            abortCtrl.signal.addEventListener(
-              "abort",
-              () => reject(new Error(`Stream dispatch to "${endpointId}" aborted.`)),
-              { once: true }
-            );
-            dispatchPromise.then(resolve6, reject);
-          });
-          spanHandle.addEvent("endpoint.response", { "verdant.response.ok": true }, result, "ok");
-          const finalSpan = spanHandle.end("ok");
-          return { result, span: finalSpan };
-        } catch (err) {
-          const errMsg = err instanceof Error ? err.message : String(err);
-          spanHandle.addEvent("endpoint.error", { "error.message": errMsg }, void 0, "error");
-          spanHandle.end("error", errMsg);
-          throw err;
-        } finally {
-          if (timer !== null) clearTimeout(timer);
-          opts?.signal?.removeEventListener("abort", onOuterAbort);
-        }
-      }
-      /**
-       * Returns a lightweight `@opentelemetry/api`-compatible tracer (`startActiveSpan`)
-       * backed directly by this `ObserverStreamBus` with zero external SDK dependencies.
-       * Plugs directly into `prism-code`'s `experimental_tracing({ tracer })` middleware.
-       */
-      asOtelTracer(opts) {
-        const endpointKind = opts?.endpointKind ?? "prism";
-        const endpointId = opts?.endpointId ?? "verdant-ui-holo";
-        return {
-          startActiveSpan: (name, options, fn) => {
-            const handle = this.startSpan(name, {
-              endpointKind,
-              endpointId,
-              parentContext: this.activeTraceContext,
-              attributes: options?.attributes
-            });
-            let status = "ok";
-            let errMessage;
-            let ended = false;
-            const adapter = {
-              setAttributes: (attrs) => handle.setAttributes(attrs),
-              setAttribute: (key, value) => handle.setAttributes({ [key]: value }),
-              recordException: (err) => {
-                const msg = err instanceof Error ? err.message : String(err);
-                status = "error";
-                errMessage = msg;
-                handle.addEvent("exception", { "exception.message": msg }, void 0, "error");
-              },
-              setStatus: (st) => {
-                if (st.code === 2) {
-                  status = "error";
-                  errMessage = st.message ?? errMessage;
-                }
-              },
-              end: () => {
-                if (!ended) {
-                  ended = true;
-                  handle.end(status, errMessage);
-                }
-              }
-            };
-            const prev = this.activeTraceContext;
-            this.activeTraceContext = handle.context;
-            try {
-              const out = fn(adapter);
-              if (out && typeof out.then === "function") {
-                return Promise.resolve(out).finally(() => {
-                  this.activeTraceContext = prev;
-                  adapter.end();
-                });
-              }
-              this.activeTraceContext = prev;
-              adapter.end();
-              return out;
-            } catch (err) {
-              adapter.recordException(err);
-              this.activeTraceContext = prev;
-              adapter.end();
-              throw err;
-            }
-          }
-        };
-      }
-      /** Exports recent spans and events in standard OTLP/JSON 1.x format. */
-      toOtlpJson(endpointId, identity) {
-        const resource = {
-          attributes: toOtlpAttributes({
-            "service.name": "verdant-ui",
-            "service.version": identity?.serviceVersion ?? "0.15.0",
-            ...identity?.instanceId ? { "service.instance.id": identity.instanceId } : {},
-            ...identity?.actorPrismId ? { "user.id": identity.actorPrismId } : {}
-          })
-        };
-        const scope = { name: "verdant-ui.observer-bus", version: "1.0.0" };
-        const spans = this.getRecentSpans(endpointId).map((s) => ({
-          traceId: s.traceId,
-          spanId: s.spanId,
-          ...s.parentSpanId ? { parentSpanId: s.parentSpanId } : {},
-          name: s.name,
-          kind: spanKindCode(s.kind),
-          startTimeUnixNano: msToUnixNano(s.startTimeMs),
-          endTimeUnixNano: msToUnixNano(s.endTimeMs ?? s.startTimeMs),
-          attributes: toOtlpAttributes({
-            "verdant.endpoint.kind": s.endpointKind,
-            "verdant.endpoint.id": s.endpointId,
-            ...s.attributes
-          }),
-          events: s.events.map((ev) => ({
-            timeUnixNano: msToUnixNano(ev.timestampMs),
-            name: ev.name,
-            attributes: toOtlpAttributes(ev.attributes)
-          })),
-          status: {
-            code: s.status === "ok" ? 1 : s.status === "error" ? 2 : 0,
-            ...s.errorMessage ? { message: s.errorMessage } : {}
-          }
-        }));
-        const logRecords = this.getRecentEvents(endpointId ? { endpointId } : void 0).map((ev) => ({
-          timeUnixNano: msToUnixNano(ev.timestampMs),
-          severityNumber: ev.status === "error" ? 17 : 9,
-          severityText: ev.status === "error" ? "ERROR" : "INFO",
-          eventName: ev.name,
-          traceId: ev.traceId,
-          spanId: ev.spanId,
-          body: ev.body !== void 0 ? { stringValue: typeof ev.body === "string" ? ev.body : JSON.stringify(ev.body) } : void 0,
-          attributes: toOtlpAttributes({
-            "verdant.endpoint.kind": ev.endpointKind,
-            "verdant.endpoint.id": ev.endpointId,
-            ...ev.attributes
-          })
-        }));
-        return {
-          resourceSpans: [{ resource, scopeSpans: [{ scope, spans }] }],
-          resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords }] }]
-        };
-      }
-      /**
-       * Exports W3C OTLP/JSON Lines (`OTEL-SPEC-1.60.0-FILE-EXPORTER`, `Studio.Telemetry` `VS-250..258`):
-       * one JSON object per line (`resourceSpans`, `resourceLogs`, `resourceMetrics`) attributed to
-       * `service.name = "verdant-ui"`, `service.instance.id`, and `user.id = prism:<actor>`.
-       */
-      exportOtlpJsonLines(opts) {
-        const otlp = this.toOtlpJson(opts?.endpointId, {
-          actorPrismId: opts?.actorPrismId ?? "prism:owner",
-          instanceId: opts?.instanceId ?? "browser-local",
-          serviceVersion: opts?.serviceVersion ?? "0.15.0"
-        });
-        const recentSpans = this.getRecentSpans(opts?.endpointId);
-        const refusalCount = recentSpans.filter(
-          (s) => s.status === "error" || s.attributes["error.type"] === "refusal" || s.attributes["verdant.holo_refused"] === true
-        ).length;
-        const nowNano = msToUnixNano(Date.now());
-        const resourceMetrics = [
-          {
-            resource: {
-              attributes: toOtlpAttributes({
-                "service.name": "verdant-ui",
-                "service.version": opts?.serviceVersion ?? "0.15.0",
-                "service.instance.id": opts?.instanceId ?? "browser-local",
-                "user.id": opts?.actorPrismId ?? "prism:owner"
-              })
-            },
-            scopeMetrics: [
-              {
-                scope: { name: "verdant-ui.observer-bus", version: "1.0.0" },
-                metrics: [
-                  {
-                    name: "verdant.operations.total",
-                    sum: {
-                      isMonotonic: true,
-                      aggregationTemporality: 2,
-                      dataPoints: [{ timeUnixNano: nowNano, asInt: String(recentSpans.length) }]
-                    }
-                  },
-                  {
-                    name: "verdant.refusals.total",
-                    sum: {
-                      isMonotonic: true,
-                      aggregationTemporality: 2,
-                      dataPoints: [{ timeUnixNano: nowNano, asInt: String(refusalCount) }]
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ];
-        return [
-          JSON.stringify({ resourceSpans: otlp.resourceSpans }),
-          JSON.stringify({ resourceLogs: otlp.resourceLogs }),
-          JSON.stringify({ resourceMetrics })
-        ].join("\n") + "\n";
-      }
-    };
-  }
-});
-
-// node_modules/prism-code/src/errors.mjs
-function fail(code, message, details) {
-  throw new PrismCodeError(code, message, details);
-}
-var PrismError, PrismCodeError, VerificationError, PolicyParseError, PolicyEvaluationError, PolicyDeniedError, ProofMismatchError, CapabilityDeniedError, WorldMismatchError, DeterminismViolationError, ReplayError, SigningError, SignatureInvalidError, IdentityMismatchError, TransparencyError, SubjectMismatchError, AttestationNotFoundError, TrustRootError, RegistryError, RegistryAuthError, ReferrersUnsupportedError, ManifestNotFoundError, DigestMismatchError, PullVerificationError, ReferenceInvalidError, ProviderError, ProviderNotFoundError, ProviderReplyError, ProviderFailedError, ExportMismatchError, MiddlewareError, ERROR_CLASSES, EXIT_CODES;
-var init_errors = __esm({
-  "node_modules/prism-code/src/errors.mjs"() {
-    PrismError = class extends Error {
-      /**
-       * @param {string} message
-       * @param {{ code?: string, check?: string, diagnostic?: string, details?: unknown, verdict?: object, reasons?: object[], cause?: unknown }} [options]
-       */
-      constructor(message, options = {}) {
-        super(message, options.cause === void 0 ? void 0 : { cause: options.cause });
-        this.name = new.target.name;
-        this.code = options.code ?? new.target.code;
-        if (options.check !== void 0) this.check = options.check;
-        if (options.diagnostic !== void 0) this.diagnostic = options.diagnostic;
-        if (options.details !== void 0) this.details = options.details;
-        if (options.verdict !== void 0) this.verdict = options.verdict;
-        if (options.reasons !== void 0) this.reasons = options.reasons;
-      }
-    };
-    PrismError.code = "prism_error";
-    PrismCodeError = class extends PrismError {
-      constructor(code, message, details = void 0) {
-        super(message, { code, details });
-      }
-    };
-    VerificationError = class extends PrismError {
-    };
-    VerificationError.code = "verification_failed";
-    PolicyParseError = class extends VerificationError {
-    };
-    PolicyParseError.code = "policy_parse_failed";
-    PolicyEvaluationError = class extends VerificationError {
-    };
-    PolicyEvaluationError.code = "policy_evaluation_failed";
-    PolicyDeniedError = class extends VerificationError {
-    };
-    PolicyDeniedError.code = "policy_denied";
-    ProofMismatchError = class extends PrismError {
-    };
-    ProofMismatchError.code = "proof_mismatch";
-    CapabilityDeniedError = class extends PrismError {
-    };
-    CapabilityDeniedError.code = "capability_denied";
-    WorldMismatchError = class extends PrismError {
-    };
-    WorldMismatchError.code = "world_mismatch";
-    DeterminismViolationError = class extends PrismError {
-    };
-    DeterminismViolationError.code = "determinism_violation";
-    ReplayError = class extends PrismError {
-    };
-    ReplayError.code = "replay_failed";
-    SigningError = class extends PrismError {
-    };
-    SigningError.code = "signing_failed";
-    SignatureInvalidError = class extends PrismError {
-    };
-    SignatureInvalidError.code = "signature_invalid";
-    IdentityMismatchError = class extends PrismError {
-    };
-    IdentityMismatchError.code = "identity_mismatch";
-    TransparencyError = class extends PrismError {
-    };
-    TransparencyError.code = "transparency_failed";
-    SubjectMismatchError = class extends PrismError {
-    };
-    SubjectMismatchError.code = "subject_mismatch";
-    AttestationNotFoundError = class extends PrismError {
-    };
-    AttestationNotFoundError.code = "attestation_not_found";
-    TrustRootError = class extends PrismError {
-    };
-    TrustRootError.code = "trust_root_invalid";
-    RegistryError = class extends PrismError {
-    };
-    RegistryError.code = "registry_failed";
-    RegistryAuthError = class extends PrismError {
-    };
-    RegistryAuthError.code = "registry_auth_failed";
-    ReferrersUnsupportedError = class extends PrismError {
-    };
-    ReferrersUnsupportedError.code = "referrers_unsupported";
-    ManifestNotFoundError = class extends PrismError {
-    };
-    ManifestNotFoundError.code = "manifest_not_found";
-    DigestMismatchError = class extends PrismError {
-    };
-    DigestMismatchError.code = "digest_mismatch";
-    PullVerificationError = class extends PrismError {
-    };
-    PullVerificationError.code = "pull_verification_failed";
-    ReferenceInvalidError = class extends PrismError {
-    };
-    ReferenceInvalidError.code = "reference_invalid";
-    ProviderError = class extends PrismError {
-    };
-    ProviderError.code = "provider_error";
-    ProviderNotFoundError = class extends ProviderError {
-    };
-    ProviderNotFoundError.code = "provider_not_found";
-    ProviderReplyError = class extends ProviderError {
-    };
-    ProviderReplyError.code = "provider_reply_invalid";
-    ProviderFailedError = class extends ProviderError {
-    };
-    ProviderFailedError.code = "provider_failed";
-    ExportMismatchError = class extends PrismError {
-    };
-    ExportMismatchError.code = "export_mismatch";
-    MiddlewareError = class extends PrismError {
-    };
-    MiddlewareError.code = "middleware_failed";
-    ERROR_CLASSES = Object.freeze({
-      [VerificationError.code]: VerificationError,
-      [PolicyParseError.code]: PolicyParseError,
-      [PolicyEvaluationError.code]: PolicyEvaluationError,
-      [PolicyDeniedError.code]: PolicyDeniedError,
-      [ProofMismatchError.code]: ProofMismatchError,
-      [CapabilityDeniedError.code]: CapabilityDeniedError,
-      [WorldMismatchError.code]: WorldMismatchError,
-      [DeterminismViolationError.code]: DeterminismViolationError,
-      [ReplayError.code]: ReplayError,
-      [SigningError.code]: SigningError,
-      [SignatureInvalidError.code]: SignatureInvalidError,
-      [IdentityMismatchError.code]: IdentityMismatchError,
-      [TransparencyError.code]: TransparencyError,
-      [SubjectMismatchError.code]: SubjectMismatchError,
-      [AttestationNotFoundError.code]: AttestationNotFoundError,
-      [TrustRootError.code]: TrustRootError,
-      [RegistryError.code]: RegistryError,
-      [RegistryAuthError.code]: RegistryAuthError,
-      [ReferrersUnsupportedError.code]: ReferrersUnsupportedError,
-      [ManifestNotFoundError.code]: ManifestNotFoundError,
-      [DigestMismatchError.code]: DigestMismatchError,
-      [PullVerificationError.code]: PullVerificationError,
-      [ReferenceInvalidError.code]: ReferenceInvalidError,
-      [ProviderNotFoundError.code]: ProviderNotFoundError,
-      [ProviderReplyError.code]: ProviderReplyError,
-      [ProviderFailedError.code]: ProviderFailedError,
-      [ExportMismatchError.code]: ExportMismatchError,
-      [MiddlewareError.code]: MiddlewareError
-    });
-    EXIT_CODES = Object.freeze(
-      [
-        { exit: 0, error: null, meaning: "The guest returned its output." },
-        { exit: 1, error: "VerificationError", when: "with a verdict", meaning: "The holo failed check, for an archive, document, provenance or policy reason." },
-        { exit: 2, error: "VerificationError", when: "no verdict", meaning: "Check could not reach a verdict: an unreadable policy, a closure, an unknown format revision." },
-        { exit: 2, error: "PrismCodeError", meaning: "The artifact was refused, or dispatch refused the request: a bad archive, a request over the guest allocation." },
-        { exit: 2, error: "CapabilityDeniedError", meaning: "The world exceeds the granted capabilities, or the runtime denied an import or a resource." },
-        { exit: 3, error: "SigningError", meaning: "A signature could not be produced." },
-        { exit: 10, error: "ProofMismatchError", meaning: "A proof check failed: the statement is absent, malformed, or about another holo." },
-        { exit: 11, error: "WorldMismatchError", meaning: "The guest does not have the interface of its declared world, or the world is not the one pinned." },
-        { exit: 12, error: "DeterminismViolationError", meaning: "A replay produced output that differs from the recorded history." },
-        { exit: 13, error: "ReplayError", meaning: "A replay could not be carried out, or the replay statement failed." },
-        { exit: 1, error: "SignatureInvalidError", meaning: "An attestation did not verify: its signature." },
-        { exit: 1, error: "IdentityMismatchError", meaning: "An attestation did not verify: its signer." },
-        { exit: 1, error: "TransparencyError", meaning: "An attestation did not verify: its log entry or timestamp." },
-        { exit: 1, error: "SubjectMismatchError", meaning: "An attestation did not verify: its subject." },
-        { exit: 1, error: "AttestationNotFoundError", meaning: "An attestation did not verify: there is none." },
-        { exit: 1, error: "TrustRootError", meaning: "An attestation did not verify: the trusted root is unusable." },
-        { exit: 1, error: "PolicyDeniedError", when: "with a verdict", meaning: "A policy rule denied the holo." },
-        { exit: 2, error: "PolicyParseError", when: "no verdict", meaning: "A policy did not parse." },
-        { exit: 2, error: "PolicyEvaluationError", when: "no verdict", meaning: "A policy could not be evaluated." },
-        { exit: 2, error: "RegistryError", meaning: "The registry or store failed." },
-        { exit: 2, error: "RegistryAuthError", meaning: "The registry refused the credentials." },
-        { exit: 2, error: "ReferrersUnsupportedError", meaning: "No referrers API or tag." },
-        { exit: 2, error: "ManifestNotFoundError", meaning: "The reference names nothing." },
-        { exit: 1, error: "DigestMismatchError", meaning: "Bytes differ from their digest." },
-        { exit: 1, error: "PullVerificationError", meaning: "A pulled holo failed verification." },
-        { exit: 1, error: "ReferenceInvalidError", meaning: "Not a registry or store reference." },
-        { exit: 2, error: "ProviderNotFoundError", meaning: "No provider on the PATH." },
-        { exit: 2, error: "ProviderReplyError", meaning: "A provider broke the protocol." },
-        { exit: 2, error: "ProviderFailedError", meaning: "A provider failed." },
-        { exit: 2, error: "ExportMismatchError", meaning: "A browser export differs from its release." },
-        { exit: 1, error: "MiddlewareError", meaning: "A middleware threw something untyped." },
-        { exit: 1, error: "PrismError", meaning: "Any other typed error." },
-        { exit: 70, error: "anything else", meaning: "Dispatch threw something untyped: a guest trap, or a bug in the runtime." }
-      ].map(Object.freeze)
-    );
-  }
-});
-
-// node_modules/prism-code/src/blake3.mjs
-function compress2(cv, cvAt, m, counterLow, counterHigh, blockLen, flags, out, outAt, wide) {
-  let s0 = cv[cvAt + 0] | 0;
-  let s1 = cv[cvAt + 1] | 0;
-  let s2 = cv[cvAt + 2] | 0;
-  let s3 = cv[cvAt + 3] | 0;
-  let s4 = cv[cvAt + 4] | 0;
-  let s5 = cv[cvAt + 5] | 0;
-  let s6 = cv[cvAt + 6] | 0;
-  let s7 = cv[cvAt + 7] | 0;
-  let s8 = IV2[0] | 0;
-  let s9 = IV2[1] | 0;
-  let s10 = IV2[2] | 0;
-  let s11 = IV2[3] | 0;
-  let s12 = counterLow | 0;
-  let s13 = counterHigh | 0;
-  let s14 = blockLen | 0;
-  let s15 = flags | 0;
-  for (let at = 0; at < 112; at += 16) {
-    s0 = s0 + s4 + m[SCHEDULE[at + 0]] | 0;
-    s12 ^= s0;
-    s12 = s12 >>> 16 | s12 << 16;
-    s8 = s8 + s12 | 0;
-    s4 ^= s8;
-    s4 = s4 >>> 12 | s4 << 20;
-    s0 = s0 + s4 + m[SCHEDULE[at + 1]] | 0;
-    s12 ^= s0;
-    s12 = s12 >>> 8 | s12 << 24;
-    s8 = s8 + s12 | 0;
-    s4 ^= s8;
-    s4 = s4 >>> 7 | s4 << 25;
-    s1 = s1 + s5 + m[SCHEDULE[at + 2]] | 0;
-    s13 ^= s1;
-    s13 = s13 >>> 16 | s13 << 16;
-    s9 = s9 + s13 | 0;
-    s5 ^= s9;
-    s5 = s5 >>> 12 | s5 << 20;
-    s1 = s1 + s5 + m[SCHEDULE[at + 3]] | 0;
-    s13 ^= s1;
-    s13 = s13 >>> 8 | s13 << 24;
-    s9 = s9 + s13 | 0;
-    s5 ^= s9;
-    s5 = s5 >>> 7 | s5 << 25;
-    s2 = s2 + s6 + m[SCHEDULE[at + 4]] | 0;
-    s14 ^= s2;
-    s14 = s14 >>> 16 | s14 << 16;
-    s10 = s10 + s14 | 0;
-    s6 ^= s10;
-    s6 = s6 >>> 12 | s6 << 20;
-    s2 = s2 + s6 + m[SCHEDULE[at + 5]] | 0;
-    s14 ^= s2;
-    s14 = s14 >>> 8 | s14 << 24;
-    s10 = s10 + s14 | 0;
-    s6 ^= s10;
-    s6 = s6 >>> 7 | s6 << 25;
-    s3 = s3 + s7 + m[SCHEDULE[at + 6]] | 0;
-    s15 ^= s3;
-    s15 = s15 >>> 16 | s15 << 16;
-    s11 = s11 + s15 | 0;
-    s7 ^= s11;
-    s7 = s7 >>> 12 | s7 << 20;
-    s3 = s3 + s7 + m[SCHEDULE[at + 7]] | 0;
-    s15 ^= s3;
-    s15 = s15 >>> 8 | s15 << 24;
-    s11 = s11 + s15 | 0;
-    s7 ^= s11;
-    s7 = s7 >>> 7 | s7 << 25;
-    s0 = s0 + s5 + m[SCHEDULE[at + 8]] | 0;
-    s15 ^= s0;
-    s15 = s15 >>> 16 | s15 << 16;
-    s10 = s10 + s15 | 0;
-    s5 ^= s10;
-    s5 = s5 >>> 12 | s5 << 20;
-    s0 = s0 + s5 + m[SCHEDULE[at + 9]] | 0;
-    s15 ^= s0;
-    s15 = s15 >>> 8 | s15 << 24;
-    s10 = s10 + s15 | 0;
-    s5 ^= s10;
-    s5 = s5 >>> 7 | s5 << 25;
-    s1 = s1 + s6 + m[SCHEDULE[at + 10]] | 0;
-    s12 ^= s1;
-    s12 = s12 >>> 16 | s12 << 16;
-    s11 = s11 + s12 | 0;
-    s6 ^= s11;
-    s6 = s6 >>> 12 | s6 << 20;
-    s1 = s1 + s6 + m[SCHEDULE[at + 11]] | 0;
-    s12 ^= s1;
-    s12 = s12 >>> 8 | s12 << 24;
-    s11 = s11 + s12 | 0;
-    s6 ^= s11;
-    s6 = s6 >>> 7 | s6 << 25;
-    s2 = s2 + s7 + m[SCHEDULE[at + 12]] | 0;
-    s13 ^= s2;
-    s13 = s13 >>> 16 | s13 << 16;
-    s8 = s8 + s13 | 0;
-    s7 ^= s8;
-    s7 = s7 >>> 12 | s7 << 20;
-    s2 = s2 + s7 + m[SCHEDULE[at + 13]] | 0;
-    s13 ^= s2;
-    s13 = s13 >>> 8 | s13 << 24;
-    s8 = s8 + s13 | 0;
-    s7 ^= s8;
-    s7 = s7 >>> 7 | s7 << 25;
-    s3 = s3 + s4 + m[SCHEDULE[at + 14]] | 0;
-    s14 ^= s3;
-    s14 = s14 >>> 16 | s14 << 16;
-    s9 = s9 + s14 | 0;
-    s4 ^= s9;
-    s4 = s4 >>> 12 | s4 << 20;
-    s3 = s3 + s4 + m[SCHEDULE[at + 15]] | 0;
-    s14 ^= s3;
-    s14 = s14 >>> 8 | s14 << 24;
-    s9 = s9 + s14 | 0;
-    s4 ^= s9;
-    s4 = s4 >>> 7 | s4 << 25;
-  }
-  if (wide) {
-    out[outAt + 8] = s8 ^ cv[cvAt + 0];
-    out[outAt + 9] = s9 ^ cv[cvAt + 1];
-    out[outAt + 10] = s10 ^ cv[cvAt + 2];
-    out[outAt + 11] = s11 ^ cv[cvAt + 3];
-    out[outAt + 12] = s12 ^ cv[cvAt + 4];
-    out[outAt + 13] = s13 ^ cv[cvAt + 5];
-    out[outAt + 14] = s14 ^ cv[cvAt + 6];
-    out[outAt + 15] = s15 ^ cv[cvAt + 7];
-  }
-  out[outAt + 0] = s0 ^ s8;
-  out[outAt + 1] = s1 ^ s9;
-  out[outAt + 2] = s2 ^ s10;
-  out[outAt + 3] = s3 ^ s11;
-  out[outAt + 4] = s4 ^ s12;
-  out[outAt + 5] = s5 ^ s13;
-  out[outAt + 6] = s6 ^ s14;
-  out[outAt + 7] = s7 ^ s15;
-}
-function loadBlock(m, bytes, at) {
-  for (let i = 0, o = at; i < 16; i++, o += 4) m[i] = bytes[o] | bytes[o + 1] << 8 | bytes[o + 2] << 16 | bytes[o + 3] << 24;
-}
-function blake32(bytes, length = 32) {
-  return new Blake3().update(bytes).digest(length);
-}
-function toHex(bytes) {
-  let s = "";
-  for (const b of bytes) s += HEX[b];
-  return s;
-}
-function blake3Hex(bytes) {
-  return toHex(blake32(bytes));
-}
-function kappa(bytes) {
-  return `blake3:${blake3Hex(bytes)}`;
-}
-var IV2, MSG_PERMUTATION, SCHEDULE, BLOCK_LEN, BLOCKS_IN_CHUNK, CHUNK_START2, CHUNK_END2, PARENT2, ROOT3, TWO_32, Blake3, HEX;
-var init_blake3 = __esm({
-  "node_modules/prism-code/src/blake3.mjs"() {
-    IV2 = new Uint32Array([
-      1779033703,
-      3144134277,
-      1013904242,
-      2773480762,
-      1359893119,
-      2600822924,
-      528734635,
-      1541459225
-    ]);
-    MSG_PERMUTATION = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-    SCHEDULE = (() => {
-      const rows = [[...Array(16).keys()]];
-      for (let round2 = 1; round2 < 7; round2++) rows.push(MSG_PERMUTATION.map((from) => rows[round2 - 1][from]));
-      return Uint8Array.from(rows.flat());
-    })();
-    BLOCK_LEN = 64;
-    BLOCKS_IN_CHUNK = 16;
-    CHUNK_START2 = 1;
-    CHUNK_END2 = 2;
-    PARENT2 = 4;
-    ROOT3 = 8;
-    TWO_32 = 4294967296;
-    Blake3 = class {
-      constructor() {
-        this.cv = Uint32Array.from(IV2);
-        this.blocks = 0;
-        this.chunks = 0;
-        this.block = new Uint8Array(BLOCK_LEN);
-        this.blockLen = 0;
-        this.stack = new Uint32Array(8 * 54);
-        this.depth = 0;
-        this.m = new Uint32Array(16);
-        this.pair = new Uint32Array(16);
-        this.top = new Uint32Array(8);
-      }
-      /** Compress the block at `bytes[at..]`, which more input follows. */
-      full(bytes, at) {
-        const m = this.m;
-        loadBlock(m, bytes, at);
-        const low = this.chunks >>> 0;
-        const high = this.chunks / TWO_32 >>> 0;
-        const start = this.blocks === 0 ? CHUNK_START2 : 0;
-        if (this.blocks < BLOCKS_IN_CHUNK - 1) {
-          compress2(this.cv, 0, m, low, high, BLOCK_LEN, start, this.cv, 0, false);
-          this.blocks++;
-          return;
-        }
-        const top = this.top;
-        compress2(this.cv, 0, m, low, high, BLOCK_LEN, start | CHUNK_END2, top, 0, false);
-        const pair = this.pair;
-        for (let total = this.chunks + 1; total % 2 === 0; total /= 2) {
-          this.depth--;
-          pair.set(this.stack.subarray(this.depth * 8, this.depth * 8 + 8), 0);
-          pair.set(top, 8);
-          compress2(IV2, 0, pair, 0, 0, BLOCK_LEN, PARENT2, top, 0, false);
-        }
-        this.stack.set(top, this.depth * 8);
-        this.depth++;
-        this.cv.set(IV2);
-        this.blocks = 0;
-        this.chunks++;
-      }
-      update(input) {
-        const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-        const end = bytes.length;
-        let at = 0;
-        while (at < end) {
-          if (this.blockLen === BLOCK_LEN) {
-            this.full(this.block, 0);
-            this.blockLen = 0;
-          }
-          if (this.blockLen === 0) for (; end - at > BLOCK_LEN; at += BLOCK_LEN) this.full(bytes, at);
-          const take = Math.min(BLOCK_LEN - this.blockLen, end - at);
-          this.block.set(bytes.subarray(at, at + take), this.blockLen);
-          this.blockLen += take;
-          at += take;
-        }
-        return this;
-      }
-      /** The digest of what was read so far. Reading may go on after it. */
-      digest(length = 32) {
-        const last = new Uint8Array(BLOCK_LEN);
-        last.set(this.block.subarray(0, this.blockLen));
-        const m = new Uint32Array(16);
-        loadBlock(m, last, 0);
-        let cv = Uint32Array.from(this.cv);
-        let low = this.chunks >>> 0;
-        let high = this.chunks / TWO_32 >>> 0;
-        let blockLen = this.blockLen;
-        let flags = (this.blocks === 0 ? CHUNK_START2 : 0) | CHUNK_END2;
-        for (let d = this.depth - 1; d >= 0; d--) {
-          const right = new Uint32Array(8);
-          compress2(cv, 0, m, low, high, blockLen, flags, right, 0, false);
-          m.set(this.stack.subarray(d * 8, d * 8 + 8), 0);
-          m.set(right, 8);
-          cv = IV2;
-          low = 0;
-          high = 0;
-          blockLen = BLOCK_LEN;
-          flags = PARENT2;
-        }
-        const out = new Uint8Array(length);
-        const words2 = new Uint32Array(16);
-        for (let written = 0, block2 = 0; written < length; block2++) {
-          compress2(cv, 0, m, block2 >>> 0, block2 / TWO_32 >>> 0, blockLen, flags | ROOT3, words2, 0, true);
-          for (let i = 0; i < 16 && written < length; i++) {
-            const w = words2[i];
-            for (let b = 0; b < 4 && written < length; b++) out[written++] = w >>> 8 * b & 255;
-          }
-        }
-        return out;
-      }
-    };
-    HEX = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, "0"));
-  }
-});
-
-// node_modules/prism-code/src/sha256.mjs
-function sha256HexSync(bytes) {
-  const padded = new Uint8Array(bytes.length + 72 & ~63);
-  padded.set(bytes);
-  padded[bytes.length] = 128;
-  const view = new DataView(padded.buffer);
-  view.setUint32(padded.length - 8, Math.floor(bytes.length / 2 ** 29));
-  view.setUint32(padded.length - 4, bytes.length << 3 >>> 0);
-  const h = Uint32Array.of(1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225);
-  const w = new Uint32Array(64);
-  for (let block2 = 0; block2 < padded.length; block2 += 64) {
-    for (let t = 0; t < 16; t += 1) w[t] = view.getUint32(block2 + t * 4);
-    for (let t = 16; t < 64; t += 1) {
-      const s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ w[t - 15] >>> 3;
-      const s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ w[t - 2] >>> 10;
-      w[t] = w[t - 16] + s0 + w[t - 7] + s1;
-    }
-    let [a, b, c, d, e, f, g2, i] = h;
-    for (let t = 0; t < 64; t += 1) {
-      const t1 = i + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + (e & f ^ ~e & g2) + K[t] + w[t] | 0;
-      const t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
-      i = g2;
-      g2 = f;
-      f = e;
-      e = d + t1 | 0;
-      d = c;
-      c = b;
-      b = a;
-      a = t1 + t2 | 0;
-    }
-    h[0] += a;
-    h[1] += b;
-    h[2] += c;
-    h[3] += d;
-    h[4] += e;
-    h[5] += f;
-    h[6] += g2;
-    h[7] += i;
-  }
-  let s = "";
-  for (const word of h) s += word.toString(16).padStart(8, "0");
-  return s;
-}
-var K, rotr;
-var init_sha256 = __esm({
-  "node_modules/prism-code/src/sha256.mjs"() {
-    K = Uint32Array.of(
-      1116352408,
-      1899447441,
-      3049323471,
-      3921009573,
-      961987163,
-      1508970993,
-      2453635748,
-      2870763221,
-      3624381080,
-      310598401,
-      607225278,
-      1426881987,
-      1925078388,
-      2162078206,
-      2614888103,
-      3248222580,
-      3835390401,
-      4022224774,
-      264347078,
-      604807628,
-      770255983,
-      1249150122,
-      1555081692,
-      1996064986,
-      2554220882,
-      2821834349,
-      2952996808,
-      3210313671,
-      3336571891,
-      3584528711,
-      113926993,
-      338241895,
-      666307205,
-      773529912,
-      1294757372,
-      1396182291,
-      1695183700,
-      1986661051,
-      2177026350,
-      2456956037,
-      2730485921,
-      2820302411,
-      3259730800,
-      3345764771,
-      3516065817,
-      3600352804,
-      4094571909,
-      275423344,
-      430227734,
-      506948616,
-      659060556,
-      883997877,
-      958139571,
-      1322822218,
-      1537002063,
-      1747873779,
-      1955562222,
-      2024104815,
-      2227730452,
-      2361852424,
-      2428436474,
-      2756734187,
-      3204031479,
-      3329325298
-    );
-    rotr = (x, n) => x >>> n | x << 32 - n;
-  }
-});
-
-// node_modules/prism-code/src/uorc.mjs
-function fromHex(hex3) {
-  const out = new Uint8Array(hex3.length / 2);
-  for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex3.slice(2 * i, 2 * i + 2), 16);
-  return out;
-}
-function concat2(parts) {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
-  }
-  return out;
-}
-function kappa2(bytes) {
-  return `sha256:${sha256HexSync(bytes)}`;
-}
-function labelOf(format, bytes) {
-  if (format === 6) return kappa(bytes);
-  if (format === 5) return kappa2(bytes);
-  return noFormat(format);
-}
-function formatOf(bytes) {
-  if (bytes.length < 6 || !equal2(bytes.subarray(0, 5), MAGIC.subarray(0, 5))) return null;
-  return bytes[5] === 1 ? 5 : bytes[5] === 2 ? 6 : null;
-}
-function sealOf(format, preimage) {
-  if (format === 6) return blake32(preimage);
-  if (format === 5) return chain(preimage);
-  return noFormat(format);
-}
-function isUorc(bytes) {
-  return bytes.length >= 4 && bytes[0] === 85 && bytes[1] === 79 && bytes[2] === 82 && bytes[3] === 67;
-}
-function chain(preimage) {
-  let c = sha2562([TAG, Uint8Array.of(0)]);
-  const whole = preimage.length - preimage.length % 64;
-  for (let at = 0; at < whole; at += 64) c = sha2562([TAG, Uint8Array.of(1), c, preimage.subarray(at, at + 64)]);
-  const tail = preimage.subarray(whole);
-  return sha2562([TAG, Uint8Array.of(2), c, Uint8Array.of(tail.length), tail]);
-}
-function readUleb(bytes, at) {
-  let value = 0;
-  let scale = 1;
-  const start = at;
-  for (; ; ) {
-    if (at >= bytes.length || at - start > 7) return null;
-    const byte = bytes[at];
-    at += 1;
-    value += (byte & 127) * scale;
-    scale *= 128;
-    if (byte < 128) {
-      if (byte === 0 && at - start > 1) return null;
-      if (!Number.isSafeInteger(value)) return null;
-      return [value, at];
-    }
-  }
-}
-function equal2(a, b) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
-  return true;
-}
-function layout(bytes, budget = APPLICATION_BUDGET) {
-  const format = formatOf(bytes);
-  if (format === null) fail("archive.magic", "a holo v5 or v6 file is a UORC archive (format 2, profile 1 or 2)");
-  if (bytes.length < 8 + SEAL_LENGTH) fail("archive.bounds", "UORC archive is truncated");
-  const preimage = bytes.subarray(0, bytes.length - SEAL_LENGTH);
-  const seal = bytes.subarray(bytes.length - SEAL_LENGTH);
-  const sealed = equal2(sealOf(format, preimage), seal);
-  if (preimage[6] !== 0 || preimage[7] !== 0) fail("archive.bounds", "a holo is a self-contained archive whose objects are stored raw");
-  let read = readUleb(preimage, 8);
-  if (!read) fail("archive.bounds", "object count is not a ULEB128");
-  const [count] = read;
-  let at = read[1];
-  if (count === 0 || count > budget.objects) fail("archive.bounds", `archive declares ${count} objects; a holo holds 1 to ${budget.objects}`);
-  const lengths = [];
-  let total = 0;
-  for (let i = 0; i < count; i += 1) {
-    read = readUleb(preimage, at);
-    if (!read) fail("archive.bounds", "object length is not a ULEB128");
-    total += read[0];
-    if (total > budget.bytes) fail("archive.bounds", "archive exceeds the decode budget");
-    lengths.push(read[0]);
-    at = read[1];
-  }
-  read = readUleb(preimage, at);
-  if (!read) fail("archive.bounds", "body length is not a ULEB128");
-  const [bodyLength, start] = read;
-  if (bodyLength !== total || preimage.length - start !== total) {
-    fail("archive.bounds", "body length disagrees with the objects or the archive has trailing bytes");
-  }
-  const objects = [];
-  let offset = start;
-  for (const length of lengths) {
-    objects.push({ offset, length, bytes: preimage.subarray(offset, offset + length) });
-    offset += length;
-  }
-  return { format, objects, sealed, seal, preimage };
-}
-function readObjects(bytes, budget = APPLICATION_BUDGET) {
-  const format = formatOf(bytes);
-  if (format !== null && bytes.length >= SEAL_LENGTH) {
-    const preimage = bytes.subarray(0, bytes.length - SEAL_LENGTH);
-    if (!equal2(sealOf(format, preimage), bytes.subarray(bytes.length - SEAL_LENGTH))) {
-      throw new DigestMismatchError(`integrity failure: the holo was altered: its ${sealName(format)} seal does not match`, { check: "holo.integrity" });
-    }
-  }
-  return layout(bytes, budget).objects.map((object) => object.bytes);
-}
-var MAGIC, MAGIC_V6, SEAL_LENGTH, APPLICATION_BUDGET, TAG, sha2562, noFormat, sealName;
-var init_uorc = __esm({
-  "node_modules/prism-code/src/uorc.mjs"() {
-    init_errors();
-    init_sha256();
-    init_blake3();
-    MAGIC = Uint8Array.of(85, 79, 82, 67, 2, 1);
-    MAGIC_V6 = Uint8Array.of(85, 79, 82, 67, 2, 2);
-    SEAL_LENGTH = 32;
-    APPLICATION_BUDGET = Object.freeze({ objects: 16, bytes: 2 ** 30 });
-    TAG = new TextEncoder().encode("UORC-SHA256-CHAIN-v1\0");
-    sha2562 = (parts) => fromHex(sha256HexSync(concat2(parts)));
-    noFormat = (format) => fail("archive.version", `there is no holo format ${format}`);
-    sealName = (format) => format === 6 ? "BLAKE3" : "UORC-SHA256-CHAIN-v1";
-  }
-});
-
-// node_modules/prism-code/src/archive.mjs
-function isSourcePath(path) {
-  if (typeof path !== "string" || path.length === 0 || path.length > 1024 || path.includes("\\") || /[\u0000-\u001f]/.test(path)) return false;
-  const parts = path.split("/");
-  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
-  if (SOURCE_FILES.includes(path)) return true;
-  if (parts[0] === "src" && parts.length >= 2 && path.endsWith(".lex.tex") && parts[parts.length - 1] !== ".lex.tex") return true;
-  return parts[0] === "language" && parts.length >= 2;
-}
-function readSources(bytes) {
-  let objects;
-  try {
-    objects = readObjects(bytes, { objects: 4097, bytes: 2 ** 28 });
-  } catch (cause) {
-    fail("archive.sources", `the sources object does not read: ${cause.message}`);
-  }
-  if (bytes[5] !== 2) fail("archive.sources", "the sources object is not a holo v6 container");
-  let index;
-  try {
-    index = JSON.parse(decoder.decode(objects[0]));
-  } catch {
-    fail("archive.sources", "the sources index is not JSON");
-  }
-  if (canonicalJson(index) !== decoder.decode(objects[0]) || index?.schema !== SOURCES_SCHEMA || !Array.isArray(index.files) || Object.keys(index).length !== 2) {
-    fail("archive.sources", `the sources index is not canonical ${SOURCES_SCHEMA}`);
-  }
-  if (index.files.length === 0) fail("archive.sources", "the sources index lists no file");
-  if (index.files.length !== objects.length - 1) fail("archive.sources", "the sources index and the container hold different numbers of files");
-  return index.files.map((file, i) => {
-    if (!file || typeof file !== "object" || Object.keys(file).sort().join() !== "kappa,length,path") fail("archive.sources", `sources file ${i} is not { path, kappa, length }`);
-    if (!isSourcePath(file.path)) fail("archive.sources", `sources file ${JSON.stringify(file.path)} is not a file that decides the model`);
-    if (i > 0 && byBytes(index.files[i - 1].path, file.path) >= 0) fail("archive.sources", "the sources paths are not unique and sorted by their bytes");
-    const content = objects[i + 1];
-    if (file.kappa !== labelOf(6, content) || file.length !== content.length) fail("archive.sources", `sources file ${file.path} is not the bytes the index names`);
-    return { path: file.path, bytes: content };
-  });
-}
-function optionalRolesOf(manifest) {
-  const listed = new Set(Array.isArray(manifest?.objects) ? manifest.objects.map((row) => row?.role) : []);
-  return OPTIONAL_ROLES_V6.filter((role) => listed.has(role));
-}
-function asBytes(source) {
-  if (source instanceof Uint8Array) return source;
-  if (source instanceof ArrayBuffer) return new Uint8Array(source);
-  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
-  fail("archive.input", "expected bytes (Uint8Array or ArrayBuffer)");
-}
-function u64(view, offset) {
-  const value = view.getBigUint64(offset, true);
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) fail("archive.bounds", `field at ${offset} exceeds 2^53`);
-  return Number(value);
-}
-function isLabel(bytes) {
-  if (bytes.length !== LABEL_LENGTH) return false;
-  for (let i = 0; i < 7; i++) if (bytes[i] !== "blake3:".charCodeAt(i)) return false;
-  for (let i = 7; i < LABEL_LENGTH; i++) {
-    const c = bytes[i];
-    if (!(c >= 48 && c <= 57 || c >= 97 && c <= 102)) return false;
-  }
-  return true;
-}
-function parseArchive(source) {
-  const bytes = asBytes(source);
-  if (isUorc(bytes)) return parseArchiveV5(bytes);
-  if (bytes.length < HEADER_LENGTH + FOOTER_LENGTH) fail("archive.bounds", "archive shorter than header and footer");
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
-  if (magic !== MAGIC2) fail("archive.magic", `expected magic ${MAGIC2}, found ${JSON.stringify(magic)}`);
-  const version = view.getUint16(4, true);
-  if (version !== VERSION) fail("archive.version", `expected physical version ${VERSION}, found ${version}`);
-  const flags = view.getUint16(6, true);
-  if (flags !== 0) fail("archive.flags", `expected flags 0, found ${flags}`);
-  const count = view.getUint16(8, true);
-  const tableEnd = HEADER_LENGTH + count * TABLE_ENTRY_LENGTH;
-  const bodyEnd = bytes.length - FOOTER_LENGTH;
-  if (tableEnd > bodyEnd) fail("archive.bounds", `section table of ${count} entries overruns the archive`);
-  const sections = [];
-  let cursor = tableEnd;
-  for (let i = 0; i < count; i++) {
-    const at = HEADER_LENGTH + i * TABLE_ENTRY_LENGTH;
-    const kind = u64(view, at);
-    const offset = u64(view, at + 8);
-    const length = u64(view, at + 16);
-    if (offset !== cursor) fail("archive.bounds", `section ${i} starts at ${offset}, expected ${cursor}`);
-    if (offset + length > bodyEnd) fail("archive.bounds", `section ${i} overruns the archive body`);
-    sections.push({ index: i, kind, offset, length, body: bytes.subarray(offset, offset + length) });
-    cursor = offset + length;
-  }
-  if (cursor !== bodyEnd) fail("archive.bounds", `sections end at ${cursor}, body ends at ${bodyEnd}`);
-  const body = bytes.subarray(0, bodyEnd);
-  const footer = blake3HexOf(bytes.subarray(bodyEnd));
-  const fingerprint = blake3Hex(body);
-  const labelMismatches = [];
-  const text = (slice, check, what) => {
-    try {
-      return decoder.decode(slice);
-    } catch {
-      if (footer !== fingerprint) {
-        throw new DigestMismatchError(`integrity failure: the holo was altered: the footer is not the BLAKE3 of the body, and ${what} is not UTF-8`, { check: "holo.integrity" });
-      }
-      return fail(check, `${what} is not UTF-8`);
-    }
-  };
-  let manifest = null;
-  let metadata = null;
-  const extensions = [];
-  const blobs = [];
-  try {
-    for (const section of sections) {
-      const b = section.body;
-      switch (section.kind) {
-        case KIND.APP_MANIFEST: {
-          if (b.length !== MANIFEST_LENGTH) fail("archive.manifest", `application manifest is ${b.length} bytes, expected ${MANIFEST_LENGTH}`);
-          const nul = b.indexOf(0);
-          if (nul !== MANIFEST_PREFIX_LENGTH - 5) fail("archive.manifest", "application manifest URI has the wrong length");
-          const uri = text(b.subarray(0, nul), "archive.manifest", "the application manifest URI");
-          if (uri !== APP_MANIFEST_URI) fail("archive.manifest", `application manifest URI is ${uri}`);
-          const labelCount = new DataView(b.buffer, b.byteOffset + nul + 1, 4).getUint32(0, true);
-          if (labelCount !== 3) fail("archive.manifest", `application manifest declares ${labelCount} labels, expected 3`);
-          const labels = [];
-          for (let i = 0; i < 3; i++) {
-            const label = b.subarray(MANIFEST_PREFIX_LENGTH + i * LABEL_LENGTH, MANIFEST_PREFIX_LENGTH + (i + 1) * LABEL_LENGTH);
-            if (!isLabel(label)) fail("archive.manifest", `application manifest label ${i} is not a blake3 label`);
-            labels.push(decoder.decode(label));
-          }
-          const suffix = b.subarray(MANIFEST_PREFIX_LENGTH + 3 * LABEL_LENGTH);
-          if (blake3HexOf(suffix) !== MANIFEST_SUFFIX_HEX) fail("archive.manifest", "application manifest layer suffix is not the Wire constant");
-          if (manifest) fail("archive.manifest", "more than one application manifest");
-          manifest = { uri, labels, suffix, section: section.index };
-          break;
-        }
-        case KIND.METADATA: {
-          if (metadata) fail("archive.metadata", "more than one metadata section");
-          metadata = { text: text(b, "archive.metadata", `metadata section ${section.index}`), section: section.index };
-          break;
-        }
-        case KIND.EXTENSION: {
-          if (b.length < 2) fail("archive.extension", "extension shorter than its name length");
-          const nameLength = b[0] | b[1] << 8;
-          if (2 + nameLength > b.length) fail("archive.extension", "extension name overruns the section");
-          const name = text(b.subarray(2, 2 + nameLength), "archive.extension", `the name of extension section ${section.index}`);
-          const payload = b.subarray(2 + nameLength);
-          extensions.push({ name, payload, text: text(payload, "archive.extension", `extension ${name}`), section: section.index });
-          break;
-        }
-        case KIND.CONTENT_BLOB: {
-          if (b.length < LABEL_LENGTH) fail("archive.blob", "content blob shorter than its label");
-          const labelBytes = b.subarray(0, LABEL_LENGTH);
-          if (!isLabel(labelBytes)) fail("archive.blob", `content blob ${blobs.length} has no blake3 label`);
-          const label = decoder.decode(labelBytes);
-          const content = b.subarray(LABEL_LENGTH);
-          const actual = kappa(content);
-          if (actual !== label) labelMismatches.push({ section: section.index, label, actual });
-          blobs.push({ label, content, section: section.index });
-          break;
-        }
-        default:
-          fail("archive.kind", `unknown section kind ${section.kind} at section ${section.index}`);
-      }
-    }
-    if (!manifest) fail("archive.manifest", "no application manifest section");
-  } catch (error) {
-    if (footer !== fingerprint && error?.code !== DigestMismatchError.code && !(error instanceof DigestMismatchError)) {
-      throw new DigestMismatchError(`integrity failure: the holo was altered: the footer is not the BLAKE3 of the body (${error.code ?? "parse"}: ${error.message})`, { check: "holo.integrity", cause: error });
-    }
-    throw error;
-  }
-  return {
-    bytes,
-    body,
-    version,
-    flags,
-    sections,
-    manifest,
-    metadata,
-    extensions,
-    blobs,
-    footer,
-    fingerprint,
-    verification: {
-      footer: footer === fingerprint,
-      labels: labelMismatches.length === 0,
-      labelMismatches
-    }
-  };
-}
-function parseArchiveV5(bytes) {
-  const { format, objects, sealed, seal, preimage } = layout(bytes);
-  const kappa3 = (object) => labelOf(format, object);
-  let optional = [];
-  if (format === 6 && objects.length > 0) {
-    try {
-      optional = optionalRolesOf(JSON.parse(decoder.decode(objects[0].bytes)));
-    } catch {
-      optional = [];
-    }
-  }
-  const base = ROLES_V5.length + optional.length;
-  if (objects.length !== base && objects.length !== base + 1) {
-    fail("archive.bounds", `a v${format} application holo holds ${base} objects, or ${base + 1} when signed; this one holds ${objects.length}`);
-  }
-  const roles = [...ROLES_V5, ...optional, ROLE_ATTESTATIONS];
-  const sections = objects.map((object, index) => ({ index, kind: roles[index], offset: object.offset, length: object.length, body: object.bytes }));
-  const text = (slice, what) => {
-    try {
-      return decoder.decode(slice);
-    } catch {
-      if (!sealed) throw new DigestMismatchError(`integrity failure: the holo was altered: its seal does not match, and ${what} is not UTF-8`, { check: "holo.integrity" });
-      return fail("archive.manifest", `${what} is not UTF-8`);
-    }
-  };
-  const manifestText = text(objects[0].bytes, "the manifest");
-  let holoManifest;
-  try {
-    holoManifest = JSON.parse(manifestText);
-  } catch (error) {
-    if (!sealed) throw new DigestMismatchError("integrity failure: the holo was altered: its seal does not match", { check: "holo.integrity", cause: error });
-    fail("archive.manifest", `the manifest is not JSON: ${error.message}`);
-  }
-  if (holoManifest?.schema !== MANIFEST_SCHEMA[format]) fail("archive.manifest", `the manifest schema is ${JSON.stringify(holoManifest?.schema)}, expected ${MANIFEST_SCHEMA[format]}`);
-  const layer = (kind) => Array.isArray(holoManifest.layers) ? holoManifest.layers.find((l) => l.kind === kind) : void 0;
-  const labels = [holoManifest.requires, layer("wasm")?.kappa, layer("view")?.kappa];
-  const blobs = [3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ label: kappa3(objects[index].bytes), content: objects[index].bytes, section: index }));
-  const extensions = [
-    { name: MODEL_EXTENSION, payload: objects[2].bytes, text: text(objects[2].bytes, "the provenance object"), section: 2 }
-  ];
-  if (objects.length > base) {
-    const payload = objects[base].bytes;
-    extensions.push({ name: "https://uor.foundation/extension/attestation-bundle/v1", payload, text: text(payload, "the attestation object"), section: base });
-  }
-  const metadataText = text(objects[1].bytes, "the source manifest");
-  const listed = Array.isArray(holoManifest.objects) ? holoManifest.objects : [];
-  const expected = [1, 3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ role: roles[index], kappa: kappa3(objects[index].bytes), length: objects[index].length }));
-  const labelMismatches = expected.filter((row, i) => listed[i]?.role !== row.role || listed[i]?.kappa !== row.kappa || listed[i]?.length !== row.length).map((row) => ({ section: roles.indexOf(row.role), label: listed.find((l) => l.role === row.role)?.kappa ?? null, actual: row.kappa }));
-  if (listed.length !== expected.length) labelMismatches.push({ section: null, label: null, actual: null });
-  const fingerprint = hexOf2(seal);
-  return {
-    format,
-    bytes,
-    body: preimage,
-    version: format,
-    flags: 0,
-    sections,
-    manifest: { uri: MANIFEST_SCHEMA[format], labels, section: 0 },
-    holoManifest,
-    metadata: { text: metadataText, section: 1 },
-    extensions,
-    blobs,
-    footer: fingerprint,
-    fingerprint: sealed ? fingerprint : null,
-    kappa: kappa3(bytes),
-    optional,
-    optionalProblem: optionalProblemOf(optional, objects, metadataText),
-    verification: {
-      footer: sealed,
-      seal: sealed,
-      labels: labelMismatches.length === 0,
-      labelMismatches
-    }
-  };
-}
-function optionalProblemOf(optional, objects, metadataText) {
-  const at = (role) => optional.includes(role) ? objects[ROLES_V5.length + optional.indexOf(role)].bytes : null;
-  const snapshot = at("snapshot");
-  if (snapshot) {
-    let row;
-    try {
-      row = JSON.parse(metadataText)?.files?.find((file) => file.kind === SNAPSHOT_SOURCE_KIND);
-    } catch {
-      row = void 0;
-    }
-    if (!row) return `the holo carries a snapshot, and its source manifest names no ${SNAPSHOT_SOURCE_KIND}`;
-    if (row.sha256 !== sha256HexSync(snapshot)) return `the snapshot object's sha256 is not the source manifest's ${SNAPSHOT_SOURCE_KIND}`;
-  }
-  const sources = at("sources");
-  if (sources) {
-    try {
-      readSources(sources);
-    } catch (error) {
-      return error.message;
-    }
-  }
-  return null;
-}
-function blake3HexOf(bytes) {
-  let s = "";
-  for (const b of bytes) s += b.toString(16).padStart(2, "0");
-  return s;
-}
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-function resolveArchive(parsed) {
-  if (parsed.format >= 5) return resolveArchiveV5(parsed);
-  const extension = (name) => parsed.extensions.find((e) => e.name === name);
-  const directoryExtension = extension(DIRECTORY_EXTENSION);
-  const modelExtension = extension(MODEL_EXTENSION);
-  if (!directoryExtension) fail("archive.directory", `missing extension ${DIRECTORY_EXTENSION}`);
-  if (!modelExtension) fail("archive.provenance", `missing extension ${MODEL_EXTENSION}`);
-  const directory = JSON.parse(directoryExtension.text);
-  const provenance = JSON.parse(modelExtension.text);
-  const byLabel = new Map(parsed.blobs.map((b) => [b.label, b]));
-  const blob = (label, what) => {
-    const found = byLabel.get(label);
-    if (!found) fail("archive.directory", `${what} ${label} is not a content blob of this archive`);
-    return found;
-  };
-  const layers = Array.isArray(directory.layers) ? directory.layers : [];
-  const wasmLayer = layers.find((l) => l.kind === "wasm");
-  const viewLayer = layers.find((l) => l.kind === "view");
-  if (!wasmLayer) fail("archive.directory", "application directory has no wasm layer");
-  if (!viewLayer) fail("archive.directory", "application directory has no view layer");
-  if (wasmLayer.entry !== "holo_run") fail("archive.directory", `wasm layer entry is ${wasmLayer.entry}, expected holo_run`);
-  if (typeof provenance.model_content_kappa !== "string") fail("archive.provenance", "model extension names no model_content_kappa");
-  const guest = blob(wasmLayer.content_kappa, "wasm layer");
-  const view = blob(viewLayer.content_kappa, "view layer");
-  const model = blob(provenance.model_content_kappa, "model document");
-  const capabilities = blob(directory.requires_kappa, "capability set");
-  const consistent = provenance.guest_content_kappa === wasmLayer.content_kappa && parsed.manifest.labels.includes(wasmLayer.content_kappa) && parsed.manifest.labels.includes(viewLayer.content_kappa) && parsed.manifest.labels.includes(directory.requires_kappa) && parsed.manifest.uri === APP_MANIFEST_URI;
-  let modelDocument;
-  try {
-    modelDocument = JSON.parse(decoder.decode(model.content));
-  } catch (error) {
-    fail("archive.model", `model document is not JSON: ${error.message}`);
-  }
-  return {
-    directory,
-    provenance,
-    modelDocument,
-    guest,
-    view,
-    model,
-    capabilities,
-    identities: {
-      archiveFingerprint: parsed.fingerprint,
-      footer: parsed.footer,
-      guestKappa: guest.label,
-      viewKappa: view.label,
-      modelKappa: model.label,
-      capabilitiesKappa: capabilities.label,
-      applicationKappa: provenance.application_kappa ?? null,
-      verified: parsed.verification.footer && parsed.verification.labels && consistent,
-      consistent
-    }
-  };
-}
-function resolveArchiveV5(parsed) {
-  const manifest = parsed.holoManifest;
-  const provenance = JSON.parse(parsed.extensions.find((e) => e.name === MODEL_EXTENSION).text);
-  const [capabilities, guest, view, model] = parsed.blobs;
-  const wasmLayer = manifest.layers?.find((l) => l.kind === "wasm");
-  const viewLayer = manifest.layers?.find((l) => l.kind === "view");
-  const entry = ["hologram:guest/core-wasm@2", "hologram:guest/core-wasm@3"].includes(wasmLayer?.contract) ? "holo_step" : "holo_run";
-  if (!wasmLayer || wasmLayer.entry !== entry) fail("archive.directory", `the manifest has no wasm layer entered at ${entry}`);
-  if (!viewLayer) fail("archive.directory", "the manifest has no view layer");
-  const applicationKappa = labelOf(parsed.format, parsed.sections[0].body);
-  const consistent = canonicalJson(manifest) === decoder.decode(parsed.sections[0].body) && manifest.requires === capabilities.label && wasmLayer.kappa === guest.label && viewLayer.kappa === view.label && (provenance.schema === PROVENANCE_SCHEMA[parsed.format] || parsed.format === 6 && provenance.schema === EVALUATOR_PROVENANCE_SCHEMA) && provenance.guest_content_kappa === guest.label && provenance.model_content_kappa === model.label && provenance.view_binding?.view_content_kappa === view.label && provenance.application_kappa === applicationKappa && canonicalJson(provenance) === parsed.extensions.find((e) => e.name === MODEL_EXTENSION).text && !parsed.optionalProblem;
-  let modelDocument;
-  try {
-    modelDocument = JSON.parse(decoder.decode(model.content));
-  } catch (error) {
-    fail("archive.model", `model document is not JSON: ${error.message}`);
-  }
-  return {
-    directory: { schema_version: parsed.format, primary_layer: 0, requires_kappa: manifest.requires, layers: manifest.layers.map((l) => ({ ...l, content_kappa: l.kappa })) },
-    manifest,
-    provenance,
-    modelDocument,
-    guest,
-    view,
-    model,
-    capabilities,
-    identities: {
-      archiveFingerprint: parsed.fingerprint,
-      footer: parsed.footer,
-      archiveKappa: parsed.kappa,
-      basis: manifest.basis ?? null,
-      guestKappa: guest.label,
-      viewKappa: view.label,
-      modelKappa: model.label,
-      capabilitiesKappa: capabilities.label,
-      applicationKappa,
-      verified: parsed.verification.seal && parsed.verification.labels && consistent,
-      consistent
-    }
-  };
-}
-var MAGIC2, VERSION, MANIFEST_SCHEMA_V5, PROVENANCE_SCHEMA_V5, MANIFEST_SCHEMA_V6, PROVENANCE_SCHEMA_V6, EVALUATOR_PROVENANCE_SCHEMA, MANIFEST_SCHEMA, OPTIONAL_ROLES_V6, SOURCES_SCHEMA, SNAPSHOT_SOURCE_KIND, SOURCE_FILES, byBytes, PROVENANCE_SCHEMA, ROLES_V5, ROLE_ATTESTATIONS, KIND, LABEL_LENGTH, FOOTER_LENGTH, HEADER_LENGTH, TABLE_ENTRY_LENGTH, DIRECTORY_EXTENSION, MODEL_EXTENSION, APP_MANIFEST_URI, MANIFEST_LENGTH, MANIFEST_PREFIX_LENGTH, MANIFEST_SUFFIX_HEX, decoder, hexOf2, encoder;
-var init_archive = __esm({
-  "node_modules/prism-code/src/archive.mjs"() {
-    init_errors();
-    init_blake3();
-    init_uorc();
-    init_sha256();
-    MAGIC2 = "HOLO";
-    VERSION = 4;
-    MANIFEST_SCHEMA_V5 = "prism/holo/5";
-    PROVENANCE_SCHEMA_V5 = "prismpm/model-provenance/2";
-    MANIFEST_SCHEMA_V6 = "prism/holo/6";
-    PROVENANCE_SCHEMA_V6 = "prismpm/model-provenance/3";
-    EVALUATOR_PROVENANCE_SCHEMA = "prismpm/evaluator-provenance/1";
-    MANIFEST_SCHEMA = { 5: MANIFEST_SCHEMA_V5, 6: MANIFEST_SCHEMA_V6 };
-    OPTIONAL_ROLES_V6 = Object.freeze(["snapshot", "sources"]);
-    SOURCES_SCHEMA = "prism/model-sources/1";
-    SNAPSHOT_SOURCE_KIND = "lexlean-semantic-snapshot";
-    SOURCE_FILES = Object.freeze(["prism.toml", "lexlean.toml", "lexlean.lock", "lakefile.toml", "lean-toolchain", "lake-manifest.json"]);
-    byBytes = (a, b) => {
-      const x = new TextEncoder().encode(a);
-      const y = new TextEncoder().encode(b);
-      for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
-      return x.length - y.length;
-    };
-    PROVENANCE_SCHEMA = { 5: PROVENANCE_SCHEMA_V5, 6: PROVENANCE_SCHEMA_V6 };
-    ROLES_V5 = Object.freeze(["manifest", "source-manifest", "provenance", "capabilities", "guest", "view", "model"]);
-    ROLE_ATTESTATIONS = "attestations";
-    KIND = Object.freeze({ APP_MANIFEST: 15, METADATA: 8, EXTENSION: 14, CONTENT_BLOB: 16 });
-    LABEL_LENGTH = 71;
-    FOOTER_LENGTH = 32;
-    HEADER_LENGTH = 10;
-    TABLE_ENTRY_LENGTH = 24;
-    DIRECTORY_EXTENSION = "https://hologram.foundation/extension/application-directory/v1";
-    MODEL_EXTENSION = "https://uor.foundation/extension/prismpm-model/v1";
-    APP_MANIFEST_URI = "https://hologram.foundation/realization/app-manifest";
-    MANIFEST_LENGTH = 356;
-    MANIFEST_PREFIX_LENGTH = 57;
-    MANIFEST_SUFFIX_HEX = "5200000000000000020000000008000000686f6c6f5f72756e1a000000686f6c6f6772616d3a67756573742f636f72652d7761736d4031030a000000696e6465782e68746d6c08000000706f727461626c6500000000";
-    decoder = new TextDecoder("utf-8", { fatal: true });
-    hexOf2 = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    encoder = new TextEncoder();
-  }
-});
-
-// node_modules/prism-code/src/capabilities.mjs
-function parseHostEntry(entry) {
-  const [scheme, rest] = entry.split("://");
-  const colon = rest.indexOf(":");
-  return colon < 0 ? { scheme, host: rest, port: null } : { scheme, host: rest.slice(0, colon), port: rest.slice(colon + 1) };
-}
-function hostMatches(entry, url) {
-  const e = parseHostEntry(entry);
-  if (e.scheme !== "*" && e.scheme !== url.scheme) return false;
-  if (e.host.startsWith("*.")) {
-    if (!url.host.endsWith(e.host.slice(1))) return false;
-  } else if (e.host !== "*" && e.host !== url.host) return false;
-  if (e.port === "*") return true;
-  if (e.port === null) return url.port === (DEFAULT_PORTS[url.scheme] ?? "");
-  return e.port === url.port;
-}
-function requestedUrl(resource) {
-  let url;
-  try {
-    url = new URL(resource);
-  } catch {
-    return null;
-  }
-  const scheme = url.protocol.slice(0, -1);
-  if (!url.hostname) return null;
-  return { scheme, host: url.hostname.toLowerCase(), port: url.port || DEFAULT_PORTS[scheme] || "" };
-}
-function matches(kind, entry, resource) {
-  if (kind === "outbound-hosts") return hostMatches(entry, resource);
-  return entry === "*" || entry === resource;
-}
-function grantOf(capabilities, setName = DEFAULT_SET) {
-  if (capabilities !== null && capabilities !== void 0 && !Object.hasOwn(capabilities.sets, setName)) {
-    invalid(`the capability file has no set ${setName}; it has ${Object.keys(capabilities.sets).join(", ")}`);
-  }
-  const set = capabilities ? capabilities.sets[setName] : {};
-  const list = (member) => set[member] ?? [];
-  const allows = (kind, resource) => {
-    if (!CAPABILITY_KINDS.includes(kind)) fail("capabilities.kind", `unknown capability kind ${kind}; the kinds are ${CAPABILITY_KINDS.join(", ")}`);
-    if (typeof resource !== "string") return false;
-    const subject = kind === "outbound-hosts" ? requestedUrl(resource) : resource;
-    if (subject === null) return false;
-    return list(`allow-${kind}`).some((e) => matches(kind, e, subject)) && !list(`deny-${kind}`).some((e) => matches(kind, e, subject));
-  };
-  const name = capabilities ? setName : null;
-  return Object.freeze({
-    /** The set in force, or null when no capability file was given. */
-    set: name,
-    /** The members of that set (frozen), or null when no capability file was given (#283 compares the world with them). */
-    members: capabilities ? set : null,
-    allows,
-    /** Throws `CapabilityDeniedError` (`capabilities.<kind>`) unless `allows(kind, resource)`. */
-    assert(kind, resource) {
-      if (allows(kind, resource)) return;
-      throw new CapabilityDeniedError(
-        name === null ? `${kind} ${JSON.stringify(resource)} is denied: no capability file grants anything` : `${kind} ${JSON.stringify(resource)} is denied by capability set ${name}`,
-        { check: `capabilities.${kind}`, details: { kind, resource, set: name } }
-      );
-    },
-    /**
-     * Throws `CapabilityDeniedError` (`capabilities.import`) for a guest import
-     * the grant does not link. The world `hologram:guest/core-wasm@1` lists no
-     * imports, so no import names a capability kind and every import is denied.
-     */
-    linkImport(entry) {
-      throw new CapabilityDeniedError(
-        `guest import ${entry.module}.${entry.name} (${entry.kind}) is denied: the world hologram:guest/core-wasm@1 lists no imports, so no capability set can grant one`,
-        { check: "capabilities.import", details: { import: { module: entry.module, name: entry.name, kind: entry.kind }, set: name } }
-      );
-    }
-  });
-}
-var DEFAULT_SET, CAPABILITY_KINDS, ENTRY, MEMBERS, DEFAULT_PORTS, invalid, NO_CAPABILITIES;
-var init_capabilities = __esm({
-  "node_modules/prism-code/src/capabilities.mjs"() {
-    init_errors();
-    DEFAULT_SET = "default";
-    CAPABILITY_KINDS = Object.freeze(["outbound-hosts", "key-value-stores", "variables", "providers"]);
-    ENTRY = Object.freeze({
-      "outbound-hosts": /^([*]|[a-z][a-z0-9+.-]*):\/\/([*]|([*][.])?[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*)(:([*]|[0-9]{1,5}))?$/,
-      "key-value-stores": /^([*]|[a-z0-9][a-z0-9_-]*)$/,
-      variables: /^([*]|[a-z][a-z0-9_]*)$/,
-      providers: /^([*]|[a-z][a-z0-9-]*)$/
-    });
-    MEMBERS = CAPABILITY_KINDS.flatMap((kind) => [`allow-${kind}`, `deny-${kind}`]);
-    DEFAULT_PORTS = Object.freeze({ http: "80", https: "443", ws: "80", wss: "443" });
-    invalid = (message) => fail("capabilities.invalid", message);
-    NO_CAPABILITIES = grantOf(null);
-  }
-});
-
-// node_modules/prism-code/src/session.mjs
-var SESSION_CONTRACT, SESSION_EXPORTS, CHECKPOINT_CONTRACT, CHECKPOINT_EXPORTS;
-var init_session = __esm({
-  "node_modules/prism-code/src/session.mjs"() {
-    SESSION_CONTRACT = "hologram:guest/core-wasm@2";
-    SESSION_EXPORTS = Object.freeze(["holo_alloc", "holo_step", "memory"]);
-    CHECKPOINT_CONTRACT = "hologram:guest/core-wasm@3";
-    CHECKPOINT_EXPORTS = Object.freeze(["holo_alloc", "holo_restore", "holo_state", "holo_step", "memory"]);
-  }
-});
-
-// node_modules/prism-code/src/core.mjs
-async function compileGuest(wasmBytes, grant = NO_CAPABILITIES, contract = CORE_CONTRACT) {
-  let module;
-  try {
-    module = await WebAssembly.compile(wasmBytes);
-  } catch (error) {
-    fail("core.compile", `guest does not compile: ${error.message}`);
-  }
-  for (const entry of WebAssembly.Module.imports(module)) grant.linkImport(entry);
-  const exportNames = WebAssembly.Module.exports(module).map((e) => e.name).sort();
-  const expected = [...REQUIRED_EXPORTS[contract] ?? REQUIRED_EXPORTS[CORE_CONTRACT]].sort();
-  if (exportNames.length !== expected.length || exportNames.some((n, i) => n !== expected[i])) {
-    fail("core.exports", `guest exports ${JSON.stringify(exportNames)}, expected ${JSON.stringify(expected)}`);
-  }
-  return module;
-}
-function checkRequest(request, limits = {}) {
-  if (!(request instanceof Uint8Array)) fail("core.request", "request must be a Uint8Array");
-  if (limits.guestAllocation !== void 0 && request.length > limits.guestAllocation) {
-    fail("core.allocation", `request of ${request.length} bytes exceeds the guest allocation maximum ${limits.guestAllocation}`);
-  }
-}
-function instantiateGuest(module, imports = {}) {
-  return new WebAssembly.Instance(module, imports);
-}
-function runInstance(instance, request) {
-  const { exports } = instance;
-  const at = exports.holo_alloc(request.length) >>> 0;
-  new Uint8Array(exports.memory.buffer, at, request.length).set(request);
-  const packed = BigInt.asUintN(64, exports.holo_run(at, request.length));
-  const offset = Number(packed >> 32n);
-  const length = Number(packed & 0xffffffffn);
-  if (offset + length > exports.memory.buffer.byteLength) {
-    fail("core.response", `guest response ${offset}+${length} lies outside its memory`);
-  }
-  return new Uint8Array(exports.memory.buffer.slice(offset, offset + length));
-}
-function equalBytes(a, b) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-async function runAcceptance(vectors, dispatch) {
-  const failed = [];
-  let index = 0;
-  for (const vector of vectors) {
-    let actual;
-    try {
-      actual = await dispatch(vector.request);
-    } catch (error) {
-      failed.push({ index, request: vector.request, expected: vector.response, error });
-      index++;
-      continue;
-    }
-    if (!equalBytes(actual, vector.response)) {
-      failed.push({ index, request: vector.request, expected: vector.response, actual });
-    }
-    index++;
-  }
-  return { total: vectors.length, passed: vectors.length - failed.length, failed };
-}
-var CORE_CONTRACT, REQUIRED_EXPORTS;
-var init_core = __esm({
-  "node_modules/prism-code/src/core.mjs"() {
-    init_errors();
-    init_capabilities();
-    init_session();
-    CORE_CONTRACT = "hologram:guest/core-wasm@1";
-    REQUIRED_EXPORTS = Object.freeze({
-      [CORE_CONTRACT]: ["memory", "holo_alloc", "holo_run"],
-      [SESSION_CONTRACT]: [...SESSION_EXPORTS],
-      [CHECKPOINT_CONTRACT]: [...CHECKPOINT_EXPORTS]
-    });
-  }
-});
-
-// node_modules/prism-code/src/middleware.mjs
-function checkMiddleware(middleware) {
-  if (typeof middleware !== "function") fail("middleware.shape", "a middleware is a function (next, context) => handler");
-}
-function checkTags(tags) {
-  if (!Array.isArray(tags) || tags.some((t) => typeof t !== "string")) fail("middleware.shape", "tags must be an array of strings");
-  return [...tags];
-}
-function wrap(entry, next, context) {
-  return async (args) => {
-    let passed = {};
-    const inner = async (innerArgs) => {
-      try {
-        return await next(innerArgs);
-      } catch (error) {
-        passed = { error };
-        throw error;
-      }
-    };
-    try {
-      const handler = entry.middleware(inner, context);
-      if (typeof handler !== "function") fail("middleware.shape", `middleware ${entry.name ?? "(anonymous)"} did not return a handler`);
-      return await handler(args);
-    } catch (error) {
-      if (error instanceof PrismError || "error" in passed && passed.error === error) throw error;
-      const label = entry.name ?? "(anonymous)";
-      throw new MiddlewareError(`middleware ${label} at step ${entry.step} failed: ${error?.message ?? String(error)}`, {
-        details: { name: entry.name ?? null, step: entry.step, tags: [...entry.tags] },
-        cause: error
-      });
-    }
-  };
-}
-function createMiddlewareStack() {
-  return new MiddlewareStack();
-}
-var MIDDLEWARE_STEPS, PRIORITIES, RELATIONS, MiddlewareStack;
-var init_middleware = __esm({
-  "node_modules/prism-code/src/middleware.mjs"() {
-    init_errors();
-    MIDDLEWARE_STEPS = Object.freeze(["verify", "instantiate", "dispatch", "record"]);
-    PRIORITIES = ["high", "normal", "low"];
-    RELATIONS = ["before", "after"];
-    MiddlewareStack = class _MiddlewareStack {
-      #absolute = [];
-      #relative = [];
-      #named(name) {
-        return this.#absolute.find((e) => e.name === name) ?? this.#relative.find((e) => e.name === name);
-      }
-      #claim(name, override) {
-        if (name === void 0) return;
-        if (typeof name !== "string" || name === "") fail("middleware.shape", "a middleware name is a non-empty string");
-        if (!this.#named(name)) return;
-        if (!override) fail("middleware.name", `a middleware named ${name} is already on the stack; pass override: true to replace it`);
-        this.remove(name);
-      }
-      /** Add a middleware at a step: `{ step, name?, tags?, priority?: 'high' | 'normal' | 'low', override? }`. */
-      add(middleware, options = {}) {
-        checkMiddleware(middleware);
-        const { step, name, tags = [], priority = "normal", override = false } = options;
-        if (!MIDDLEWARE_STEPS.includes(step)) fail("middleware.step", `step must be one of ${MIDDLEWARE_STEPS.join(", ")}, not ${JSON.stringify(step)}`);
-        if (!PRIORITIES.includes(priority)) fail("middleware.shape", `priority must be one of ${PRIORITIES.join(", ")}`);
-        const entry = { middleware, step, name, tags: checkTags(tags), priority };
-        this.#claim(name, override);
-        this.#absolute.push(entry);
-        return this;
-      }
-      /**
-       * Add a middleware next to a named one, at that one's step:
-       * `{ relation: 'before' | 'after', toMiddleware, name?, tags?, override? }`.
-       * The target may be added later; it must be on the stack when a step runs.
-       */
-      addRelativeTo(middleware, options = {}) {
-        checkMiddleware(middleware);
-        const { relation, toMiddleware, name, tags = [], override = false } = options;
-        if (!RELATIONS.includes(relation)) fail("middleware.shape", `relation must be before or after, not ${JSON.stringify(relation)}`);
-        if (typeof toMiddleware !== "string") fail("middleware.shape", "toMiddleware names the middleware to sit next to");
-        const entry = { middleware, name, tags: checkTags(tags), relation, toMiddleware };
-        this.#claim(name, override);
-        this.#relative.push(entry);
-        return this;
-      }
-      /** Remove a middleware by name or by the function itself. Returns whether anything was removed. */
-      remove(nameOrMiddleware) {
-        const match = typeof nameOrMiddleware === "string" ? (e) => e.name === nameOrMiddleware : (e) => e.middleware === nameOrMiddleware;
-        const before = this.#absolute.length + this.#relative.length;
-        this.#absolute = this.#absolute.filter((e) => !match(e));
-        this.#relative = this.#relative.filter((e) => !match(e));
-        return this.#absolute.length + this.#relative.length !== before;
-      }
-      /** Remove every middleware carrying `tag`. Returns whether anything was removed. */
-      removeByTag(tag2) {
-        const before = this.#absolute.length + this.#relative.length;
-        this.#absolute = this.#absolute.filter((e) => !e.tags.includes(tag2));
-        this.#relative = this.#relative.filter((e) => !e.tags.includes(tag2));
-        return this.#absolute.length + this.#relative.length !== before;
-      }
-      /** Apply a `Pluggable`, an object with `applyToStack(stack)`. */
-      use(pluggable) {
-        if (!pluggable || typeof pluggable.applyToStack !== "function") fail("middleware.shape", "a pluggable has an applyToStack(stack) method");
-        pluggable.applyToStack(this);
-        return this;
-      }
-      /** A copy with the same entries; changing one stack leaves the other alone. */
-      clone() {
-        const copy = new _MiddlewareStack();
-        for (const e of this.#absolute) copy.add(e.middleware, { step: e.step, name: e.name, tags: e.tags, priority: e.priority });
-        for (const e of this.#relative) copy.addRelativeTo(e.middleware, { relation: e.relation, toMiddleware: e.toMiddleware, name: e.name, tags: e.tags });
-        return copy;
-      }
-      /** Every entry in the order it runs: by step, then outermost first. */
-      identify() {
-        return this.#ordered().map((e) => ({ step: e.step, name: e.name ?? null, tags: [...e.tags] }));
-      }
-      #ordered() {
-        const pending = /* @__PURE__ */ new Map();
-        for (const e of this.#relative) {
-          if (!pending.has(e.toMiddleware)) pending.set(e.toMiddleware, []);
-          pending.get(e.toMiddleware).push(e);
-        }
-        const placed = /* @__PURE__ */ new Set();
-        const expand2 = (entry, step) => {
-          const resolved = { ...entry, step };
-          placed.add(entry);
-          const around = entry.name === void 0 ? [] : pending.get(entry.name) ?? [];
-          const before = around.filter((e) => e.relation === "before").flatMap((e) => expand2(e, step));
-          const after = around.filter((e) => e.relation === "after").flatMap((e) => expand2(e, step));
-          return [...before, resolved, ...after];
-        };
-        const order = [];
-        for (const step of MIDDLEWARE_STEPS) {
-          const here = this.#absolute.filter((e) => e.step === step);
-          for (const priority of PRIORITIES) {
-            for (const e of here.filter((x) => x.priority === priority)) order.push(...expand2(e, step));
-          }
-        }
-        const stray = this.#relative.find((e) => !placed.has(e));
-        if (stray) {
-          fail("middleware.relative", `middleware ${stray.name ?? "(anonymous)"} is ${stray.relation} ${stray.toMiddleware}, which is not on the stack`);
-        }
-        return order;
-      }
-      /** The handler for one step: every middleware at that step around `terminal`. */
-      resolve(step, terminal, context = {}) {
-        if (!MIDDLEWARE_STEPS.includes(step)) fail("middleware.step", `step must be one of ${MIDDLEWARE_STEPS.join(", ")}, not ${JSON.stringify(step)}`);
-        const here = this.#ordered().filter((e) => e.step === step);
-        const stepContext = { ...context, step };
-        let handler = terminal;
-        for (let i = here.length - 1; i >= 0; i--) handler = wrap(here[i], handler, stepContext);
-        return handler;
-      }
-    };
-  }
-});
-
-// node_modules/prism-code/src/tracing.mjs
-function attributesBefore(step, args, context) {
-  const attributes = { "prism.step": step };
-  const app = context.application;
-  if (app?.name) attributes["prism.application.name"] = app.name;
-  if (app?.kind) attributes["prism.application.kind"] = app.kind;
-  if (args?.request instanceof Uint8Array) attributes["prism.request.size"] = args.request.length;
-  return attributes;
-}
-function attributesAfter(step, result) {
-  if (step === "verify" && result && typeof result === "object") {
-    return { "prism.verdict.level": result.level, "prism.verdict.passed": result.passed };
-  }
-  if ((step === "dispatch" || step === "record") && result instanceof Uint8Array) return { "prism.response.size": result.length };
-  return {};
-}
-function tracingMiddleware(tracer, step) {
-  return (next, context) => async (args) => tracer.startActiveSpan(`prism.${step}`, { kind: KIND_INTERNAL, attributes: attributesBefore(step, args, context) }, async (span) => {
-    try {
-      const result = await next(args);
-      span.setAttributes(attributesAfter(step, result));
-      return result;
-    } catch (error) {
-      span.recordException(error);
-      span.setStatus({ code: STATUS_ERROR, message: error?.message ?? String(error) });
-      if (error?.code) span.setAttribute("prism.error.code", error.code);
-      throw error;
-    } finally {
-      span.end();
-    }
-  });
-}
-function experimental_tracing({ tracer, steps = MIDDLEWARE_STEPS } = {}) {
-  if (!tracer || typeof tracer.startActiveSpan !== "function") {
-    fail("middleware.shape", "experimental_tracing needs a tracer with startActiveSpan, such as trace.getTracer() from @opentelemetry/api");
-  }
-  return Object.freeze({
-    applyToStack(stack) {
-      for (const step of steps) {
-        stack.add(tracingMiddleware(tracer, step), { step, name: `tracing.${step}`, tags: [TRACING_TAG], priority: "high" });
-      }
-    }
-  });
-}
-var STATUS_ERROR, KIND_INTERNAL, TRACING_TAG;
-var init_tracing = __esm({
-  "node_modules/prism-code/src/tracing.mjs"() {
-    init_middleware();
-    init_errors();
-    STATUS_ERROR = 2;
-    KIND_INTERNAL = 0;
-    TRACING_TAG = "tracing";
-  }
-});
-
-// src/host/verdantHoloHost.ts
-var enc2, dec, VerdantHoloHost;
-var init_verdantHoloHost = __esm({
-  "src/host/verdantHoloHost.ts"() {
-    init_archive();
-    init_core();
-    init_middleware();
-    init_tracing();
-    enc2 = new TextEncoder();
-    dec = new TextDecoder();
-    VerdantHoloHost = class {
-      constructor(bus) {
-        this.bus = bus;
-        this.guest = null;
-        this.snapshot = {
-          loaded: false,
-          verified: false,
-          address: null,
-          bytes: 0,
-          vectorCount: 0,
-          vectorsPassed: 0,
-          dispatchCount: 0,
-          refusalCount: 0,
-          loadError: null
-        };
-      }
-      getSnapshot() {
-        return this.snapshot;
-      }
-      isVerified() {
-        return this.snapshot.loaded && this.snapshot.verified && this.guest !== null;
-      }
-      /** Loads and verifies `verdant-ui.holo` from raw archive bytes (works in Node & Browser). */
-      async loadFromBytes(bytes) {
-        const loadSpan = this.bus.startSpan("holo.load", {
-          endpointKind: "prism",
-          endpointId: "verdant-ui-holo",
-          attributes: { "verdant.holo_bytes": bytes.byteLength }
-        });
-        const t0 = performance.now();
-        try {
-          const parsed = parseArchive(asBytes(bytes));
-          const sealOk = parsed.format >= 5 ? parsed.verification.seal !== false : parsed.verification.footer !== false;
-          if (!sealOk || parsed.verification.footer === false) {
-            throw new Error("refused: verdant-ui.holo integrity footer/seal verification failed");
-          }
-          const resolved = resolveArchive(parsed);
-          if (resolved.identities && resolved.identities.ok === false) {
-            throw new Error("refused: verdant-ui.holo identity verification failed");
-          }
-          const appDoc = resolved.modelDocument.application;
-          if (!appDoc) {
-            throw new Error("refused: verdant-ui.holo missing application document");
-          }
-          const wasmModule = await compileGuest(resolved.guest.content, void 0, CORE_CONTRACT);
-          const rawVectors = appDoc.acceptance_vectors ?? appDoc.acceptanceVectors ?? [];
-          const vectors = rawVectors.map((v) => ({
-            request: Uint8Array.from(v.request),
-            response: Uint8Array.from(v.response)
-          }));
-          const requestMaximum = Number(appDoc.request_maximum ?? appDoc.requestMaximum ?? 1024);
-          const verifySpan = this.bus.startSpan("holo.verify", {
-            endpointKind: "prism",
-            endpointId: "verdant-ui-holo",
-            parentContext: loadSpan.context
-          });
-          const acc = await runAcceptance(vectors, (req) => {
-            checkRequest(req, { request: requestMaximum, guestAllocation: requestMaximum * 16 });
-            return runInstance(instantiateGuest(wasmModule, {}), req);
-          });
-          const address = String(parsed.kappa ?? parsed.fingerprint ?? "verified");
-          const total = Number(acc?.total ?? vectors.length);
-          const passed = Number(acc?.passed ?? 0);
-          const ok = Boolean(acc && total > 0 && passed === total);
-          verifySpan.setAttributes({
-            "verdant.holo_address": address,
-            "verdant.holo_verified": ok,
-            "verdant.holo_vectors_total": total,
-            "verdant.holo_vectors_passed": passed
-          });
-          if (!ok) {
-            const msg = `refused: verdant-ui.holo failed acceptance verification (${passed}/${total})`;
-            verifySpan.end("error", msg);
-            throw new Error(msg);
-          }
-          verifySpan.end("ok");
-          const middleware = createMiddlewareStack();
-          middleware.use(
-            experimental_tracing({
-              tracer: this.bus.asOtelTracer({
-                endpointKind: "prism",
-                endpointId: "verdant-ui-holo"
-              }),
-              steps: ["dispatch"]
-            })
-          );
-          this.guest = {
-            name: String(appDoc.name ?? "verdant-ui"),
-            module: wasmModule,
-            requestMaximum: Number(appDoc.request_maximum ?? appDoc.requestMaximum ?? 1024),
-            middleware
-          };
-          this.snapshot = {
-            loaded: true,
-            verified: true,
-            address,
-            bytes: bytes.byteLength,
-            vectorCount: total,
-            vectorsPassed: passed,
-            dispatchCount: 0,
-            refusalCount: 0,
-            loadError: null
-          };
-          loadSpan.setAttributes({
-            "verdant.holo_address": address,
-            "verdant.holo_verified": true,
-            "verdant.holo_ms": Math.round(performance.now() - t0)
-          });
-          loadSpan.end("ok");
-          return this.snapshot;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          this.guest = null;
-          this.snapshot = {
-            ...this.snapshot,
-            loaded: false,
-            verified: false,
-            loadError: msg
-          };
-          loadSpan.end("error", msg);
-          throw err;
-        }
-      }
-      /** Fetches `./holos/verdant-ui.holo` relative to the current document (subpath-safe for GitHub Pages). */
-      async loadFromUrl(url = "./holos/verdant-ui.holo") {
-        const res = await fetch(url);
-        if (!res.ok) {
-          const msg = `refused: failed to fetch ${url} (HTTP ${res.status})`;
-          this.snapshot = { ...this.snapshot, loaded: false, verified: false, loadError: msg };
-          throw new Error(msg);
-        }
-        const buf = new Uint8Array(await res.arrayBuffer());
-        return this.loadFromBytes(buf);
-      }
-      async dispatchRaw(command) {
-        if (!this.guest || !this.snapshot.verified) {
-          throw new Error("refused: verdant-ui.holo is not loaded and verified");
-        }
-        const guest = this.guest;
-        const route = command.split("	").slice(0, 2).join(":");
-        const span = this.bus.startSpan("holo.dispatch", {
-          endpointKind: "prism",
-          endpointId: "verdant-ui-holo",
-          parentContext: this.bus.getActiveTraceContext(),
-          attributes: { "verdant.holo_route": route }
-        });
-        const t0 = performance.now();
-        try {
-          const request = enc2.encode(command);
-          checkRequest(request, { request: guest.requestMaximum, guestAllocation: guest.requestMaximum * 16 });
-          const outBytes = await this.bus.runWithTraceContext(span.context, async () => {
-            const instance = instantiateGuest(guest.module, {});
-            const runStep = guest.middleware.resolve(
-              "dispatch",
-              (args) => runInstance(args.instance, args.request),
-              { application: { name: guest.name, kind: "holo" } }
-            );
-            return await runStep({ instance, request });
-          });
-          const raw = dec.decode(outBytes);
-          const refused = raw.startsWith("refused:");
-          const latencyUs = Math.max(1, Math.round((performance.now() - t0) * 1e3));
-          this.snapshot = {
-            ...this.snapshot,
-            dispatchCount: this.snapshot.dispatchCount + 1,
-            refusalCount: this.snapshot.refusalCount + (refused ? 1 : 0)
-          };
-          span.setAttributes({
-            "verdant.holo_refused": refused,
-            "verdant.holo_latency_us": latencyUs
-          });
-          span.end("ok");
-          return { raw, refused, latencyUs };
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          span.end("error", msg);
-          throw err;
-        }
-      }
-      async dispatchConsent(consent, modelLoaded, storesHydrated, contextWarmed) {
-        const cmd = `verdant	consent	${consent}	${modelLoaded ? "1" : "0"}	${storesHydrated ? "1" : "0"}	${contextWarmed ? "1" : "0"}`;
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        if (refused) return { phase: "refused", unlocked: false, refused: true, raw };
-        const [phase, lock] = raw.split("	");
-        return {
-          phase: phase === "ready" ? "ready" : phase === "initializing" ? "initializing" : "consent",
-          unlocked: lock === "unlocked",
-          refused: false,
-          raw
-        };
-      }
-      async dispatchGrant(organ, capability, offlineMode, explicitDenied) {
-        const cmd = `verdant	grant	${organ}	${capability}	${offlineMode ? "1" : "0"}	${explicitDenied ? "1" : "0"}`;
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return {
-          allowed: !refused && raw.startsWith("allow	"),
-          refused,
-          reason: raw,
-          raw
-        };
-      }
-      async dispatchCompartment(ownerCompartment, activeCompartment, visibility) {
-        const cmd = `verdant	compartment	${ownerCompartment}	${activeCompartment}	${visibility}`;
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return {
-          visible: !refused && raw === "visible",
-          refused,
-          raw
-        };
-      }
-      async dispatchPart(partId, verb) {
-        const cmd = `verdant	part	${partId}	${verb}`;
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return {
-          ok: !refused && raw.startsWith("ok	"),
-          refused,
-          raw
-        };
-      }
-      async dispatchGuiTree() {
-        const { raw, refused } = await this.dispatchRaw("verdant	gui	tree");
-        const parts = !refused && raw.startsWith("tree	") ? raw.slice(5).split(",").filter(Boolean) : [];
-        return { parts, refused, raw };
-      }
-      async dispatchObserverPerceive() {
-        const { raw, refused } = await this.dispatchRaw("verdant	observer	perceive");
-        const parts = !refused && raw.startsWith("tree	") ? raw.slice(5).split(",").filter(Boolean) : [];
-        return { parts, refused, raw };
-      }
-      async dispatchCellTune(target) {
-        const { raw, refused } = await this.dispatchRaw(`verdant	cells	tune	${target}`);
-        return {
-          routed: !refused && raw.startsWith("routed	"),
-          target: !refused && raw.startsWith("routed	") ? raw.slice(7) : "",
-          refused,
-          raw
-        };
-      }
-      async dispatchTelemetryTraceparent(traceparent) {
-        const { raw, refused } = await this.dispatchRaw(`verdant	telemetry	traceparent	${traceparent}`);
-        return {
-          ok: !refused && raw === "ok	traceparent",
-          refused,
-          raw
-        };
-      }
-      async dispatchTelemetryTiming(startMs, endMs) {
-        const s = Math.max(0, Math.floor(startMs));
-        const e = Math.max(0, Math.floor(endMs));
-        const { raw, refused } = await this.dispatchRaw(`verdant	telemetry	timing	${s}	${e}`);
-        return {
-          ok: !refused && raw === "ok	timing",
-          refused,
-          raw
-        };
-      }
-      async verifyHostCarrier(prismId, carriers) {
-        const tail = carriers.length > 0 ? carriers.join("	") : "";
-        const { raw, refused } = await this.dispatchRaw(`verdant	instance	host	${prismId}	${tail}`);
-        return { ok: !refused && raw === "ok	host", refused, raw };
-      }
-      async verifyInstanceSync(originPrismId, peerPrismId) {
-        const { raw, refused } = await this.dispatchRaw(
-          `verdant	instance	sync	${originPrismId}	${peerPrismId}`
-        );
-        return { ok: !refused && raw === "ok	sync", refused, raw };
-      }
-      async verifyDataRead(ownerPrismId, readerPrismId, visibility) {
-        const { raw, refused } = await this.dispatchRaw(
-          `verdant	instance	read	${ownerPrismId}	${readerPrismId}	${visibility}`
-        );
-        return { ok: !refused && raw === "ok	read", refused, raw };
-      }
-      async verifyCatalogPublish(visibility, permission) {
-        const { raw, refused } = await this.dispatchRaw(
-          `verdant	instance	catalog	${visibility}	${permission}`
-        );
-        return { ok: !refused && raw === "ok	catalog", refused, raw };
-      }
-      async verifyPinUri(uri) {
-        const { raw, refused } = await this.dispatchRaw(`verdant	instance	pin	${uri}`);
-        return { ok: !refused && raw === "ok	pin", refused, raw };
-      }
-      async verifyContributorStanding(agentPrismId, maintainerPrismId, link) {
-        const { raw, refused } = await this.dispatchRaw(
-          `verdant	contributor	standing	${agentPrismId}	${maintainerPrismId}	${link}`
-        );
-        return { ok: !refused && raw === "ok	standing", refused, raw };
-      }
-      async verifyContributorApproval(viewerPrismId, agentPrismId, maintainerPrismId, link, blake3Digest2) {
-        const { raw, refused } = await this.dispatchRaw(
-          `verdant	contributor	approve	${viewerPrismId}	${agentPrismId}	${maintainerPrismId}	${link}	${blake3Digest2}`
-        );
-        return { enabled: !refused && raw === "enabled	grant,reject", refused, raw };
-      }
-      async verifyMirrorRelease(viewerPrismId, maintainerPrismId, gatesPassed, gatesFailed, semver) {
-        const { raw, refused } = await this.dispatchRaw(
-          `verdant	mirror	judge	${viewerPrismId}	${maintainerPrismId}	${Math.max(0, Math.floor(gatesPassed))}	${Math.max(0, Math.floor(gatesFailed))}	${semver}`
-        );
-        return { ok: !refused && raw === "ok	mirror	publish", refused, raw };
-      }
-      async verifyRelayMcpDelivery(params) {
-        const b = (v) => v ? "1" : "0";
-        const cmd = [
-          "verdant",
-          "relay",
-          "deliver",
-          Math.max(0, Math.floor(params.frames)),
-          Math.max(0, Math.floor(params.receivedFrames)),
-          Math.max(0, Math.floor(params.bytes)),
-          Math.max(0, Math.floor(params.receivedBytes)),
-          b(params.digestVerified),
-          b(params.utf8Verified),
-          b(params.envelopeVerified),
-          b(params.sessionVerified),
-          b(params.consentVerified),
-          params.agentPrismId,
-          params.maintainerPrismId,
-          params.link,
-          params.audience,
-          params.replay,
-          Math.max(0, Math.floor(params.skewMs)),
-          b(params.scopeGranted)
-        ].join("	");
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return { ok: !refused && raw === "ok	relay	admitted", refused, raw };
-      }
-      async dispatchGuiJourneys() {
-        const { raw, refused } = await this.dispatchRaw("verdant	gui	journeys");
-        const parts = !refused && raw.startsWith("journeys	") ? raw.slice(9).split(",").filter(Boolean) : [];
-        return { parts, refused, raw };
-      }
-      async dispatchGuiUsability(journey) {
-        const { raw, refused } = await this.dispatchRaw(`verdant	gui	usability	${journey}`);
-        return { ok: !refused && raw.startsWith("pass	iso9241-11	"), refused, raw };
-      }
-      async dispatchGuiDesign(activity = "cycle") {
-        const { raw, refused } = await this.dispatchRaw(`verdant	gui	design	${activity}`);
-        return { ok: !refused && (raw.startsWith("cycle	") || raw.startsWith("next	")), refused, raw };
-      }
-      async dispatchObserverJourney(participantPrismId, kind, journey) {
-        const { raw, refused } = await this.dispatchRaw(
-          `verdant	observer	journey	${participantPrismId}	${kind}	${journey}`
-        );
-        return { ok: !refused && raw === `observed	${kind}	${journey}`, refused, raw };
-      }
-      async verifyKernelAdmission(params) {
-        const b = (v) => v ? "1" : "0";
-        const cmd = [
-          "verdant",
-          "kernel",
-          "admit",
-          b(params.signed),
-          params.maintainer,
-          b(params.checksPassed),
-          b(params.isGenesis),
-          b(params.parentMatchesHead),
-          b(params.verifierMatchesRequired)
-        ].join("	");
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return { ok: !refused && raw === "ok	kernel	admitted", refused, raw };
-      }
-      async verifyStudioGenerate(admitted, probePassed) {
-        const cmd = `verdant	studio	generate	${admitted ? "1" : "0"}	${probePassed ? "1" : "0"}`;
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return { ok: !refused && raw === "ok	studio	generated", refused, raw };
-      }
-      async verifyStudioProposeGenerator(params) {
-        const b = (v) => v ? "1" : "0";
-        const cmd = [
-          "verdant",
-          "studio",
-          "propose-generator",
-          params.agentPrismId,
-          params.maintainerPrismId,
-          params.link,
-          b(params.hasCitation),
-          b(params.hasSchema),
-          b(params.hasProbe)
-        ].join("	");
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return { ok: !refused && raw === "ok	studio	proposed", refused, raw };
-      }
-      async verifyStudioPromote(params) {
-        const cmd = [
-          "verdant",
-          "studio",
-          "promote",
-          params.viewerPrismId,
-          params.maintainerPrismId,
-          params.blake3Digest,
-          params.checksPassed ? "1" : "0"
-        ].join("	");
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return { ok: !refused && raw === "ok	studio	promoted", refused, raw };
-      }
-      async verifyStudioCompose(partCount, unverifiedCount) {
-        const cmd = `verdant	studio	compose	${Math.max(0, Math.floor(partCount))}	${Math.max(0, Math.floor(unverifiedCount))}`;
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return { ok: !refused && raw === "ok	studio	composed", refused, raw };
-      }
-      async verifyCatalogPin(params) {
-        const b = (v) => v ? "1" : "0";
-        const cmd = [
-          "verdant",
-          "studio",
-          "catalog-pin",
-          b(params.hasUnknownOrCarrier),
-          b(params.kernelMatchesCurrent),
-          b(params.kernelIsShared),
-          b(params.hasDupOrKernelEntry)
-        ].join("	");
-        const { raw, refused } = await this.dispatchRaw(cmd);
-        return { ok: !refused && raw === "ok	studio	catalog-pin", refused, raw };
       }
     };
   }
@@ -4191,659 +1044,462 @@ var init_verdantAccessControl = __esm({
   }
 });
 
-// src/engine/verdantReleaseDeployer.ts
-function isNonEmptyString(value) {
-  return typeof value === "string" && value.trim().length > 0;
-}
-function projectTargetDeployment(identity, observations) {
-  if (!isNonEmptyString(identity.releasePin) || !isNonEmptyString(identity.attempt) || !isNonEmptyString(identity.target)) {
-    throw new Error("Missing deployment target identity");
+// src/engine/verdantOpenTransport.ts
+var BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+var BASE32_LOOKUP = new Map(
+  Array.from(BASE32_ALPHABET).map((ch, idx) => [ch, idx])
+);
+var MULTICODEC_RAW = 85;
+function encodeVarint(n) {
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`refused: invalid unsigned varint ${n}`);
   }
-  const matching = observations.filter(
-    (o) => o.releasePin === identity.releasePin && o.attempt === identity.attempt && o.target === identity.target
+  const out = [];
+  let v = n;
+  while (v >= 128) {
+    out.push(v & 127 | 128);
+    v = Math.floor(v / 128);
+  }
+  out.push(v);
+  return new Uint8Array(out);
+}
+function decodeVarint(bytes, offset) {
+  let value = 0;
+  let shift = 1;
+  let pos = offset;
+  while (pos < bytes.byteLength) {
+    const b = bytes[pos++];
+    value += (b & 127) * shift;
+    if ((b & 128) === 0) {
+      return { value, nextOffset: pos };
+    }
+    shift *= 128;
+    if (shift > Number.MAX_SAFE_INTEGER) {
+      throw new Error("refused: varint overflow");
+    }
+  }
+  throw new Error("refused: truncated varint");
+}
+function base32EncodeLower(bytes) {
+  let out = "";
+  let bits = 0;
+  let buffer = 0;
+  for (let i = 0; i < bytes.byteLength; i++) {
+    buffer = buffer << 8 | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[buffer >>> bits & 31];
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[buffer << 5 - bits & 31];
+  }
+  return out;
+}
+function base32DecodeLower(str2) {
+  const out = [];
+  let bits = 0;
+  let buffer = 0;
+  for (let i = 0; i < str2.length; i++) {
+    const val = BASE32_LOOKUP.get(str2[i]);
+    if (val === void 0) {
+      throw new Error(`refused: invalid base32 character "${str2[i]}"`);
+    }
+    buffer = buffer << 5 | val;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push(buffer >>> bits & 255);
+    }
+  }
+  return new Uint8Array(out);
+}
+function concatBytes(parts) {
+  const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) {
+    out.set(p, pos);
+    pos += p.byteLength;
+  }
+  return out;
+}
+async function publishIpnsRecordDelegated(routingBaseUrl, ipnsName, signedRecordBytes, fetchImpl = globalThis.fetch.bind(globalThis)) {
+  const base = routingBaseUrl.replace(/\/+$/, "");
+  const url = `${base}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
+  const bodyBuf = signedRecordBytes.buffer.slice(
+    signedRecordBytes.byteOffset,
+    signedRecordBytes.byteOffset + signedRecordBytes.byteLength
   );
-  if (matching.length === 0) return "awaiting-evidence";
-  if (matching.some((o) => !Number.isSafeInteger(o.ordinal) || o.ordinal < 0)) {
-    return "unresolved";
-  }
-  const latest = matching.reduce((max, o) => Math.max(max, o.ordinal), 0);
-  const states = new Set(matching.filter((o) => o.ordinal === latest).map((o) => o.state));
-  if (states.size !== 1) return "unresolved";
-  const [state] = states;
-  return VALID_TARGET_STATES.has(state) ? state : "unresolved";
-}
-function summarizeReleaseDeployment(params) {
-  const optionalTargets = params.optionalTargets ?? [];
-  const allTargets = Array.from(/* @__PURE__ */ new Set([...params.requiredTargets, ...optionalTargets]));
-  const targets = {};
-  const liveTargets = [];
-  const degradedOptionalTargets = [];
-  const haltedRequiredTargets = [];
-  let anyUnresolved = false;
-  let anyRequiredPending = false;
-  for (const target of allTargets) {
-    const state = projectTargetDeployment(
-      { releasePin: params.releasePin, attempt: params.attempt, target },
-      params.observations
-    );
-    targets[target] = state;
-    const isRequired = params.requiredTargets.includes(target);
-    if (state === "unresolved") {
-      anyUnresolved = true;
-      continue;
-    }
-    if (state === "verified" || state === "deployed") {
-      liveTargets.push(target);
-      continue;
-    }
-    if (state === "failed" || state === "refused" || state === "rolled-back") {
-      if (isRequired) {
-        haltedRequiredTargets.push(target);
-      } else {
-        degradedOptionalTargets.push(target);
-      }
-      continue;
-    }
-    if (isRequired) {
-      anyRequiredPending = true;
-    }
-  }
-  let overall;
-  if (anyUnresolved) {
-    overall = "unresolved";
-  } else if (haltedRequiredTargets.length > 0) {
-    overall = "halted";
-  } else if (anyRequiredPending) {
-    overall = "pending";
-  } else if (degradedOptionalTargets.length > 0) {
-    overall = "degraded";
-  } else {
-    overall = "live";
-  }
-  return {
-    releasePin: params.releasePin,
-    attempt: params.attempt,
-    overall,
-    targets,
-    liveTargets,
-    degradedOptionalTargets,
-    haltedRequiredTargets
-  };
-}
-async function createReleasePin(params) {
-  if (params.qa.gatesFailed > 0 || params.qa.gatesPassed <= 0 || !params.qa.ratchetPassed) {
-    throw new Error(
-      `refused: cannot cut Verdant Release Pin with incomplete QA (passed=${params.qa.gatesPassed}, failed=${params.qa.gatesFailed}, ratchet=${params.qa.ratchetPassed})`
-    );
-  }
-  const validatedBundle = parseLiveBundleManifest({
-    ...params.bundle,
-    schema: LIVE_BUNDLE_SCHEMA
+  const res = await fetchImpl(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
+    body: bodyBuf
   });
-  const unsigned = {
-    schema: RELEASE_PIN_SCHEMA,
-    version: params.version,
-    rev: params.rev,
-    commit: params.commit,
-    issuedAt: params.issuedAt ?? (/* @__PURE__ */ new Date()).toISOString(),
-    issuerPrismId: params.issuerPrismId,
-    stage: params.stage,
-    qa: params.qa,
-    bundle: validatedBundle,
-    ...params.blankFrameCar ? { blankFrameCar: params.blankFrameCar } : {},
-    targets: [...params.targets]
+  if (!res.ok) {
+    throw new Error(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`);
+  }
+}
+var textEncoder = new TextEncoder();
+var MULTICODEC_LIBP2P_KEY = 114;
+var MULTIHASH_IDENTITY = 0;
+function pbVarintField(fieldNumber, value) {
+  const tag2 = encodeVarint(fieldNumber << 3 | 0);
+  const v = typeof value === "bigint" ? encodeBigVarint(value) : encodeVarint(value);
+  return concatBytes([tag2, v]);
+}
+function pbBytesField(fieldNumber, payload) {
+  return concatBytes([encodeVarint(fieldNumber << 3 | 2), encodeVarint(payload.byteLength), payload]);
+}
+function encodeBigVarint(value) {
+  if (value < 0n) throw new Error("refused: negative bigint varint");
+  const out = [];
+  let v = value;
+  while (v >= 0x80n) {
+    out.push(Number(v & 0x7fn | 0x80n));
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return new Uint8Array(out);
+}
+function encodeCborBigUint(major, value) {
+  const v = typeof value === "bigint" ? value : BigInt(value);
+  if (v < 24n) return new Uint8Array([major << 5 | Number(v)]);
+  if (v < 256n) return new Uint8Array([major << 5 | 24, Number(v)]);
+  if (v < 65536n) {
+    const b2 = new Uint8Array(3);
+    b2[0] = major << 5 | 25;
+    new DataView(b2.buffer).setUint16(1, Number(v), false);
+    return b2;
+  }
+  if (v < 0x100000000n) {
+    const b2 = new Uint8Array(5);
+    b2[0] = major << 5 | 26;
+    new DataView(b2.buffer).setUint32(1, Number(v), false);
+    return b2;
+  }
+  const b = new Uint8Array(9);
+  b[0] = major << 5 | 27;
+  new DataView(b.buffer).setBigUint64(1, v, false);
+  return b;
+}
+function encodeCborText(s) {
+  const b = textEncoder.encode(s);
+  return concatBytes([encodeCborBigUint(3, b.byteLength), b]);
+}
+function encodeCborBytes(b) {
+  return concatBytes([encodeCborBigUint(2, b.byteLength), b]);
+}
+function encodeIdentityCidV1(bytes) {
+  if (bytes.byteLength > 8192) {
+    throw new Error(`refused: identity CID payload ${bytes.byteLength} exceeds 8192-byte limit`);
+  }
+  const cidBytes = concatBytes([
+    new Uint8Array([1, MULTICODEC_RAW, MULTIHASH_IDENTITY]),
+    encodeVarint(bytes.byteLength),
+    bytes
+  ]);
+  return `b${base32EncodeLower(cidBytes)}`;
+}
+function decodeIdentityCidV1(cid) {
+  const clean = cid.trim();
+  if (!clean.startsWith("b")) throw new Error("refused: identity CID must be base32lower");
+  const raw = base32DecodeLower(clean.slice(1));
+  if (raw.byteLength < 4 || raw[0] !== 1 || raw[1] !== MULTICODEC_RAW || raw[2] !== MULTIHASH_IDENTITY) {
+    throw new Error("refused: not a CIDv1 raw+identity CID");
+  }
+  const len = decodeVarint(raw, 3);
+  const start = len.nextOffset;
+  if (start + len.value !== raw.byteLength) {
+    throw new Error("refused: identity CID length mismatch");
+  }
+  return raw.slice(start);
+}
+function base36DecodeLower(str2) {
+  const clean = str2.toLowerCase();
+  let val = 0n;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean.charCodeAt(i);
+    let digit = -1;
+    if (ch >= 48 && ch <= 57) digit = ch - 48;
+    else if (ch >= 97 && ch <= 122) digit = ch - 87;
+    if (digit < 0 || digit >= 36) throw new Error("refused: invalid base36 character");
+    val = val * 36n + BigInt(digit);
+  }
+  const hex3 = val === 0n ? "00" : val.toString(16);
+  const padded = hex3.length % 2 === 1 ? `0${hex3}` : hex3;
+  const out = new Uint8Array(padded.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(padded.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+function base36EncodeLower(bytes) {
+  let val = 0n;
+  for (let i = 0; i < bytes.length; i++) {
+    val = val << 8n | BigInt(bytes[i]);
+  }
+  return val.toString(36);
+}
+function deriveEd25519IpnsName(rawPublicKey32, encoding = "base36") {
+  if (rawPublicKey32.byteLength !== 32) {
+    throw new Error("refused: Ed25519 raw public key must be 32 bytes");
+  }
+  const pbPub = concatBytes([pbVarintField(1, 1), pbBytesField(2, rawPublicKey32)]);
+  const cidBytes = concatBytes([
+    new Uint8Array([1, MULTICODEC_LIBP2P_KEY, MULTIHASH_IDENTITY]),
+    encodeVarint(pbPub.byteLength),
+    pbPub
+  ]);
+  return encoding === "base36" ? `k${base36EncodeLower(cidBytes)}` : `b${base32EncodeLower(cidBytes)}`;
+}
+function extractEd25519PubKeyFromIpnsName(ipnsName) {
+  const clean = ipnsName.trim();
+  let raw;
+  if (clean.startsWith("k")) {
+    raw = base36DecodeLower(clean.slice(1));
+  } else if (clean.startsWith("b")) {
+    raw = base32DecodeLower(clean.slice(1));
+  } else {
+    throw new Error("refused: IPNS CIDv1 name must start with k (base36) or b (base32lower)");
+  }
+  if (raw.byteLength < 40 || raw[0] !== 1 || raw[1] !== MULTICODEC_LIBP2P_KEY || raw[2] !== MULTIHASH_IDENTITY) {
+    throw new Error("refused: IPNS name is not an Ed25519 identity libp2p-key CIDv1");
+  }
+  const len = decodeVarint(raw, 3);
+  const pb = raw.subarray(len.nextOffset, len.nextOffset + len.value);
+  if (pb.byteLength !== 36 || pb[0] !== 8 || pb[1] !== 1 || pb[2] !== 18 || pb[3] !== 32) {
+    throw new Error("refused: unexpected libp2p Ed25519 PublicKey protobuf layout");
+  }
+  return pb.slice(4, 36);
+}
+async function createEd25519IpnsKeypair() {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
+  const kp = await subtle2.generateKey("Ed25519", true, ["sign", "verify"]);
+  const rawPub = new Uint8Array(await subtle2.exportKey("raw", kp.publicKey));
+  const publicKeyJwk = await subtle2.exportKey("jwk", kp.publicKey);
+  const privateKeyJwk = await subtle2.exportKey("jwk", kp.privateKey);
+  return {
+    schema: "verdant/ipns-ed25519-key/1",
+    ipnsName: deriveEd25519IpnsName(rawPub),
+    publicKeyJwk,
+    privateKeyJwk
   };
-  const digestBytes = new Uint8Array(
-    await globalThis.crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(canonicalJson2(unsigned))
+}
+async function createSignedIpnsV2Record(opts) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
+  const key = await subtle2.importKey("jwk", opts.privateKeyJwk, "Ed25519", false, ["sign"]);
+  const now = opts.nowMs ?? Date.now();
+  const validityIso = new Date(now + (opts.validityMs ?? 24 * 36e5)).toISOString().replace("Z", "000000Z");
+  const valueBuf = textEncoder.encode(opts.value);
+  const validityBuf = textEncoder.encode(validityIso);
+  const seq = BigInt(opts.sequence);
+  const ttlNs = BigInt(Math.max(1e3, opts.ttlMs ?? 3e5)) * 1000000n;
+  const cborData = concatBytes([
+    encodeCborBigUint(5, 5),
+    encodeCborText("TTL"),
+    encodeCborBigUint(0, ttlNs),
+    encodeCborText("Value"),
+    encodeCborBytes(valueBuf),
+    encodeCborText("Sequence"),
+    encodeCborBigUint(0, seq),
+    encodeCborText("Validity"),
+    encodeCborBytes(validityBuf),
+    encodeCborText("ValidityType"),
+    encodeCborBigUint(0, 0)
+  ]);
+  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
+  const sigBuf = new Uint8Array(
+    await subtle2.sign(
+      "Ed25519",
+      key,
+      sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
     )
   );
-  const pinHash = Array.from(digestBytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return {
-    ...unsigned,
-    pinId: `vrel-${pinHash.slice(0, 16)}`
+  if (opts.v2Only) {
+    return concatBytes([pbBytesField(8, sigBuf), pbBytesField(9, cborData)]);
+  }
+  return concatBytes([
+    pbBytesField(1, valueBuf),
+    pbVarintField(3, 0),
+    pbBytesField(4, validityBuf),
+    pbVarintField(5, seq),
+    pbVarintField(6, ttlNs),
+    pbBytesField(8, sigBuf),
+    pbBytesField(9, cborData)
+  ]);
+}
+function decodeCborMap(bytes) {
+  let pos = 0;
+  const readLen = (additional) => {
+    if (additional < 24) return additional;
+    if (additional === 24) return bytes[pos++];
+    if (additional === 25) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 2).getUint16(0, false);
+      pos += 2;
+      return v;
+    }
+    if (additional === 26) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 4).getUint32(0, false);
+      pos += 4;
+      return v;
+    }
+    if (additional === 27) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 8).getBigUint64(0, false);
+      pos += 8;
+      return Number(v);
+    }
+    throw new Error(`refused: unsupported CBOR length info ${additional}`);
   };
-}
-var RELEASE_PIN_SCHEMA, VALID_TARGET_STATES;
-var init_verdantReleaseDeployer = __esm({
-  "src/engine/verdantReleaseDeployer.ts"() {
-    init_studioGeneratorCatalog();
-    init_verdantLiveUpdater();
-    RELEASE_PIN_SCHEMA = "verdant/release-pin/1";
-    VALID_TARGET_STATES = /* @__PURE__ */ new Set([
-      "staged",
-      "deployed",
-      "verified",
-      "rolled-back",
-      "failed",
-      "refused"
-    ]);
-  }
-});
-
-// scripts/entry-module.ts
-import { basename, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-function isEntryModule(importMetaUrl, ...names) {
-  const argv1 = process.argv[1];
-  if (argv1 === void 0) return false;
-  if (resolve(argv1) !== resolve(fileURLToPath(importMetaUrl))) return false;
-  const base = basename(argv1).replace(/\.(ts|mts|js|mjs)$/, "");
-  return names.some((n) => typeof n === "string" ? n === base : n.test(base));
-}
-var init_entry_module = __esm({
-  "scripts/entry-module.ts"() {
-  }
-});
-
-// scripts/verdant-mcp-release.ts
-function uiReleaseDigestOf(version, commit, mcpSha256) {
-  return `verdantui-v${version}@${commit}${mcpSha256 ? `+mcp.sha256-${mcpSha256}` : ""}`;
-}
-function parseReleaseDigest(digest) {
-  const m = /^verdantui-v([0-9A-Za-z.+-]+?)@([0-9a-f]{40})(?:\+mcp\.sha256-([0-9a-f]{64}))?$/.exec(digest);
-  return m ? { version: m[1], commit: m[2], mcpSha256: m[3] ?? null } : null;
-}
-async function verifyOwnerGrant(ev, owners, expectedDigest) {
-  if (ev?.schema !== "verdant/thread-event/1") return { ok: false, reason: "not a thread event" };
-  if (ev.kind !== "approval" && ev.kind !== "decision") return { ok: false, reason: "not an approval" };
-  if (ev.data?.decision !== "grant") return { ok: false, reason: "not a grant" };
-  if (ev.data?.proposalDigest !== expectedDigest) {
-    return { ok: false, reason: `grant names ${String(ev.data?.proposalDigest)}, expected ${expectedDigest}` };
-  }
-  const owner = owners.find(
-    (o) => o.publicKeyXY[0] === ev.publicKeyJwk?.x && o.publicKeyXY[1] === ev.publicKeyJwk?.y
-  );
-  if (!owner) return { ok: false, reason: `${ev.senderPrismId} did not sign with a release steward key` };
-  const unsigned = {
-    schema: ev.schema,
-    threadId: ev.threadId,
-    kind: ev.kind,
-    at: ev.at,
-    senderPrismId: ev.senderPrismId,
-    senderKind: ev.senderKind,
-    mlsEpoch: ev.mlsEpoch,
-    body: ev.body,
-    ...ev.data !== void 0 ? { data: ev.data } : {}
+  const readVal = () => {
+    const hdr = bytes[pos++];
+    const major = hdr >>> 5;
+    const info = hdr & 31;
+    if (major === 0) return readLen(info);
+    if (major === 1) return -1 - readLen(info);
+    if (major === 2) {
+      const len = readLen(info);
+      const slice = bytes.slice(pos, pos + len);
+      pos += len;
+      return slice;
+    }
+    if (major === 3) {
+      const len = readLen(info);
+      const text = new TextDecoder().decode(bytes.subarray(pos, pos + len));
+      pos += len;
+      return text;
+    }
+    if (major === 4) {
+      const len = readLen(info);
+      const arr = [];
+      for (let i = 0; i < len; i++) arr.push(readVal());
+      return arr;
+    }
+    if (major === 5) {
+      const len = readLen(info);
+      const obj = {};
+      for (let i = 0; i < len; i++) {
+        const k = String(readVal());
+        obj[k] = readVal();
+      }
+      return obj;
+    }
+    throw new Error(`refused: unsupported CBOR major type ${major}`);
   };
-  const digest = `blake3:${blake3(te12.encode(jcs(unsigned)))}`;
-  if (ev.digest !== digest) return { ok: false, reason: "digest mismatch" };
-  if (ev.id !== `evt-${digest.slice(7, 19)}`) return { ok: false, reason: "id mismatch" };
-  const hex3 = ev.signatureHex ?? "";
-  if (!/^[0-9a-f]{128}$/i.test(hex3)) return { ok: false, reason: "malformed signature" };
-  const sig = new Uint8Array(hex3.match(/../g).map((h) => parseInt(h, 16)));
-  const key = await globalThis.crypto.subtle.importKey(
-    "jwk",
-    { kty: "EC", crv: "P-256", x: owner.publicKeyXY[0], y: owner.publicKeyXY[1], ext: true },
-    { name: "ECDSA", namedCurve: "P-256" },
+  const parsed = readVal();
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("refused: IPNS V2 CBOR data must be a map");
+  }
+  return parsed;
+}
+async function verifyAndDecodeIpnsV2Record(ipnsName, recordBytes) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) return { ok: false, reason: "WebCrypto unavailable", ipnsName };
+  let rawPub;
+  try {
+    rawPub = extractEd25519PubKeyFromIpnsName(ipnsName);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : "invalid IPNS name", ipnsName };
+  }
+  let pos = 0;
+  let valueBytes = null;
+  let validityBytes = null;
+  let seq = 0;
+  let sigV2 = null;
+  let cborData = null;
+  try {
+    while (pos < recordBytes.byteLength) {
+      const tag2 = decodeVarint(recordBytes, pos);
+      pos = tag2.nextOffset;
+      const fieldNum = tag2.value >>> 3;
+      const wireType = tag2.value & 7;
+      if (wireType === 0) {
+        let val = 0n;
+        let shift = 0n;
+        while (pos < recordBytes.byteLength) {
+          const b = recordBytes[pos++];
+          val |= BigInt(b & 127) << shift;
+          if ((b & 128) === 0) break;
+          shift += 7n;
+        }
+        if (fieldNum === 5) seq = Number(val);
+      } else if (wireType === 2) {
+        const len = decodeVarint(recordBytes, pos);
+        pos = len.nextOffset;
+        if (pos + len.value > recordBytes.byteLength) {
+          return { ok: false, reason: "truncated protobuf field", ipnsName };
+        }
+        const slice = recordBytes.subarray(pos, pos + len.value);
+        pos += len.value;
+        if (fieldNum === 1) valueBytes = slice;
+        else if (fieldNum === 4) validityBytes = slice;
+        else if (fieldNum === 8) sigV2 = slice;
+        else if (fieldNum === 9) cborData = slice;
+      } else {
+        return { ok: false, reason: `unsupported protobuf wire type ${wireType}`, ipnsName };
+      }
+    }
+  } catch {
+    return { ok: false, reason: "malformed IPNS protobuf", ipnsName };
+  }
+  if (!sigV2 || !cborData) {
+    return { ok: false, reason: "missing required IPNS V2 fields (signatureV2, data)", ipnsName };
+  }
+  const pubKey = await subtle2.importKey(
+    "raw",
+    rawPub.buffer.slice(rawPub.byteOffset, rawPub.byteOffset + rawPub.byteLength),
+    "Ed25519",
     false,
     ["verify"]
   );
-  const valid = await globalThis.crypto.subtle.verify(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    sig,
-    te12.encode(jcs({ ...unsigned, digest: ev.digest }))
+  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
+  const valid = await subtle2.verify(
+    "Ed25519",
+    pubKey,
+    sigV2.buffer.slice(sigV2.byteOffset, sigV2.byteOffset + sigV2.byteLength),
+    sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
   );
-  return valid ? { ok: true } : { ok: false, reason: "invalid signature" };
-}
-var MCP_GRANT_PATH, te12;
-var init_verdant_mcp_release = __esm({
-  "scripts/verdant-mcp-release.ts"() {
-    init_history_envelope();
-    MCP_GRANT_PATH = "mcp/release-grant.json";
-    te12 = new TextEncoder();
+  if (!valid) {
+    return { ok: false, reason: "IPNS V2 Ed25519 signature invalid", ipnsName };
   }
-});
-
-// scripts/release-ledger.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, readdirSync as readdirSync3, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join4 } from "node:path";
-function readJson(path) {
+  let cborMap;
   try {
-    return JSON.parse(readFileSync4(path, "utf8"));
-  } catch {
-    return null;
+    cborMap = decodeCborMap(cborData);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : "malformed IPNS V2 CBOR data", ipnsName };
   }
-}
-function finalTargetStates(receipts) {
-  const last = /* @__PURE__ */ new Map();
-  for (const r of receipts) {
-    const prev = last.get(r.target);
-    if (!prev || r.ordinal >= prev.ordinal) {
-      last.set(r.target, { target: r.target, state: r.state, ordinal: r.ordinal, ...r.reason ? { reason: r.reason } : {} });
-    }
+  const cborVal = cborMap.Value;
+  const effectiveValueBytes = cborVal instanceof Uint8Array ? cborVal : typeof cborVal === "string" ? textEncoder.encode(cborVal) : valueBytes;
+  if (!effectiveValueBytes) {
+    return { ok: false, reason: "missing Value in IPNS V2 record", ipnsName };
   }
-  return [...last.values()].map(({ ordinal: _o, ...t }) => t);
-}
-function withRequired(targets, required) {
-  const req = required ? new Set(required) : null;
-  return targets.map((t) => ({ ...t, required: req ? req.has(t.target) : !DEFAULT_OPTIONAL_TARGETS.has(t.target) }));
-}
-function grantedMcpSha256(grant) {
-  const digest = String(grant?.data?.proposalDigest ?? "");
-  return /\+mcp\.sha256-([0-9a-f]{64})$/.exec(digest)?.[1] ?? null;
-}
-function buildReleaseLedger(releasesDir) {
-  const entries = [];
-  if (existsSync4(releasesDir)) {
-    for (const f of readdirSync3(releasesDir)) {
-      const m = /^(vrel-[0-9a-f]+)\.json$/.exec(f);
-      if (!m) continue;
-      const pin = readJson(join4(releasesDir, f));
-      if (!pin?.version) continue;
-      const rec = readJson(join4(releasesDir, `${m[1]}-receipts.json`));
-      const grant = readJson(join4(releasesDir, `${m[1]}-grant.json`));
-      entries.push({
-        version: pin.version,
-        pin: m[1],
-        rev: pin.rev,
-        commit: pin.commit,
-        issuedAt: pin.issuedAt,
-        stage: pin.stage,
-        gatesPassed: pin.qa?.gatesPassed ?? 0,
-        gatesFailed: pin.qa?.gatesFailed ?? 0,
-        gates: pin.qa?.gates ?? null,
-        mcpSha256: pin.mcpSha256 ?? grantedMcpSha256(grant),
-        grant: null,
-        targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
-        overall: rec?.summary?.overall ?? null
-      });
-    }
-  }
-  entries.sort((a, b) => a.issuedAt < b.issuedAt ? 1 : a.issuedAt > b.issuedAt ? -1 : 0);
-  return { schema: RELEASE_LEDGER_SCHEMA, releases: entries };
-}
-function writeReleaseLedger(releasesDir, distDir) {
-  const ledger = buildReleaseLedger(releasesDir);
-  mkdirSync4(join4(distDir, "releases"), { recursive: true });
-  writeFileSync4(join4(distDir, RELEASE_LEDGER_PATH), `${JSON.stringify(ledger, null, 2)}
-`);
-  return ledger;
-}
-var RELEASE_LEDGER_SCHEMA, RELEASE_LEDGER_PATH, RELEASE_RECEIPTS_SCHEMA, DEFAULT_OPTIONAL_TARGETS;
-var init_release_ledger = __esm({
-  "scripts/release-ledger.ts"() {
-    RELEASE_LEDGER_SCHEMA = "verdant-ui/release-ledger/1";
-    RELEASE_LEDGER_PATH = "releases/ledger.json";
-    RELEASE_RECEIPTS_SCHEMA = "verdant-ui/release-receipts/1";
-    DEFAULT_OPTIONAL_TARGETS = /* @__PURE__ */ new Set(["github-mirror", "archive-tier", "ipfs-gateway"]);
-  }
-});
-
-// scripts/mirror-publish.ts
-var mirror_publish_exports = {};
-__export(mirror_publish_exports, {
-  MIRROR_LOCAL_GATES: () => MIRROR_LOCAL_GATES,
-  MIRROR_PAGES_URL: () => MIRROR_PAGES_URL,
-  RELEASE_GENERATED_PATHS: () => RELEASE_GENERATED_PATHS,
-  dirtyPaths: () => dirtyPaths,
-  judgeMirrorPublish: () => judgeMirrorPublish,
-  onlyGeneratedDirty: () => onlyGeneratedDirty,
-  verifyMirrorServes: () => verifyMirrorServes
-});
-import { execSync } from "node:child_process";
-import { cpSync, existsSync as existsSync5, mkdirSync as mkdirSync5, readdirSync as readdirSync4, readFileSync as readFileSync5, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join5, resolve as resolve4 } from "node:path";
-function dirtyPaths(cwd) {
-  return execSync("git status --porcelain", { cwd, encoding: "utf8" }).split("\n").map((l) => l.slice(3).trim()).filter(Boolean);
-}
-function onlyGeneratedDirty(paths) {
-  return paths.every((p) => RELEASE_GENERATED_PATHS.includes(p));
-}
-async function verifyMirrorServes(expectedRev, opts = {}) {
-  const url = new URL("live-bundle.json", opts.url ?? MIRROR_PAGES_URL);
-  const deadline = Date.now() + (opts.timeoutMs ?? 6e5);
-  let seenRev = null;
-  while (Date.now() < deadline) {
+  const cborSeq = typeof cborMap.Sequence === "number" ? cborMap.Sequence : seq;
+  const cborValidity = cborMap.Validity;
+  const validity = cborValidity instanceof Uint8Array ? new TextDecoder().decode(cborValidity) : typeof cborValidity === "string" ? cborValidity : validityBytes ? new TextDecoder().decode(validityBytes) : void 0;
+  const value = new TextDecoder().decode(effectiveValueBytes);
+  let embeddedBytes;
+  if (value.startsWith("/ipfs/bafkq")) {
     try {
-      url.searchParams.set("verify", String(Date.now()));
-      const resp = await fetch(url, { headers: { "cache-control": "no-cache" } });
-      if (resp.ok) {
-        seenRev = String((await resp.json()).rev ?? "");
-        if (seenRev === expectedRev) return { ok: true, seenRev };
-      }
+      embeddedBytes = decodeIdentityCidV1(value.slice("/ipfs/".length));
     } catch {
+      return { ok: false, reason: "malformed embedded identity-CIDv1 in IPNS value", ipnsName };
     }
-    await new Promise((r) => setTimeout(r, opts.intervalMs ?? 15e3));
   }
-  return { ok: false, seenRev };
-}
-async function judgeMirrorPublish(params) {
-  const cwd = resolve4(params.cwd ?? process.cwd());
-  const holoPath = join5(cwd, "app/.prism/build/verdant-ui.holo");
-  if (!existsSync5(holoPath)) {
-    return {
-      ok: false,
-      refused: true,
-      verdict: `refused: missing ${holoPath}; run npm run prism:build first`
-    };
-  }
-  const bus = new ObserverStreamBus();
-  const host = new VerdantHoloHost(bus);
-  await host.loadFromBytes(new Uint8Array(readFileSync5(holoPath)));
-  const res = await host.verifyMirrorRelease(
-    params.viewerPrismId,
-    params.maintainerPrismId,
-    params.gatesPassed,
-    params.gatesFailed,
-    params.semver
-  );
-  return { ok: res.ok, refused: res.refused, verdict: res.raw };
-}
-async function runCli() {
-  const argv = process.argv.slice(2);
-  const cwd = process.cwd();
-  const dryRun = argv.includes("--dry-run");
-  const pushTag = argv.includes("--tag");
-  const skipGates = argv.includes("--skip-gates");
-  const argVal = (flag) => {
-    const idx = argv.indexOf(flag);
-    return idx >= 0 ? argv[idx + 1] : void 0;
+  return {
+    ok: true,
+    reason: "ok",
+    ipnsName,
+    value,
+    sequence: cborSeq,
+    validity,
+    embeddedBytes
   };
-  const pkg = JSON.parse(readFileSync5(join5(cwd, "package.json"), "utf8"));
-  const maintainer = argVal("--maintainer") ?? "prism:maintainer";
-  const viewer = argVal("--viewer") ?? maintainer;
-  if (!dryRun) {
-    const branch = execSync("git rev-parse --abbrev-ref HEAD", { cwd, encoding: "utf8" }).trim();
-    if (branch !== "main") {
-      throw new Error(`refused: mirror:push must run on main (found "${branch}")`);
-    }
-    const dirty = dirtyPaths(cwd);
-    if (dirty.length > 0 && !onlyGeneratedDirty(dirty)) {
-      throw new Error(
-        `refused: working tree has uncommitted source changes (${dirty.filter((d) => !RELEASE_GENERATED_PATHS.includes(d)).join(", ")}); commit before mirror:push`
-      );
-    }
-    if (dirty.length > 0) {
-      execSync(`git checkout -- ${dirty.join(" ")}`, { cwd, stdio: "inherit" });
-    }
-  }
-  const approvedCommit = execSync("git rev-parse HEAD", { cwd, encoding: "utf8" }).trim();
-  const expectCommit = argVal("--expect-commit");
-  if (expectCommit && !approvedCommit.startsWith(expectCommit)) {
-    throw new Error(`refused: HEAD ${approvedCommit} is not the approved commit ${expectCommit}`);
-  }
-  let gatesPassed = 0;
-  let gatesFailed = 0;
-  const gateResults = [];
-  if (skipGates) {
-    gatesPassed = MIRROR_LOCAL_GATES.length;
-  } else {
-    for (const gate of MIRROR_LOCAL_GATES) {
-      const started = Date.now();
-      try {
-        console.log(`mirror-publish: running gate [${gate.name}]...`);
-        execSync(gate.command, { cwd, stdio: "inherit" });
-        gatesPassed++;
-        gateResults.push({ name: gate.name, ok: true, ms: Date.now() - started });
-      } catch {
-        gatesFailed++;
-        gateResults.push({ name: gate.name, ok: false, ms: Date.now() - started });
-        break;
-      }
-    }
-  }
-  const judged = await judgeMirrorPublish({
-    cwd,
-    viewerPrismId: viewer,
-    maintainerPrismId: maintainer,
-    gatesPassed,
-    gatesFailed,
-    semver: pkg.version
-  });
-  if (!judged.ok || judged.refused) {
-    throw new Error(judged.verdict);
-  }
-  const stage = argVal("--stage") ?? "canary";
-  const includeGitHubMirror = argv.includes("--include-github-mirror");
-  const requestedTargetsRaw = argVal("--targets");
-  const defaultTargets = includeGitHubMirror ? ["live-browser-peers", "live-mcp-peers", "ipfs-gateway", "archive-tier", "github-mirror"] : ["live-browser-peers", "live-mcp-peers", "ipfs-gateway", "archive-tier"];
-  const targets = requestedTargetsRaw ? requestedTargetsRaw.split(",").map((s) => s.trim()).filter(Boolean) : defaultTargets;
-  if (!dryRun) {
-    const dirtyAfter = dirtyPaths(cwd);
-    if (dirtyAfter.length > 0 && !onlyGeneratedDirty(dirtyAfter)) {
-      throw new Error(`refused: gates changed source files (${dirtyAfter.join(", ")})`);
-    }
-    if (dirtyAfter.length > 0) {
-      execSync(`git add -- ${dirtyAfter.join(" ")}`, { cwd, stdio: "inherit" });
-      execSync(
-        `git commit -m "v${pkg.version}: record the Prism check and proof session for ${approvedCommit.slice(0, 7)}"`,
-        { cwd, stdio: "inherit" }
-      );
-    }
-  }
-  const expectMcp = argVal("--expect-mcp-sha256");
-  if (expectMcp) {
-    const lbJson = JSON.parse(readFileSync5(join5(cwd, "dist", "live-bundle.json"), "utf8"));
-    if (lbJson.mcp?.sha256 !== expectMcp) {
-      throw new Error(`refused: built MCP runtime ${lbJson.mcp?.sha256 ?? "none"} is not the granted ${expectMcp}`);
-    }
-  }
-  const grantFile = argVal("--grant-file");
-  if (grantFile && !dryRun) {
-    mkdirSync5(join5(cwd, "dist", "mcp"), { recursive: true });
-    cpSync(grantFile, join5(cwd, "dist", MCP_GRANT_PATH));
-  }
-  const commit = execSync("git rev-parse HEAD", { cwd, encoding: "utf8" }).trim();
-  const liveBundlePath = join5(cwd, "dist", "live-bundle.json");
-  const frameCidPath = join5(cwd, "dist", "verdant-frame-cid.json");
-  const bundle = existsSync5(liveBundlePath) ? parseLiveBundleManifest(JSON.parse(readFileSync5(liveBundlePath, "utf8"))) : null;
-  const blankFrameCar = existsSync5(frameCidPath) ? JSON.parse(readFileSync5(frameCidPath, "utf8")) : void 0;
-  const releasePin = bundle ? await createReleasePin({
-    version: pkg.version,
-    rev: bundle.rev,
-    commit,
-    issuerPrismId: maintainer,
-    stage,
-    qa: {
-      gatesPassed,
-      gatesFailed,
-      holoVerdict: judged.verdict,
-      ratchetPassed: true
-    },
-    bundle,
-    blankFrameCar,
-    targets
-  }) : null;
-  if (dryRun) {
-    console.log(
-      `verdant-release: DRY-RUN APPROVED \xB7 v${pkg.version} \xB7 pin=${releasePin?.pinId ?? "no-dist"} \xB7 stage=${stage} \xB7 gates=${gatesPassed}/${MIRROR_LOCAL_GATES.length} \xB7 targets=[${targets.join(",")}] \xB7 verdict="${judged.verdict}"`
-    );
-    return;
-  }
-  const releasesDir = join5(cwd, ".verdant", "releases");
-  mkdirSync5(releasesDir, { recursive: true });
-  const pinId = releasePin?.pinId ?? `vrel-${commit.slice(0, 12)}`;
-  const attempt = String(Date.now());
-  if (releasePin) {
-    const mcpSha256 = JSON.parse(readFileSync5(liveBundlePath, "utf8")).mcp?.sha256;
-    const record = {
-      ...releasePin,
-      qa: { ...releasePin.qa, gates: gateResults },
-      ...mcpSha256 ? { mcpSha256 } : {}
-    };
-    writeFileSync5(join5(releasesDir, `${pinId}.json`), `${JSON.stringify(record, null, 2)}
-`);
-  }
-  if (grantFile) cpSync(grantFile, join5(releasesDir, `${pinId}-grant.json`));
-  writeReleaseLedger(releasesDir, join5(cwd, "dist"));
-  const receipts = [];
-  const pushReceipt = (target, ordinal, state, reason) => {
-    receipts.push({
-      releasePin: pinId,
-      attempt,
-      target,
-      ordinal,
-      state,
-      at: (/* @__PURE__ */ new Date()).toISOString(),
-      ...reason ? { reason } : {}
-    });
-  };
-  for (const target of targets) {
-    pushReceipt(target, 0, "staged");
-    if (target === "github-mirror") {
-      try {
-        console.log(`verdant-release: deploying verified dist directly to main /docs (zero GitHub Actions workflows)...`);
-        const distDir = join5(cwd, "dist");
-        const docsDir = join5(cwd, "docs");
-        mkdirSync5(docsDir, { recursive: true });
-        for (const entry of readdirSync4(docsDir)) {
-          if (entry.endsWith(".md")) continue;
-          rmSync2(join5(docsDir, entry), { recursive: true, force: true });
-        }
-        for (const entry of readdirSync4(distDir)) {
-          if (entry === ".vite") continue;
-          cpSync(join5(distDir, entry), join5(docsDir, entry), { recursive: true });
-        }
-        writeFileSync5(join5(docsDir, ".nojekyll"), "");
-        execSync("git add docs", { cwd, stdio: "inherit" });
-        const stagedDiff = execSync("git diff --cached --name-only -- docs", {
-          cwd,
-          encoding: "utf8"
-        }).trim();
-        if (stagedDiff.length > 0) {
-          execSync(
-            `git commit -m "release(mirror): publish verified v${pkg.version} (${pinId}) to main /docs"`,
-            { cwd, stdio: "inherit" }
-          );
-        }
-        execSync("git push origin main", { cwd, stdio: "inherit" });
-        if (pushTag) {
-          const tag2 = `v${pkg.version}`;
-          execSync(`git tag -f ${tag2} && git push origin ${tag2}`, { cwd, stdio: "inherit" });
-        }
-        pushReceipt(target, 1, "deployed");
-        if (bundle) {
-          const served = await verifyMirrorServes(bundle.rev, {
-            ...argVal("--pages-url") ? { url: argVal("--pages-url") } : {}
-          });
-          pushReceipt(
-            target,
-            2,
-            served.ok ? "verified" : "failed",
-            served.ok ? void 0 : `mirror still serves rev ${served.seenRev ?? "none"}, expected ${bundle.rev}`
-          );
-        }
-      } catch (err) {
-        pushReceipt(target, 1, "failed", err instanceof Error ? err.message : String(err));
-      }
-    } else if (target === "ipfs-gateway") {
-      if (!blankFrameCar?.rootCid) {
-        pushReceipt(target, 1, "failed", "dist/verdant-frame-cid.json missing");
-      } else {
-        const gwBase = (argVal("--ipfs-gateway") ?? "https://trustless-gateway.link").replace(/\/+$/, "");
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 8e3);
-          try {
-            const resp = await fetch(
-              `${gwBase}/ipfs/${encodeURIComponent(blankFrameCar.rootCid)}?format=raw`,
-              {
-                headers: { Accept: "application/vnd.ipld.raw" },
-                signal: ctrl.signal
-              }
-            );
-            if (!resp.ok) {
-              pushReceipt(
-                target,
-                1,
-                "failed",
-                `smoke-boot probe ${gwBase}/ipfs/${blankFrameCar.rootCid} returned HTTP ${resp.status}`
-              );
-            } else {
-              const bytes = new Uint8Array(await resp.arrayBuffer());
-              const valid = await verifyCidV1RawBytes(blankFrameCar.rootCid, bytes);
-              if (valid) {
-                pushReceipt(target, 1, "verified");
-              } else {
-                pushReceipt(target, 1, "failed", "smoke-boot CIDv1 digest verification failed");
-              }
-            }
-          } finally {
-            clearTimeout(timer);
-          }
-        } catch (err) {
-          pushReceipt(
-            target,
-            1,
-            "failed",
-            `smoke-boot probe ${gwBase} failed: ${err instanceof Error ? err.message : String(err)}`
-          );
-        }
-      }
-    } else {
-      pushReceipt(target, 1, "deployed");
-    }
-  }
-  const requireIpfsGateway = argv.includes("--require-ipfs-gateway");
-  const optionalSet = new Set(
-    requireIpfsGateway ? ["github-mirror", "archive-tier"] : ["github-mirror", "archive-tier", "ipfs-gateway"]
-  );
-  const requiredTargets = targets.filter((t) => !optionalSet.has(t));
-  const optionalTargets = targets.filter((t) => optionalSet.has(t));
-  const summary2 = summarizeReleaseDeployment({
-    releasePin: pinId,
-    attempt,
-    requiredTargets,
-    optionalTargets,
-    observations: receipts
-  });
-  writeFileSync5(
-    join5(releasesDir, `${pinId}-receipts.json`),
-    `${JSON.stringify({ releasePin, summary: summary2, requiredTargets, optionalTargets, receipts }, null, 2)}
-`
-  );
-  console.log(
-    `verdant-release: ${summary2.overall.toUpperCase()} \xB7 v${pkg.version} \xB7 pin=${pinId} \xB7 live=[${summary2.liveTargets.join(",")}] \xB7 degradedOptional=[${summary2.degradedOptionalTargets.join(",")}]`
-  );
-  if (summary2.overall === "halted" || summary2.overall === "unresolved") {
-    throw new Error(`refused: release halted on required targets [${summary2.haltedRequiredTargets.join(",")}]`);
-  }
 }
-var MIRROR_LOCAL_GATES, RELEASE_GENERATED_PATHS, MIRROR_PAGES_URL, isMain;
-var init_mirror_publish = __esm({
-  "scripts/mirror-publish.ts"() {
-    init_release_ledger();
-    init_observerStreamBus();
-    init_verdantLiveUpdater();
-    init_verdantOpenTransport();
-    init_verdantReleaseDeployer();
-    init_verdantHoloHost();
-    init_entry_module();
-    init_verdant_mcp_release();
-    MIRROR_LOCAL_GATES = [
-      { name: "prism:build", command: "npm run prism:build" },
-      { name: "prism:check", command: "npm run prism:check" },
-      { name: "prism:vectors", command: "npm run prism:vectors" },
-      { name: "eval:surface", command: "npm run eval:surface" },
-      { name: "eval:facets", command: "npm run eval:facets" },
-      { name: "ratchet", command: "npm run ratchet" },
-      { name: "studio:check", command: "npm run studio:check" },
-      { name: "lint", command: "npm run lint" },
-      { name: "test", command: "npm test" },
-      // A release that could stop anyone sending or receiving messages and grants cannot ship
-      // (Alex 2026-11-30 22:39Z and 22:52Z: "this cannot happen again").
-      { name: "send-receive-liveness", command: "npm run test:send-liveness" },
-      { name: "test:bench", command: "npm run test:bench" },
-      { name: "build:pages", command: "npm run build:pages" }
-    ];
-    RELEASE_GENERATED_PATHS = ["app/session.json"];
-    MIRROR_PAGES_URL = "https://afflom.github.io/VerdantUI/";
-    isMain = isEntryModule(import.meta.url, "mirror-publish");
-    if (isMain) {
-      runCli().catch((err) => {
-        console.error(`mirror-publish: REFUSED \u2014 ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
-      });
-    }
-  }
-});
 
 // src/engine/verdantGatewayRegistry.ts
-init_verdantLiveUpdater();
-init_verdantOpenTransport();
 var RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
   "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(/../g).map((h) => parseInt(h, 16))
 );
@@ -4894,11 +1550,129 @@ var DEFAULT_VERDANT_GATEWAYS = Object.freeze([
   }
 ]);
 
-// src/engine/verdantIpnsMailbox.ts
-init_history_envelope();
+// src/generated/studio/history-envelope.mjs
+var IV = new Uint32Array([1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]);
+var PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+var CHUNK_START = 1;
+var CHUNK_END = 2;
+var PARENT = 4;
+var ROOT = 8;
+function compress(cv, m, counter, len, flags) {
+  const v = new Uint32Array(16);
+  v.set(cv);
+  v.set(IV.subarray(0, 4), 8);
+  v[12] = counter >>> 0;
+  v[13] = Math.floor(counter / 4294967296) >>> 0;
+  v[14] = len;
+  v[15] = flags;
+  const rot = (x, n) => x >>> n | x << 32 - n;
+  const g2 = (a, b, c, d, x, y) => {
+    v[a] = v[a] + v[b] + x >>> 0;
+    v[d] = rot(v[d] ^ v[a], 16);
+    v[c] = v[c] + v[d] >>> 0;
+    v[b] = rot(v[b] ^ v[c], 12);
+    v[a] = v[a] + v[b] + y >>> 0;
+    v[d] = rot(v[d] ^ v[a], 8);
+    v[c] = v[c] + v[d] >>> 0;
+    v[b] = rot(v[b] ^ v[c], 7);
+  };
+  let w = Uint32Array.from(m);
+  for (let r = 0; r < 7; r++) {
+    g2(0, 4, 8, 12, w[0], w[1]);
+    g2(1, 5, 9, 13, w[2], w[3]);
+    g2(2, 6, 10, 14, w[4], w[5]);
+    g2(3, 7, 11, 15, w[6], w[7]);
+    g2(0, 5, 10, 15, w[8], w[9]);
+    g2(1, 6, 11, 12, w[10], w[11]);
+    g2(2, 7, 8, 13, w[12], w[13]);
+    g2(3, 4, 9, 14, w[14], w[15]);
+    w = Uint32Array.from(PERM, (i) => w[i]);
+  }
+  for (let i = 0; i < 8; i++) {
+    v[i] ^= v[i + 8];
+    v[i + 8] ^= cv[i];
+  }
+  return v;
+}
+var words = (b, o) => {
+  const w = new Uint32Array(16);
+  for (let i = 0; i < 64 && o + i < b.length; i++) w[i >> 2] |= b[o + i] << 8 * (i & 3);
+  return w;
+};
+function blake3(bytes) {
+  const stack = [];
+  const chunks = Math.max(1, Math.ceil(bytes.length / 1024));
+  let out;
+  for (let c = 0; c < chunks; c++) {
+    const start = c * 1024, end = Math.min(start + 1024, bytes.length), blocks = Math.max(1, Math.ceil((end - start) / 64));
+    let cv = IV;
+    for (let b = 0; b < blocks; b++) {
+      const o2 = start + b * 64, len = Math.min(64, end - o2);
+      let flags = (b === 0 ? CHUNK_START : 0) | (b === blocks - 1 ? CHUNK_END : 0);
+      if (c === chunks - 1 && b === blocks - 1 && stack.length === 0) flags |= ROOT;
+      cv = compress(cv, words(bytes, o2), c, len, flags).slice(0, 8);
+    }
+    if (c === chunks - 1) {
+      out = cv;
+      break;
+    }
+    let total = c + 1;
+    while ((total & 1) === 0) {
+      const left = stack.pop();
+      const m = new Uint32Array(16);
+      m.set(left);
+      m.set(cv, 8);
+      cv = compress(IV, m, 0, 64, PARENT).slice(0, 8);
+      total >>= 1;
+    }
+    stack.push(cv);
+  }
+  while (stack.length) {
+    const left = stack.pop();
+    const m = new Uint32Array(16);
+    m.set(left);
+    m.set(out, 8);
+    out = compress(IV, m, 0, 64, PARENT | (stack.length === 0 ? ROOT : 0)).slice(0, 8);
+  }
+  const o = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) o[i] = out[i >> 2] >>> 8 * (i & 3) & 255;
+  return Array.from(o, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+var cls = (u) => u >= 97 && u <= 122 ? 1 : u >= 65 && u <= 90 ? 2 : u >= 48 && u <= 57 ? 3 : 0;
+function ambiguous(a, b) {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const x = a.charCodeAt(i), y = b.charCodeAt(i);
+    if (x !== y) return !(cls(x) && cls(x) === cls(y));
+  }
+  return false;
+}
+function keyOrderConflict(value) {
+  if (value === null || typeof value !== "object") return null;
+  if (Array.isArray(value)) {
+    for (const x of value) {
+      const c = keyOrderConflict(x);
+      if (c) return c;
+    }
+    return null;
+  }
+  const keys2 = Object.keys(value);
+  for (let i = 0; i < keys2.length; i++) for (let j = i + 1; j < keys2.length; j++) if (ambiguous(keys2[i], keys2[j])) return [keys2[i], keys2[j]];
+  for (const k of keys2) {
+    const c = keyOrderConflict(value[k]);
+    if (c) return c;
+  }
+  return null;
+}
+var units = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function jcs(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(jcs).join(",") + "]";
+  return "{" + Object.keys(value).sort(units).map((k) => JSON.stringify(k) + ":" + jcs(value[k])).join(",") + "}";
+}
+var te = new TextEncoder();
 
 // src/engine/verdantEnvelopeV2.ts
-init_history_envelope();
 var teEnv = new TextEncoder();
 function blake3JcsDigest(value) {
   return `blake3:${blake3(teEnv.encode(jcs(value)))}`;
@@ -5106,9 +1880,6 @@ async function verifyEnvelopeV2(raw, ctx = {}) {
   return { ok: true, envelope: env, keyThumbprint: thumb };
 }
 
-// src/engine/verdantIpnsMailbox.ts
-init_verdantOpenTransport();
-
 // src/generated/studio/history-identity.mjs
 var te2 = new TextEncoder();
 var unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -5144,9 +1915,7 @@ async function deriveKeys(root) {
 }
 
 // src/engine/verdantRootIdentity.ts
-init_history_envelope();
 init_push_engine();
-init_verdantOpenTransport();
 
 // src/engine/verdantIpnsMailbox.ts
 var RELEASE_STEWARD_KEYS = Object.freeze([
@@ -5240,19 +2009,2410 @@ async function resolveRelayPayload(envelope, routingUrl, fetchImpl, via = IPNS_R
 }
 
 // scripts/verdant-mcp-server.ts
-init_observerStreamBus();
-init_verdantHoloHost();
 import { execFileSync as execFileSync2 } from "node:child_process";
 import {
   appendFileSync as appendFileSync2,
-  existsSync as existsSync6,
-  mkdirSync as mkdirSync6,
-  readdirSync as readdirSync5,
-  readFileSync as readFileSync6,
+  existsSync as existsSync4,
+  mkdirSync as mkdirSync4,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync4,
   statSync as statSync2,
-  writeFileSync as writeFileSync6
+  writeFileSync as writeFileSync4
 } from "node:fs";
-import { join as join6, resolve as resolve5 } from "node:path";
+import { join as join4, resolve as resolve4 } from "node:path";
+
+// src/engine/observerStreamBus.ts
+var MAX_EVENTS = 512;
+var MAX_SPANS = 256;
+var fallbackCounter = 1;
+function randomHex(byteCount) {
+  const bytes = new Uint8Array(byteCount);
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    let seed = (Date.now() ^ fallbackCounter++ * 2654435761) >>> 0;
+    for (let i = 0; i < byteCount; i++) {
+      seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+      bytes[i] = seed >>> 24 & 255;
+    }
+  }
+  let hex3 = "";
+  let allZero = true;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] !== 0) allZero = false;
+    hex3 += bytes[i].toString(16).padStart(2, "0");
+  }
+  if (allZero) {
+    return `${hex3.slice(0, -1)}1`;
+  }
+  return hex3;
+}
+function createTraceId() {
+  return randomHex(16);
+}
+function createSpanId() {
+  return randomHex(8);
+}
+function createTraceContext(parent) {
+  return {
+    traceId: parent?.traceId ?? createTraceId(),
+    spanId: createSpanId(),
+    parentSpanId: parent?.spanId,
+    traceFlags: parent?.traceFlags ?? 1
+  };
+}
+function sanitizeAttributes(attrs) {
+  const out = {};
+  if (!attrs) return out;
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === void 0 || v === null) continue;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+function toOtlpAttributes(attrs) {
+  const out = [];
+  for (const [key, val] of Object.entries(attrs)) {
+    if (val === void 0 || val === null) continue;
+    if (typeof val === "string") {
+      out.push({ key, value: { stringValue: val } });
+    } else if (typeof val === "boolean") {
+      out.push({ key, value: { boolValue: val } });
+    } else if (typeof val === "number" && Number.isFinite(val)) {
+      out.push({
+        key,
+        value: Number.isInteger(val) ? { intValue: String(val) } : { doubleValue: val }
+      });
+    }
+  }
+  return out;
+}
+function msToUnixNano(ms) {
+  return `${Math.max(0, Math.round(ms))}000000`;
+}
+function spanKindCode(kind) {
+  switch (kind) {
+    case "INTERNAL":
+      return 1;
+    case "SERVER":
+      return 2;
+    case "CLIENT":
+      return 3;
+    case "PRODUCER":
+      return 4;
+    case "CONSUMER":
+      return 5;
+  }
+}
+var ObserverStreamBus = class {
+  constructor() {
+    this.events = [];
+    this.spans = [];
+    this.listeners = /* @__PURE__ */ new Set();
+    this.spanListeners = /* @__PURE__ */ new Set();
+    this.endpoints = /* @__PURE__ */ new Map();
+    this.eventSeq = 1;
+  }
+  setActiveTraceContext(ctx) {
+    this.activeTraceContext = ctx;
+  }
+  getActiveTraceContext() {
+    return this.activeTraceContext;
+  }
+  async runWithTraceContext(ctx, fn) {
+    const prev = this.activeTraceContext;
+    this.activeTraceContext = ctx;
+    try {
+      return await fn();
+    } finally {
+      this.activeTraceContext = prev;
+    }
+  }
+  emit(input) {
+    const ctx = input.traceContext ?? createTraceContext();
+    const event = {
+      id: `evt_${this.eventSeq++}`,
+      name: input.name,
+      timestampMs: Date.now(),
+      traceId: ctx.traceId,
+      spanId: ctx.spanId,
+      endpointKind: input.endpointKind,
+      endpointId: input.endpointId,
+      status: input.status ?? "ok",
+      attributes: sanitizeAttributes(input.attributes),
+      body: input.body
+    };
+    this.events.push(event);
+    if (this.events.length > MAX_EVENTS) {
+      this.events.shift();
+    }
+    for (const sub of this.listeners) {
+      if (sub.filter) {
+        if (sub.filter.endpointKind && sub.filter.endpointKind !== event.endpointKind) continue;
+        if (sub.filter.endpointId && sub.filter.endpointId !== event.endpointId) continue;
+        if (sub.filter.namePrefix && !event.name.startsWith(sub.filter.namePrefix)) continue;
+      }
+      try {
+        sub.fn(event);
+      } catch {
+      }
+    }
+    return event;
+  }
+  startSpan(name, opts) {
+    const context = createTraceContext(opts.parentContext);
+    const startTimeMs = Date.now();
+    const mutableAttrs = sanitizeAttributes(opts.attributes);
+    const spanEvents = [];
+    let ended = false;
+    const recordSpan = (span) => {
+      const idx = this.spans.findIndex((s) => s.spanId === span.spanId);
+      if (idx >= 0) {
+        this.spans[idx] = span;
+      } else {
+        this.spans.push(span);
+        if (this.spans.length > MAX_SPANS) {
+          this.spans.shift();
+        }
+      }
+      for (const listener of this.spanListeners) {
+        try {
+          listener(span);
+        } catch {
+        }
+      }
+    };
+    const initialSpan = {
+      traceId: context.traceId,
+      spanId: context.spanId,
+      parentSpanId: context.parentSpanId,
+      name,
+      kind: opts.kind ?? "INTERNAL",
+      endpointKind: opts.endpointKind,
+      endpointId: opts.endpointId,
+      startTimeMs,
+      status: "unset",
+      attributes: { ...mutableAttrs },
+      events: []
+    };
+    recordSpan(initialSpan);
+    return {
+      context,
+      addEvent: (eventName, attributes, body, status = "ok") => {
+        const ev = this.emit({
+          name: eventName,
+          endpointKind: opts.endpointKind,
+          endpointId: opts.endpointId,
+          traceContext: context,
+          status,
+          attributes,
+          body
+        });
+        spanEvents.push(ev);
+        return ev;
+      },
+      setAttributes: (attrs) => {
+        Object.assign(mutableAttrs, sanitizeAttributes(attrs));
+      },
+      end: (status = "ok", errorMessage) => {
+        const endTimeMs = Math.max(startTimeMs, Date.now());
+        if (status === "error" && !mutableAttrs["error.type"]) {
+          mutableAttrs["error.type"] = errorMessage?.startsWith("refused:") ? "refusal" : "runtime_error";
+        }
+        const finalSpan = {
+          traceId: context.traceId,
+          spanId: context.spanId,
+          parentSpanId: context.parentSpanId,
+          name,
+          kind: opts.kind ?? "INTERNAL",
+          endpointKind: opts.endpointKind,
+          endpointId: opts.endpointId,
+          startTimeMs,
+          endTimeMs,
+          durationMs: Math.max(0, endTimeMs - startTimeMs),
+          status,
+          ...errorMessage ? { errorMessage } : {},
+          attributes: { ...mutableAttrs },
+          events: [...spanEvents]
+        };
+        if (!ended) {
+          ended = true;
+          recordSpan(finalSpan);
+        }
+        return finalSpan;
+      }
+    };
+  }
+  subscribe(listener, filter) {
+    const entry = { filter, fn: listener };
+    this.listeners.add(entry);
+    return () => {
+      this.listeners.delete(entry);
+    };
+  }
+  subscribeSpans(listener) {
+    this.spanListeners.add(listener);
+    return () => {
+      this.spanListeners.delete(listener);
+    };
+  }
+  getRecentEvents(filter) {
+    if (!filter) return [...this.events];
+    return this.events.filter((event) => {
+      if (filter.endpointKind && filter.endpointKind !== event.endpointKind) return false;
+      if (filter.endpointId && filter.endpointId !== event.endpointId) return false;
+      if (filter.namePrefix && !event.name.startsWith(filter.namePrefix)) return false;
+      return true;
+    });
+  }
+  getRecentSpans(endpointId) {
+    if (!endpointId) return [...this.spans];
+    return this.spans.filter((s) => s.endpointId === endpointId);
+  }
+  registerEndpoint(handler) {
+    const list = this.endpoints.get(handler.endpointId) ?? [];
+    list.push(handler);
+    list.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    this.endpoints.set(handler.endpointId, list);
+    return () => {
+      const curr = this.endpoints.get(handler.endpointId);
+      if (!curr) return;
+      const next = curr.filter((h) => h !== handler);
+      if (next.length === 0) {
+        this.endpoints.delete(handler.endpointId);
+      } else {
+        this.endpoints.set(handler.endpointId, next);
+      }
+    };
+  }
+  hasEndpoint(endpointId) {
+    const list = this.endpoints.get(endpointId);
+    return Boolean(list && list.length > 0);
+  }
+  async dispatchToEndpoint(endpointId, payload, opts) {
+    const registered = this.endpoints.get(endpointId)?.[0] ?? opts?.fallbackHandler;
+    const parentContext = opts?.parentContext ?? this.activeTraceContext;
+    const spanHandle = this.startSpan(`endpoint.dispatch:${endpointId}`, {
+      endpointKind: registered?.endpointKind ?? "prism",
+      endpointId,
+      kind: "CLIENT",
+      parentContext,
+      attributes: {
+        "verdant.endpoint.id": endpointId
+      }
+    });
+    if (!registered) {
+      const errMsg = `No active stream endpoint registered for "${endpointId}".`;
+      spanHandle.addEvent("endpoint.missing", { "error.message": errMsg }, void 0, "error");
+      spanHandle.end("error", errMsg);
+      throw new Error(errMsg);
+    }
+    const timeoutMs = opts?.timeoutMs ?? 15e3;
+    let timer = null;
+    const abortCtrl = new AbortController();
+    const onOuterAbort = () => abortCtrl.abort();
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        abortCtrl.abort();
+      } else {
+        opts.signal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+    }
+    try {
+      const dispatchPromise = registered.dispatch(
+        payload,
+        spanHandle.context,
+        abortCtrl.signal,
+        opts?.callChain
+      );
+      const result = await new Promise((resolve5, reject) => {
+        if (abortCtrl.signal.aborted) {
+          reject(new Error(`Stream dispatch to "${endpointId}" aborted.`));
+          return;
+        }
+        timer = setTimeout(() => {
+          abortCtrl.abort();
+          reject(new Error(`Stream dispatch to "${endpointId}" timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+        abortCtrl.signal.addEventListener(
+          "abort",
+          () => reject(new Error(`Stream dispatch to "${endpointId}" aborted.`)),
+          { once: true }
+        );
+        dispatchPromise.then(resolve5, reject);
+      });
+      spanHandle.addEvent("endpoint.response", { "verdant.response.ok": true }, result, "ok");
+      const finalSpan = spanHandle.end("ok");
+      return { result, span: finalSpan };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      spanHandle.addEvent("endpoint.error", { "error.message": errMsg }, void 0, "error");
+      spanHandle.end("error", errMsg);
+      throw err;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      opts?.signal?.removeEventListener("abort", onOuterAbort);
+    }
+  }
+  /**
+   * Returns a lightweight `@opentelemetry/api`-compatible tracer (`startActiveSpan`)
+   * backed directly by this `ObserverStreamBus` with zero external SDK dependencies.
+   * Plugs directly into `prism-code`'s `experimental_tracing({ tracer })` middleware.
+   */
+  asOtelTracer(opts) {
+    const endpointKind = opts?.endpointKind ?? "prism";
+    const endpointId = opts?.endpointId ?? "verdant-ui-holo";
+    return {
+      startActiveSpan: (name, options, fn) => {
+        const handle = this.startSpan(name, {
+          endpointKind,
+          endpointId,
+          parentContext: this.activeTraceContext,
+          attributes: options?.attributes
+        });
+        let status = "ok";
+        let errMessage;
+        let ended = false;
+        const adapter = {
+          setAttributes: (attrs) => handle.setAttributes(attrs),
+          setAttribute: (key, value) => handle.setAttributes({ [key]: value }),
+          recordException: (err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            status = "error";
+            errMessage = msg;
+            handle.addEvent("exception", { "exception.message": msg }, void 0, "error");
+          },
+          setStatus: (st) => {
+            if (st.code === 2) {
+              status = "error";
+              errMessage = st.message ?? errMessage;
+            }
+          },
+          end: () => {
+            if (!ended) {
+              ended = true;
+              handle.end(status, errMessage);
+            }
+          }
+        };
+        const prev = this.activeTraceContext;
+        this.activeTraceContext = handle.context;
+        try {
+          const out = fn(adapter);
+          if (out && typeof out.then === "function") {
+            return Promise.resolve(out).finally(() => {
+              this.activeTraceContext = prev;
+              adapter.end();
+            });
+          }
+          this.activeTraceContext = prev;
+          adapter.end();
+          return out;
+        } catch (err) {
+          adapter.recordException(err);
+          this.activeTraceContext = prev;
+          adapter.end();
+          throw err;
+        }
+      }
+    };
+  }
+  /** Exports recent spans and events in standard OTLP/JSON 1.x format. */
+  toOtlpJson(endpointId, identity) {
+    const resource = {
+      attributes: toOtlpAttributes({
+        "service.name": "verdant-ui",
+        "service.version": identity?.serviceVersion ?? "0.15.0",
+        ...identity?.instanceId ? { "service.instance.id": identity.instanceId } : {},
+        ...identity?.actorPrismId ? { "user.id": identity.actorPrismId } : {}
+      })
+    };
+    const scope = { name: "verdant-ui.observer-bus", version: "1.0.0" };
+    const spans = this.getRecentSpans(endpointId).map((s) => ({
+      traceId: s.traceId,
+      spanId: s.spanId,
+      ...s.parentSpanId ? { parentSpanId: s.parentSpanId } : {},
+      name: s.name,
+      kind: spanKindCode(s.kind),
+      startTimeUnixNano: msToUnixNano(s.startTimeMs),
+      endTimeUnixNano: msToUnixNano(s.endTimeMs ?? s.startTimeMs),
+      attributes: toOtlpAttributes({
+        "verdant.endpoint.kind": s.endpointKind,
+        "verdant.endpoint.id": s.endpointId,
+        ...s.attributes
+      }),
+      events: s.events.map((ev) => ({
+        timeUnixNano: msToUnixNano(ev.timestampMs),
+        name: ev.name,
+        attributes: toOtlpAttributes(ev.attributes)
+      })),
+      status: {
+        code: s.status === "ok" ? 1 : s.status === "error" ? 2 : 0,
+        ...s.errorMessage ? { message: s.errorMessage } : {}
+      }
+    }));
+    const logRecords = this.getRecentEvents(endpointId ? { endpointId } : void 0).map((ev) => ({
+      timeUnixNano: msToUnixNano(ev.timestampMs),
+      severityNumber: ev.status === "error" ? 17 : 9,
+      severityText: ev.status === "error" ? "ERROR" : "INFO",
+      eventName: ev.name,
+      traceId: ev.traceId,
+      spanId: ev.spanId,
+      body: ev.body !== void 0 ? { stringValue: typeof ev.body === "string" ? ev.body : JSON.stringify(ev.body) } : void 0,
+      attributes: toOtlpAttributes({
+        "verdant.endpoint.kind": ev.endpointKind,
+        "verdant.endpoint.id": ev.endpointId,
+        ...ev.attributes
+      })
+    }));
+    return {
+      resourceSpans: [{ resource, scopeSpans: [{ scope, spans }] }],
+      resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords }] }]
+    };
+  }
+  /**
+   * Exports W3C OTLP/JSON Lines (`OTEL-SPEC-1.60.0-FILE-EXPORTER`, `Studio.Telemetry` `VS-250..258`):
+   * one JSON object per line (`resourceSpans`, `resourceLogs`, `resourceMetrics`) attributed to
+   * `service.name = "verdant-ui"`, `service.instance.id`, and `user.id = prism:<actor>`.
+   */
+  exportOtlpJsonLines(opts) {
+    const otlp = this.toOtlpJson(opts?.endpointId, {
+      actorPrismId: opts?.actorPrismId ?? "prism:owner",
+      instanceId: opts?.instanceId ?? "browser-local",
+      serviceVersion: opts?.serviceVersion ?? "0.15.0"
+    });
+    const recentSpans = this.getRecentSpans(opts?.endpointId);
+    const refusalCount = recentSpans.filter(
+      (s) => s.status === "error" || s.attributes["error.type"] === "refusal" || s.attributes["verdant.holo_refused"] === true
+    ).length;
+    const nowNano = msToUnixNano(Date.now());
+    const resourceMetrics = [
+      {
+        resource: {
+          attributes: toOtlpAttributes({
+            "service.name": "verdant-ui",
+            "service.version": opts?.serviceVersion ?? "0.15.0",
+            "service.instance.id": opts?.instanceId ?? "browser-local",
+            "user.id": opts?.actorPrismId ?? "prism:owner"
+          })
+        },
+        scopeMetrics: [
+          {
+            scope: { name: "verdant-ui.observer-bus", version: "1.0.0" },
+            metrics: [
+              {
+                name: "verdant.operations.total",
+                sum: {
+                  isMonotonic: true,
+                  aggregationTemporality: 2,
+                  dataPoints: [{ timeUnixNano: nowNano, asInt: String(recentSpans.length) }]
+                }
+              },
+              {
+                name: "verdant.refusals.total",
+                sum: {
+                  isMonotonic: true,
+                  aggregationTemporality: 2,
+                  dataPoints: [{ timeUnixNano: nowNano, asInt: String(refusalCount) }]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+    return [
+      JSON.stringify({ resourceSpans: otlp.resourceSpans }),
+      JSON.stringify({ resourceLogs: otlp.resourceLogs }),
+      JSON.stringify({ resourceMetrics })
+    ].join("\n") + "\n";
+  }
+};
+
+// node_modules/prism-code/src/errors.mjs
+var PrismError = class extends Error {
+  /**
+   * @param {string} message
+   * @param {{ code?: string, check?: string, diagnostic?: string, details?: unknown, verdict?: object, reasons?: object[], cause?: unknown }} [options]
+   */
+  constructor(message, options = {}) {
+    super(message, options.cause === void 0 ? void 0 : { cause: options.cause });
+    this.name = new.target.name;
+    this.code = options.code ?? new.target.code;
+    if (options.check !== void 0) this.check = options.check;
+    if (options.diagnostic !== void 0) this.diagnostic = options.diagnostic;
+    if (options.details !== void 0) this.details = options.details;
+    if (options.verdict !== void 0) this.verdict = options.verdict;
+    if (options.reasons !== void 0) this.reasons = options.reasons;
+  }
+};
+PrismError.code = "prism_error";
+var PrismCodeError = class extends PrismError {
+  constructor(code, message, details = void 0) {
+    super(message, { code, details });
+  }
+};
+var VerificationError = class extends PrismError {
+};
+VerificationError.code = "verification_failed";
+var PolicyParseError = class extends VerificationError {
+};
+PolicyParseError.code = "policy_parse_failed";
+var PolicyEvaluationError = class extends VerificationError {
+};
+PolicyEvaluationError.code = "policy_evaluation_failed";
+var PolicyDeniedError = class extends VerificationError {
+};
+PolicyDeniedError.code = "policy_denied";
+var ProofMismatchError = class extends PrismError {
+};
+ProofMismatchError.code = "proof_mismatch";
+var CapabilityDeniedError = class extends PrismError {
+};
+CapabilityDeniedError.code = "capability_denied";
+var WorldMismatchError = class extends PrismError {
+};
+WorldMismatchError.code = "world_mismatch";
+var DeterminismViolationError = class extends PrismError {
+};
+DeterminismViolationError.code = "determinism_violation";
+var ReplayError = class extends PrismError {
+};
+ReplayError.code = "replay_failed";
+var SigningError = class extends PrismError {
+};
+SigningError.code = "signing_failed";
+var SignatureInvalidError = class extends PrismError {
+};
+SignatureInvalidError.code = "signature_invalid";
+var IdentityMismatchError = class extends PrismError {
+};
+IdentityMismatchError.code = "identity_mismatch";
+var TransparencyError = class extends PrismError {
+};
+TransparencyError.code = "transparency_failed";
+var SubjectMismatchError = class extends PrismError {
+};
+SubjectMismatchError.code = "subject_mismatch";
+var AttestationNotFoundError = class extends PrismError {
+};
+AttestationNotFoundError.code = "attestation_not_found";
+var TrustRootError = class extends PrismError {
+};
+TrustRootError.code = "trust_root_invalid";
+var RegistryError = class extends PrismError {
+};
+RegistryError.code = "registry_failed";
+var RegistryAuthError = class extends PrismError {
+};
+RegistryAuthError.code = "registry_auth_failed";
+var ReferrersUnsupportedError = class extends PrismError {
+};
+ReferrersUnsupportedError.code = "referrers_unsupported";
+var ManifestNotFoundError = class extends PrismError {
+};
+ManifestNotFoundError.code = "manifest_not_found";
+var DigestMismatchError = class extends PrismError {
+};
+DigestMismatchError.code = "digest_mismatch";
+var PullVerificationError = class extends PrismError {
+};
+PullVerificationError.code = "pull_verification_failed";
+var ReferenceInvalidError = class extends PrismError {
+};
+ReferenceInvalidError.code = "reference_invalid";
+var ProviderError = class extends PrismError {
+};
+ProviderError.code = "provider_error";
+var ProviderNotFoundError = class extends ProviderError {
+};
+ProviderNotFoundError.code = "provider_not_found";
+var ProviderReplyError = class extends ProviderError {
+};
+ProviderReplyError.code = "provider_reply_invalid";
+var ProviderFailedError = class extends ProviderError {
+};
+ProviderFailedError.code = "provider_failed";
+var ExportMismatchError = class extends PrismError {
+};
+ExportMismatchError.code = "export_mismatch";
+var MiddlewareError = class extends PrismError {
+};
+MiddlewareError.code = "middleware_failed";
+var ERROR_CLASSES = Object.freeze({
+  [VerificationError.code]: VerificationError,
+  [PolicyParseError.code]: PolicyParseError,
+  [PolicyEvaluationError.code]: PolicyEvaluationError,
+  [PolicyDeniedError.code]: PolicyDeniedError,
+  [ProofMismatchError.code]: ProofMismatchError,
+  [CapabilityDeniedError.code]: CapabilityDeniedError,
+  [WorldMismatchError.code]: WorldMismatchError,
+  [DeterminismViolationError.code]: DeterminismViolationError,
+  [ReplayError.code]: ReplayError,
+  [SigningError.code]: SigningError,
+  [SignatureInvalidError.code]: SignatureInvalidError,
+  [IdentityMismatchError.code]: IdentityMismatchError,
+  [TransparencyError.code]: TransparencyError,
+  [SubjectMismatchError.code]: SubjectMismatchError,
+  [AttestationNotFoundError.code]: AttestationNotFoundError,
+  [TrustRootError.code]: TrustRootError,
+  [RegistryError.code]: RegistryError,
+  [RegistryAuthError.code]: RegistryAuthError,
+  [ReferrersUnsupportedError.code]: ReferrersUnsupportedError,
+  [ManifestNotFoundError.code]: ManifestNotFoundError,
+  [DigestMismatchError.code]: DigestMismatchError,
+  [PullVerificationError.code]: PullVerificationError,
+  [ReferenceInvalidError.code]: ReferenceInvalidError,
+  [ProviderNotFoundError.code]: ProviderNotFoundError,
+  [ProviderReplyError.code]: ProviderReplyError,
+  [ProviderFailedError.code]: ProviderFailedError,
+  [ExportMismatchError.code]: ExportMismatchError,
+  [MiddlewareError.code]: MiddlewareError
+});
+var EXIT_CODES = Object.freeze(
+  [
+    { exit: 0, error: null, meaning: "The guest returned its output." },
+    { exit: 1, error: "VerificationError", when: "with a verdict", meaning: "The holo failed check, for an archive, document, provenance or policy reason." },
+    { exit: 2, error: "VerificationError", when: "no verdict", meaning: "Check could not reach a verdict: an unreadable policy, a closure, an unknown format revision." },
+    { exit: 2, error: "PrismCodeError", meaning: "The artifact was refused, or dispatch refused the request: a bad archive, a request over the guest allocation." },
+    { exit: 2, error: "CapabilityDeniedError", meaning: "The world exceeds the granted capabilities, or the runtime denied an import or a resource." },
+    { exit: 3, error: "SigningError", meaning: "A signature could not be produced." },
+    { exit: 10, error: "ProofMismatchError", meaning: "A proof check failed: the statement is absent, malformed, or about another holo." },
+    { exit: 11, error: "WorldMismatchError", meaning: "The guest does not have the interface of its declared world, or the world is not the one pinned." },
+    { exit: 12, error: "DeterminismViolationError", meaning: "A replay produced output that differs from the recorded history." },
+    { exit: 13, error: "ReplayError", meaning: "A replay could not be carried out, or the replay statement failed." },
+    { exit: 1, error: "SignatureInvalidError", meaning: "An attestation did not verify: its signature." },
+    { exit: 1, error: "IdentityMismatchError", meaning: "An attestation did not verify: its signer." },
+    { exit: 1, error: "TransparencyError", meaning: "An attestation did not verify: its log entry or timestamp." },
+    { exit: 1, error: "SubjectMismatchError", meaning: "An attestation did not verify: its subject." },
+    { exit: 1, error: "AttestationNotFoundError", meaning: "An attestation did not verify: there is none." },
+    { exit: 1, error: "TrustRootError", meaning: "An attestation did not verify: the trusted root is unusable." },
+    { exit: 1, error: "PolicyDeniedError", when: "with a verdict", meaning: "A policy rule denied the holo." },
+    { exit: 2, error: "PolicyParseError", when: "no verdict", meaning: "A policy did not parse." },
+    { exit: 2, error: "PolicyEvaluationError", when: "no verdict", meaning: "A policy could not be evaluated." },
+    { exit: 2, error: "RegistryError", meaning: "The registry or store failed." },
+    { exit: 2, error: "RegistryAuthError", meaning: "The registry refused the credentials." },
+    { exit: 2, error: "ReferrersUnsupportedError", meaning: "No referrers API or tag." },
+    { exit: 2, error: "ManifestNotFoundError", meaning: "The reference names nothing." },
+    { exit: 1, error: "DigestMismatchError", meaning: "Bytes differ from their digest." },
+    { exit: 1, error: "PullVerificationError", meaning: "A pulled holo failed verification." },
+    { exit: 1, error: "ReferenceInvalidError", meaning: "Not a registry or store reference." },
+    { exit: 2, error: "ProviderNotFoundError", meaning: "No provider on the PATH." },
+    { exit: 2, error: "ProviderReplyError", meaning: "A provider broke the protocol." },
+    { exit: 2, error: "ProviderFailedError", meaning: "A provider failed." },
+    { exit: 2, error: "ExportMismatchError", meaning: "A browser export differs from its release." },
+    { exit: 1, error: "MiddlewareError", meaning: "A middleware threw something untyped." },
+    { exit: 1, error: "PrismError", meaning: "Any other typed error." },
+    { exit: 70, error: "anything else", meaning: "Dispatch threw something untyped: a guest trap, or a bug in the runtime." }
+  ].map(Object.freeze)
+);
+function fail(code, message, details) {
+  throw new PrismCodeError(code, message, details);
+}
+
+// node_modules/prism-code/src/blake3.mjs
+var IV2 = new Uint32Array([
+  1779033703,
+  3144134277,
+  1013904242,
+  2773480762,
+  1359893119,
+  2600822924,
+  528734635,
+  1541459225
+]);
+var MSG_PERMUTATION = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+var SCHEDULE = (() => {
+  const rows = [[...Array(16).keys()]];
+  for (let round2 = 1; round2 < 7; round2++) rows.push(MSG_PERMUTATION.map((from) => rows[round2 - 1][from]));
+  return Uint8Array.from(rows.flat());
+})();
+var BLOCK_LEN = 64;
+var BLOCKS_IN_CHUNK = 16;
+var CHUNK_START2 = 1;
+var CHUNK_END2 = 2;
+var PARENT2 = 4;
+var ROOT3 = 8;
+var TWO_32 = 4294967296;
+function compress2(cv, cvAt, m, counterLow, counterHigh, blockLen, flags, out, outAt, wide) {
+  let s0 = cv[cvAt + 0] | 0;
+  let s1 = cv[cvAt + 1] | 0;
+  let s2 = cv[cvAt + 2] | 0;
+  let s3 = cv[cvAt + 3] | 0;
+  let s4 = cv[cvAt + 4] | 0;
+  let s5 = cv[cvAt + 5] | 0;
+  let s6 = cv[cvAt + 6] | 0;
+  let s7 = cv[cvAt + 7] | 0;
+  let s8 = IV2[0] | 0;
+  let s9 = IV2[1] | 0;
+  let s10 = IV2[2] | 0;
+  let s11 = IV2[3] | 0;
+  let s12 = counterLow | 0;
+  let s13 = counterHigh | 0;
+  let s14 = blockLen | 0;
+  let s15 = flags | 0;
+  for (let at = 0; at < 112; at += 16) {
+    s0 = s0 + s4 + m[SCHEDULE[at + 0]] | 0;
+    s12 ^= s0;
+    s12 = s12 >>> 16 | s12 << 16;
+    s8 = s8 + s12 | 0;
+    s4 ^= s8;
+    s4 = s4 >>> 12 | s4 << 20;
+    s0 = s0 + s4 + m[SCHEDULE[at + 1]] | 0;
+    s12 ^= s0;
+    s12 = s12 >>> 8 | s12 << 24;
+    s8 = s8 + s12 | 0;
+    s4 ^= s8;
+    s4 = s4 >>> 7 | s4 << 25;
+    s1 = s1 + s5 + m[SCHEDULE[at + 2]] | 0;
+    s13 ^= s1;
+    s13 = s13 >>> 16 | s13 << 16;
+    s9 = s9 + s13 | 0;
+    s5 ^= s9;
+    s5 = s5 >>> 12 | s5 << 20;
+    s1 = s1 + s5 + m[SCHEDULE[at + 3]] | 0;
+    s13 ^= s1;
+    s13 = s13 >>> 8 | s13 << 24;
+    s9 = s9 + s13 | 0;
+    s5 ^= s9;
+    s5 = s5 >>> 7 | s5 << 25;
+    s2 = s2 + s6 + m[SCHEDULE[at + 4]] | 0;
+    s14 ^= s2;
+    s14 = s14 >>> 16 | s14 << 16;
+    s10 = s10 + s14 | 0;
+    s6 ^= s10;
+    s6 = s6 >>> 12 | s6 << 20;
+    s2 = s2 + s6 + m[SCHEDULE[at + 5]] | 0;
+    s14 ^= s2;
+    s14 = s14 >>> 8 | s14 << 24;
+    s10 = s10 + s14 | 0;
+    s6 ^= s10;
+    s6 = s6 >>> 7 | s6 << 25;
+    s3 = s3 + s7 + m[SCHEDULE[at + 6]] | 0;
+    s15 ^= s3;
+    s15 = s15 >>> 16 | s15 << 16;
+    s11 = s11 + s15 | 0;
+    s7 ^= s11;
+    s7 = s7 >>> 12 | s7 << 20;
+    s3 = s3 + s7 + m[SCHEDULE[at + 7]] | 0;
+    s15 ^= s3;
+    s15 = s15 >>> 8 | s15 << 24;
+    s11 = s11 + s15 | 0;
+    s7 ^= s11;
+    s7 = s7 >>> 7 | s7 << 25;
+    s0 = s0 + s5 + m[SCHEDULE[at + 8]] | 0;
+    s15 ^= s0;
+    s15 = s15 >>> 16 | s15 << 16;
+    s10 = s10 + s15 | 0;
+    s5 ^= s10;
+    s5 = s5 >>> 12 | s5 << 20;
+    s0 = s0 + s5 + m[SCHEDULE[at + 9]] | 0;
+    s15 ^= s0;
+    s15 = s15 >>> 8 | s15 << 24;
+    s10 = s10 + s15 | 0;
+    s5 ^= s10;
+    s5 = s5 >>> 7 | s5 << 25;
+    s1 = s1 + s6 + m[SCHEDULE[at + 10]] | 0;
+    s12 ^= s1;
+    s12 = s12 >>> 16 | s12 << 16;
+    s11 = s11 + s12 | 0;
+    s6 ^= s11;
+    s6 = s6 >>> 12 | s6 << 20;
+    s1 = s1 + s6 + m[SCHEDULE[at + 11]] | 0;
+    s12 ^= s1;
+    s12 = s12 >>> 8 | s12 << 24;
+    s11 = s11 + s12 | 0;
+    s6 ^= s11;
+    s6 = s6 >>> 7 | s6 << 25;
+    s2 = s2 + s7 + m[SCHEDULE[at + 12]] | 0;
+    s13 ^= s2;
+    s13 = s13 >>> 16 | s13 << 16;
+    s8 = s8 + s13 | 0;
+    s7 ^= s8;
+    s7 = s7 >>> 12 | s7 << 20;
+    s2 = s2 + s7 + m[SCHEDULE[at + 13]] | 0;
+    s13 ^= s2;
+    s13 = s13 >>> 8 | s13 << 24;
+    s8 = s8 + s13 | 0;
+    s7 ^= s8;
+    s7 = s7 >>> 7 | s7 << 25;
+    s3 = s3 + s4 + m[SCHEDULE[at + 14]] | 0;
+    s14 ^= s3;
+    s14 = s14 >>> 16 | s14 << 16;
+    s9 = s9 + s14 | 0;
+    s4 ^= s9;
+    s4 = s4 >>> 12 | s4 << 20;
+    s3 = s3 + s4 + m[SCHEDULE[at + 15]] | 0;
+    s14 ^= s3;
+    s14 = s14 >>> 8 | s14 << 24;
+    s9 = s9 + s14 | 0;
+    s4 ^= s9;
+    s4 = s4 >>> 7 | s4 << 25;
+  }
+  if (wide) {
+    out[outAt + 8] = s8 ^ cv[cvAt + 0];
+    out[outAt + 9] = s9 ^ cv[cvAt + 1];
+    out[outAt + 10] = s10 ^ cv[cvAt + 2];
+    out[outAt + 11] = s11 ^ cv[cvAt + 3];
+    out[outAt + 12] = s12 ^ cv[cvAt + 4];
+    out[outAt + 13] = s13 ^ cv[cvAt + 5];
+    out[outAt + 14] = s14 ^ cv[cvAt + 6];
+    out[outAt + 15] = s15 ^ cv[cvAt + 7];
+  }
+  out[outAt + 0] = s0 ^ s8;
+  out[outAt + 1] = s1 ^ s9;
+  out[outAt + 2] = s2 ^ s10;
+  out[outAt + 3] = s3 ^ s11;
+  out[outAt + 4] = s4 ^ s12;
+  out[outAt + 5] = s5 ^ s13;
+  out[outAt + 6] = s6 ^ s14;
+  out[outAt + 7] = s7 ^ s15;
+}
+function loadBlock(m, bytes, at) {
+  for (let i = 0, o = at; i < 16; i++, o += 4) m[i] = bytes[o] | bytes[o + 1] << 8 | bytes[o + 2] << 16 | bytes[o + 3] << 24;
+}
+var Blake3 = class {
+  constructor() {
+    this.cv = Uint32Array.from(IV2);
+    this.blocks = 0;
+    this.chunks = 0;
+    this.block = new Uint8Array(BLOCK_LEN);
+    this.blockLen = 0;
+    this.stack = new Uint32Array(8 * 54);
+    this.depth = 0;
+    this.m = new Uint32Array(16);
+    this.pair = new Uint32Array(16);
+    this.top = new Uint32Array(8);
+  }
+  /** Compress the block at `bytes[at..]`, which more input follows. */
+  full(bytes, at) {
+    const m = this.m;
+    loadBlock(m, bytes, at);
+    const low = this.chunks >>> 0;
+    const high = this.chunks / TWO_32 >>> 0;
+    const start = this.blocks === 0 ? CHUNK_START2 : 0;
+    if (this.blocks < BLOCKS_IN_CHUNK - 1) {
+      compress2(this.cv, 0, m, low, high, BLOCK_LEN, start, this.cv, 0, false);
+      this.blocks++;
+      return;
+    }
+    const top = this.top;
+    compress2(this.cv, 0, m, low, high, BLOCK_LEN, start | CHUNK_END2, top, 0, false);
+    const pair = this.pair;
+    for (let total = this.chunks + 1; total % 2 === 0; total /= 2) {
+      this.depth--;
+      pair.set(this.stack.subarray(this.depth * 8, this.depth * 8 + 8), 0);
+      pair.set(top, 8);
+      compress2(IV2, 0, pair, 0, 0, BLOCK_LEN, PARENT2, top, 0, false);
+    }
+    this.stack.set(top, this.depth * 8);
+    this.depth++;
+    this.cv.set(IV2);
+    this.blocks = 0;
+    this.chunks++;
+  }
+  update(input) {
+    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const end = bytes.length;
+    let at = 0;
+    while (at < end) {
+      if (this.blockLen === BLOCK_LEN) {
+        this.full(this.block, 0);
+        this.blockLen = 0;
+      }
+      if (this.blockLen === 0) for (; end - at > BLOCK_LEN; at += BLOCK_LEN) this.full(bytes, at);
+      const take = Math.min(BLOCK_LEN - this.blockLen, end - at);
+      this.block.set(bytes.subarray(at, at + take), this.blockLen);
+      this.blockLen += take;
+      at += take;
+    }
+    return this;
+  }
+  /** The digest of what was read so far. Reading may go on after it. */
+  digest(length = 32) {
+    const last = new Uint8Array(BLOCK_LEN);
+    last.set(this.block.subarray(0, this.blockLen));
+    const m = new Uint32Array(16);
+    loadBlock(m, last, 0);
+    let cv = Uint32Array.from(this.cv);
+    let low = this.chunks >>> 0;
+    let high = this.chunks / TWO_32 >>> 0;
+    let blockLen = this.blockLen;
+    let flags = (this.blocks === 0 ? CHUNK_START2 : 0) | CHUNK_END2;
+    for (let d = this.depth - 1; d >= 0; d--) {
+      const right = new Uint32Array(8);
+      compress2(cv, 0, m, low, high, blockLen, flags, right, 0, false);
+      m.set(this.stack.subarray(d * 8, d * 8 + 8), 0);
+      m.set(right, 8);
+      cv = IV2;
+      low = 0;
+      high = 0;
+      blockLen = BLOCK_LEN;
+      flags = PARENT2;
+    }
+    const out = new Uint8Array(length);
+    const words2 = new Uint32Array(16);
+    for (let written = 0, block2 = 0; written < length; block2++) {
+      compress2(cv, 0, m, block2 >>> 0, block2 / TWO_32 >>> 0, blockLen, flags | ROOT3, words2, 0, true);
+      for (let i = 0; i < 16 && written < length; i++) {
+        const w = words2[i];
+        for (let b = 0; b < 4 && written < length; b++) out[written++] = w >>> 8 * b & 255;
+      }
+    }
+    return out;
+  }
+};
+function blake32(bytes, length = 32) {
+  return new Blake3().update(bytes).digest(length);
+}
+var HEX = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, "0"));
+function toHex(bytes) {
+  let s = "";
+  for (const b of bytes) s += HEX[b];
+  return s;
+}
+function blake3Hex(bytes) {
+  return toHex(blake32(bytes));
+}
+function kappa(bytes) {
+  return `blake3:${blake3Hex(bytes)}`;
+}
+
+// node_modules/prism-code/src/sha256.mjs
+var K = Uint32Array.of(
+  1116352408,
+  1899447441,
+  3049323471,
+  3921009573,
+  961987163,
+  1508970993,
+  2453635748,
+  2870763221,
+  3624381080,
+  310598401,
+  607225278,
+  1426881987,
+  1925078388,
+  2162078206,
+  2614888103,
+  3248222580,
+  3835390401,
+  4022224774,
+  264347078,
+  604807628,
+  770255983,
+  1249150122,
+  1555081692,
+  1996064986,
+  2554220882,
+  2821834349,
+  2952996808,
+  3210313671,
+  3336571891,
+  3584528711,
+  113926993,
+  338241895,
+  666307205,
+  773529912,
+  1294757372,
+  1396182291,
+  1695183700,
+  1986661051,
+  2177026350,
+  2456956037,
+  2730485921,
+  2820302411,
+  3259730800,
+  3345764771,
+  3516065817,
+  3600352804,
+  4094571909,
+  275423344,
+  430227734,
+  506948616,
+  659060556,
+  883997877,
+  958139571,
+  1322822218,
+  1537002063,
+  1747873779,
+  1955562222,
+  2024104815,
+  2227730452,
+  2361852424,
+  2428436474,
+  2756734187,
+  3204031479,
+  3329325298
+);
+var rotr = (x, n) => x >>> n | x << 32 - n;
+function sha256HexSync(bytes) {
+  const padded = new Uint8Array(bytes.length + 72 & ~63);
+  padded.set(bytes);
+  padded[bytes.length] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bytes.length / 2 ** 29));
+  view.setUint32(padded.length - 4, bytes.length << 3 >>> 0);
+  const h = Uint32Array.of(1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225);
+  const w = new Uint32Array(64);
+  for (let block2 = 0; block2 < padded.length; block2 += 64) {
+    for (let t = 0; t < 16; t += 1) w[t] = view.getUint32(block2 + t * 4);
+    for (let t = 16; t < 64; t += 1) {
+      const s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ w[t - 15] >>> 3;
+      const s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ w[t - 2] >>> 10;
+      w[t] = w[t - 16] + s0 + w[t - 7] + s1;
+    }
+    let [a, b, c, d, e, f, g2, i] = h;
+    for (let t = 0; t < 64; t += 1) {
+      const t1 = i + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + (e & f ^ ~e & g2) + K[t] + w[t] | 0;
+      const t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
+      i = g2;
+      g2 = f;
+      f = e;
+      e = d + t1 | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = t1 + t2 | 0;
+    }
+    h[0] += a;
+    h[1] += b;
+    h[2] += c;
+    h[3] += d;
+    h[4] += e;
+    h[5] += f;
+    h[6] += g2;
+    h[7] += i;
+  }
+  let s = "";
+  for (const word of h) s += word.toString(16).padStart(8, "0");
+  return s;
+}
+
+// node_modules/prism-code/src/uorc.mjs
+var MAGIC = Uint8Array.of(85, 79, 82, 67, 2, 1);
+var MAGIC_V6 = Uint8Array.of(85, 79, 82, 67, 2, 2);
+var SEAL_LENGTH = 32;
+var APPLICATION_BUDGET = Object.freeze({ objects: 16, bytes: 2 ** 30 });
+var TAG = new TextEncoder().encode("UORC-SHA256-CHAIN-v1\0");
+function fromHex(hex3) {
+  const out = new Uint8Array(hex3.length / 2);
+  for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex3.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+function concat2(parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+var sha2562 = (parts) => fromHex(sha256HexSync(concat2(parts)));
+function kappa2(bytes) {
+  return `sha256:${sha256HexSync(bytes)}`;
+}
+var noFormat = (format) => fail("archive.version", `there is no holo format ${format}`);
+function labelOf(format, bytes) {
+  if (format === 6) return kappa(bytes);
+  if (format === 5) return kappa2(bytes);
+  return noFormat(format);
+}
+function formatOf(bytes) {
+  if (bytes.length < 6 || !equal2(bytes.subarray(0, 5), MAGIC.subarray(0, 5))) return null;
+  return bytes[5] === 1 ? 5 : bytes[5] === 2 ? 6 : null;
+}
+function sealOf(format, preimage) {
+  if (format === 6) return blake32(preimage);
+  if (format === 5) return chain(preimage);
+  return noFormat(format);
+}
+var sealName = (format) => format === 6 ? "BLAKE3" : "UORC-SHA256-CHAIN-v1";
+function isUorc(bytes) {
+  return bytes.length >= 4 && bytes[0] === 85 && bytes[1] === 79 && bytes[2] === 82 && bytes[3] === 67;
+}
+function chain(preimage) {
+  let c = sha2562([TAG, Uint8Array.of(0)]);
+  const whole = preimage.length - preimage.length % 64;
+  for (let at = 0; at < whole; at += 64) c = sha2562([TAG, Uint8Array.of(1), c, preimage.subarray(at, at + 64)]);
+  const tail = preimage.subarray(whole);
+  return sha2562([TAG, Uint8Array.of(2), c, Uint8Array.of(tail.length), tail]);
+}
+function readUleb(bytes, at) {
+  let value = 0;
+  let scale = 1;
+  const start = at;
+  for (; ; ) {
+    if (at >= bytes.length || at - start > 7) return null;
+    const byte = bytes[at];
+    at += 1;
+    value += (byte & 127) * scale;
+    scale *= 128;
+    if (byte < 128) {
+      if (byte === 0 && at - start > 1) return null;
+      if (!Number.isSafeInteger(value)) return null;
+      return [value, at];
+    }
+  }
+}
+function equal2(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+function layout(bytes, budget = APPLICATION_BUDGET) {
+  const format = formatOf(bytes);
+  if (format === null) fail("archive.magic", "a holo v5 or v6 file is a UORC archive (format 2, profile 1 or 2)");
+  if (bytes.length < 8 + SEAL_LENGTH) fail("archive.bounds", "UORC archive is truncated");
+  const preimage = bytes.subarray(0, bytes.length - SEAL_LENGTH);
+  const seal = bytes.subarray(bytes.length - SEAL_LENGTH);
+  const sealed = equal2(sealOf(format, preimage), seal);
+  if (preimage[6] !== 0 || preimage[7] !== 0) fail("archive.bounds", "a holo is a self-contained archive whose objects are stored raw");
+  let read = readUleb(preimage, 8);
+  if (!read) fail("archive.bounds", "object count is not a ULEB128");
+  const [count] = read;
+  let at = read[1];
+  if (count === 0 || count > budget.objects) fail("archive.bounds", `archive declares ${count} objects; a holo holds 1 to ${budget.objects}`);
+  const lengths = [];
+  let total = 0;
+  for (let i = 0; i < count; i += 1) {
+    read = readUleb(preimage, at);
+    if (!read) fail("archive.bounds", "object length is not a ULEB128");
+    total += read[0];
+    if (total > budget.bytes) fail("archive.bounds", "archive exceeds the decode budget");
+    lengths.push(read[0]);
+    at = read[1];
+  }
+  read = readUleb(preimage, at);
+  if (!read) fail("archive.bounds", "body length is not a ULEB128");
+  const [bodyLength, start] = read;
+  if (bodyLength !== total || preimage.length - start !== total) {
+    fail("archive.bounds", "body length disagrees with the objects or the archive has trailing bytes");
+  }
+  const objects = [];
+  let offset = start;
+  for (const length of lengths) {
+    objects.push({ offset, length, bytes: preimage.subarray(offset, offset + length) });
+    offset += length;
+  }
+  return { format, objects, sealed, seal, preimage };
+}
+function readObjects(bytes, budget = APPLICATION_BUDGET) {
+  const format = formatOf(bytes);
+  if (format !== null && bytes.length >= SEAL_LENGTH) {
+    const preimage = bytes.subarray(0, bytes.length - SEAL_LENGTH);
+    if (!equal2(sealOf(format, preimage), bytes.subarray(bytes.length - SEAL_LENGTH))) {
+      throw new DigestMismatchError(`integrity failure: the holo was altered: its ${sealName(format)} seal does not match`, { check: "holo.integrity" });
+    }
+  }
+  return layout(bytes, budget).objects.map((object) => object.bytes);
+}
+
+// node_modules/prism-code/src/archive.mjs
+var MAGIC2 = "HOLO";
+var VERSION = 4;
+var MANIFEST_SCHEMA_V5 = "prism/holo/5";
+var PROVENANCE_SCHEMA_V5 = "prismpm/model-provenance/2";
+var MANIFEST_SCHEMA_V6 = "prism/holo/6";
+var PROVENANCE_SCHEMA_V6 = "prismpm/model-provenance/3";
+var EVALUATOR_PROVENANCE_SCHEMA = "prismpm/evaluator-provenance/1";
+var MANIFEST_SCHEMA = { 5: MANIFEST_SCHEMA_V5, 6: MANIFEST_SCHEMA_V6 };
+var OPTIONAL_ROLES_V6 = Object.freeze(["snapshot", "sources"]);
+var SOURCES_SCHEMA = "prism/model-sources/1";
+var SNAPSHOT_SOURCE_KIND = "lexlean-semantic-snapshot";
+var SOURCE_FILES = Object.freeze(["prism.toml", "lexlean.toml", "lexlean.lock", "lakefile.toml", "lean-toolchain", "lake-manifest.json"]);
+function isSourcePath(path) {
+  if (typeof path !== "string" || path.length === 0 || path.length > 1024 || path.includes("\\") || /[\u0000-\u001f]/.test(path)) return false;
+  const parts = path.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  if (SOURCE_FILES.includes(path)) return true;
+  if (parts[0] === "src" && parts.length >= 2 && path.endsWith(".lex.tex") && parts[parts.length - 1] !== ".lex.tex") return true;
+  return parts[0] === "language" && parts.length >= 2;
+}
+var byBytes = (a, b) => {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+};
+function readSources(bytes) {
+  let objects;
+  try {
+    objects = readObjects(bytes, { objects: 4097, bytes: 2 ** 28 });
+  } catch (cause) {
+    fail("archive.sources", `the sources object does not read: ${cause.message}`);
+  }
+  if (bytes[5] !== 2) fail("archive.sources", "the sources object is not a holo v6 container");
+  let index;
+  try {
+    index = JSON.parse(decoder.decode(objects[0]));
+  } catch {
+    fail("archive.sources", "the sources index is not JSON");
+  }
+  if (canonicalJson(index) !== decoder.decode(objects[0]) || index?.schema !== SOURCES_SCHEMA || !Array.isArray(index.files) || Object.keys(index).length !== 2) {
+    fail("archive.sources", `the sources index is not canonical ${SOURCES_SCHEMA}`);
+  }
+  if (index.files.length === 0) fail("archive.sources", "the sources index lists no file");
+  if (index.files.length !== objects.length - 1) fail("archive.sources", "the sources index and the container hold different numbers of files");
+  return index.files.map((file, i) => {
+    if (!file || typeof file !== "object" || Object.keys(file).sort().join() !== "kappa,length,path") fail("archive.sources", `sources file ${i} is not { path, kappa, length }`);
+    if (!isSourcePath(file.path)) fail("archive.sources", `sources file ${JSON.stringify(file.path)} is not a file that decides the model`);
+    if (i > 0 && byBytes(index.files[i - 1].path, file.path) >= 0) fail("archive.sources", "the sources paths are not unique and sorted by their bytes");
+    const content = objects[i + 1];
+    if (file.kappa !== labelOf(6, content) || file.length !== content.length) fail("archive.sources", `sources file ${file.path} is not the bytes the index names`);
+    return { path: file.path, bytes: content };
+  });
+}
+function optionalRolesOf(manifest) {
+  const listed = new Set(Array.isArray(manifest?.objects) ? manifest.objects.map((row) => row?.role) : []);
+  return OPTIONAL_ROLES_V6.filter((role) => listed.has(role));
+}
+var PROVENANCE_SCHEMA = { 5: PROVENANCE_SCHEMA_V5, 6: PROVENANCE_SCHEMA_V6 };
+var ROLES_V5 = Object.freeze(["manifest", "source-manifest", "provenance", "capabilities", "guest", "view", "model"]);
+var ROLE_ATTESTATIONS = "attestations";
+var KIND = Object.freeze({ APP_MANIFEST: 15, METADATA: 8, EXTENSION: 14, CONTENT_BLOB: 16 });
+var LABEL_LENGTH = 71;
+var FOOTER_LENGTH = 32;
+var HEADER_LENGTH = 10;
+var TABLE_ENTRY_LENGTH = 24;
+var DIRECTORY_EXTENSION = "https://hologram.foundation/extension/application-directory/v1";
+var MODEL_EXTENSION = "https://uor.foundation/extension/prismpm-model/v1";
+var APP_MANIFEST_URI = "https://hologram.foundation/realization/app-manifest";
+var MANIFEST_LENGTH = 356;
+var MANIFEST_PREFIX_LENGTH = 57;
+var MANIFEST_SUFFIX_HEX = "5200000000000000020000000008000000686f6c6f5f72756e1a000000686f6c6f6772616d3a67756573742f636f72652d7761736d4031030a000000696e6465782e68746d6c08000000706f727461626c6500000000";
+var decoder = new TextDecoder("utf-8", { fatal: true });
+function asBytes(source) {
+  if (source instanceof Uint8Array) return source;
+  if (source instanceof ArrayBuffer) return new Uint8Array(source);
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  fail("archive.input", "expected bytes (Uint8Array or ArrayBuffer)");
+}
+function u64(view, offset) {
+  const value = view.getBigUint64(offset, true);
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) fail("archive.bounds", `field at ${offset} exceeds 2^53`);
+  return Number(value);
+}
+function isLabel(bytes) {
+  if (bytes.length !== LABEL_LENGTH) return false;
+  for (let i = 0; i < 7; i++) if (bytes[i] !== "blake3:".charCodeAt(i)) return false;
+  for (let i = 7; i < LABEL_LENGTH; i++) {
+    const c = bytes[i];
+    if (!(c >= 48 && c <= 57 || c >= 97 && c <= 102)) return false;
+  }
+  return true;
+}
+function parseArchive(source) {
+  const bytes = asBytes(source);
+  if (isUorc(bytes)) return parseArchiveV5(bytes);
+  if (bytes.length < HEADER_LENGTH + FOOTER_LENGTH) fail("archive.bounds", "archive shorter than header and footer");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (magic !== MAGIC2) fail("archive.magic", `expected magic ${MAGIC2}, found ${JSON.stringify(magic)}`);
+  const version = view.getUint16(4, true);
+  if (version !== VERSION) fail("archive.version", `expected physical version ${VERSION}, found ${version}`);
+  const flags = view.getUint16(6, true);
+  if (flags !== 0) fail("archive.flags", `expected flags 0, found ${flags}`);
+  const count = view.getUint16(8, true);
+  const tableEnd = HEADER_LENGTH + count * TABLE_ENTRY_LENGTH;
+  const bodyEnd = bytes.length - FOOTER_LENGTH;
+  if (tableEnd > bodyEnd) fail("archive.bounds", `section table of ${count} entries overruns the archive`);
+  const sections = [];
+  let cursor = tableEnd;
+  for (let i = 0; i < count; i++) {
+    const at = HEADER_LENGTH + i * TABLE_ENTRY_LENGTH;
+    const kind = u64(view, at);
+    const offset = u64(view, at + 8);
+    const length = u64(view, at + 16);
+    if (offset !== cursor) fail("archive.bounds", `section ${i} starts at ${offset}, expected ${cursor}`);
+    if (offset + length > bodyEnd) fail("archive.bounds", `section ${i} overruns the archive body`);
+    sections.push({ index: i, kind, offset, length, body: bytes.subarray(offset, offset + length) });
+    cursor = offset + length;
+  }
+  if (cursor !== bodyEnd) fail("archive.bounds", `sections end at ${cursor}, body ends at ${bodyEnd}`);
+  const body = bytes.subarray(0, bodyEnd);
+  const footer = blake3HexOf(bytes.subarray(bodyEnd));
+  const fingerprint = blake3Hex(body);
+  const labelMismatches = [];
+  const text = (slice, check, what) => {
+    try {
+      return decoder.decode(slice);
+    } catch {
+      if (footer !== fingerprint) {
+        throw new DigestMismatchError(`integrity failure: the holo was altered: the footer is not the BLAKE3 of the body, and ${what} is not UTF-8`, { check: "holo.integrity" });
+      }
+      return fail(check, `${what} is not UTF-8`);
+    }
+  };
+  let manifest = null;
+  let metadata = null;
+  const extensions = [];
+  const blobs = [];
+  try {
+    for (const section of sections) {
+      const b = section.body;
+      switch (section.kind) {
+        case KIND.APP_MANIFEST: {
+          if (b.length !== MANIFEST_LENGTH) fail("archive.manifest", `application manifest is ${b.length} bytes, expected ${MANIFEST_LENGTH}`);
+          const nul = b.indexOf(0);
+          if (nul !== MANIFEST_PREFIX_LENGTH - 5) fail("archive.manifest", "application manifest URI has the wrong length");
+          const uri = text(b.subarray(0, nul), "archive.manifest", "the application manifest URI");
+          if (uri !== APP_MANIFEST_URI) fail("archive.manifest", `application manifest URI is ${uri}`);
+          const labelCount = new DataView(b.buffer, b.byteOffset + nul + 1, 4).getUint32(0, true);
+          if (labelCount !== 3) fail("archive.manifest", `application manifest declares ${labelCount} labels, expected 3`);
+          const labels = [];
+          for (let i = 0; i < 3; i++) {
+            const label = b.subarray(MANIFEST_PREFIX_LENGTH + i * LABEL_LENGTH, MANIFEST_PREFIX_LENGTH + (i + 1) * LABEL_LENGTH);
+            if (!isLabel(label)) fail("archive.manifest", `application manifest label ${i} is not a blake3 label`);
+            labels.push(decoder.decode(label));
+          }
+          const suffix = b.subarray(MANIFEST_PREFIX_LENGTH + 3 * LABEL_LENGTH);
+          if (blake3HexOf(suffix) !== MANIFEST_SUFFIX_HEX) fail("archive.manifest", "application manifest layer suffix is not the Wire constant");
+          if (manifest) fail("archive.manifest", "more than one application manifest");
+          manifest = { uri, labels, suffix, section: section.index };
+          break;
+        }
+        case KIND.METADATA: {
+          if (metadata) fail("archive.metadata", "more than one metadata section");
+          metadata = { text: text(b, "archive.metadata", `metadata section ${section.index}`), section: section.index };
+          break;
+        }
+        case KIND.EXTENSION: {
+          if (b.length < 2) fail("archive.extension", "extension shorter than its name length");
+          const nameLength = b[0] | b[1] << 8;
+          if (2 + nameLength > b.length) fail("archive.extension", "extension name overruns the section");
+          const name = text(b.subarray(2, 2 + nameLength), "archive.extension", `the name of extension section ${section.index}`);
+          const payload = b.subarray(2 + nameLength);
+          extensions.push({ name, payload, text: text(payload, "archive.extension", `extension ${name}`), section: section.index });
+          break;
+        }
+        case KIND.CONTENT_BLOB: {
+          if (b.length < LABEL_LENGTH) fail("archive.blob", "content blob shorter than its label");
+          const labelBytes = b.subarray(0, LABEL_LENGTH);
+          if (!isLabel(labelBytes)) fail("archive.blob", `content blob ${blobs.length} has no blake3 label`);
+          const label = decoder.decode(labelBytes);
+          const content = b.subarray(LABEL_LENGTH);
+          const actual = kappa(content);
+          if (actual !== label) labelMismatches.push({ section: section.index, label, actual });
+          blobs.push({ label, content, section: section.index });
+          break;
+        }
+        default:
+          fail("archive.kind", `unknown section kind ${section.kind} at section ${section.index}`);
+      }
+    }
+    if (!manifest) fail("archive.manifest", "no application manifest section");
+  } catch (error) {
+    if (footer !== fingerprint && error?.code !== DigestMismatchError.code && !(error instanceof DigestMismatchError)) {
+      throw new DigestMismatchError(`integrity failure: the holo was altered: the footer is not the BLAKE3 of the body (${error.code ?? "parse"}: ${error.message})`, { check: "holo.integrity", cause: error });
+    }
+    throw error;
+  }
+  return {
+    bytes,
+    body,
+    version,
+    flags,
+    sections,
+    manifest,
+    metadata,
+    extensions,
+    blobs,
+    footer,
+    fingerprint,
+    verification: {
+      footer: footer === fingerprint,
+      labels: labelMismatches.length === 0,
+      labelMismatches
+    }
+  };
+}
+var hexOf2 = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+function parseArchiveV5(bytes) {
+  const { format, objects, sealed, seal, preimage } = layout(bytes);
+  const kappa3 = (object) => labelOf(format, object);
+  let optional = [];
+  if (format === 6 && objects.length > 0) {
+    try {
+      optional = optionalRolesOf(JSON.parse(decoder.decode(objects[0].bytes)));
+    } catch {
+      optional = [];
+    }
+  }
+  const base = ROLES_V5.length + optional.length;
+  if (objects.length !== base && objects.length !== base + 1) {
+    fail("archive.bounds", `a v${format} application holo holds ${base} objects, or ${base + 1} when signed; this one holds ${objects.length}`);
+  }
+  const roles = [...ROLES_V5, ...optional, ROLE_ATTESTATIONS];
+  const sections = objects.map((object, index) => ({ index, kind: roles[index], offset: object.offset, length: object.length, body: object.bytes }));
+  const text = (slice, what) => {
+    try {
+      return decoder.decode(slice);
+    } catch {
+      if (!sealed) throw new DigestMismatchError(`integrity failure: the holo was altered: its seal does not match, and ${what} is not UTF-8`, { check: "holo.integrity" });
+      return fail("archive.manifest", `${what} is not UTF-8`);
+    }
+  };
+  const manifestText = text(objects[0].bytes, "the manifest");
+  let holoManifest;
+  try {
+    holoManifest = JSON.parse(manifestText);
+  } catch (error) {
+    if (!sealed) throw new DigestMismatchError("integrity failure: the holo was altered: its seal does not match", { check: "holo.integrity", cause: error });
+    fail("archive.manifest", `the manifest is not JSON: ${error.message}`);
+  }
+  if (holoManifest?.schema !== MANIFEST_SCHEMA[format]) fail("archive.manifest", `the manifest schema is ${JSON.stringify(holoManifest?.schema)}, expected ${MANIFEST_SCHEMA[format]}`);
+  const layer = (kind) => Array.isArray(holoManifest.layers) ? holoManifest.layers.find((l) => l.kind === kind) : void 0;
+  const labels = [holoManifest.requires, layer("wasm")?.kappa, layer("view")?.kappa];
+  const blobs = [3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ label: kappa3(objects[index].bytes), content: objects[index].bytes, section: index }));
+  const extensions = [
+    { name: MODEL_EXTENSION, payload: objects[2].bytes, text: text(objects[2].bytes, "the provenance object"), section: 2 }
+  ];
+  if (objects.length > base) {
+    const payload = objects[base].bytes;
+    extensions.push({ name: "https://uor.foundation/extension/attestation-bundle/v1", payload, text: text(payload, "the attestation object"), section: base });
+  }
+  const metadataText = text(objects[1].bytes, "the source manifest");
+  const listed = Array.isArray(holoManifest.objects) ? holoManifest.objects : [];
+  const expected = [1, 3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ role: roles[index], kappa: kappa3(objects[index].bytes), length: objects[index].length }));
+  const labelMismatches = expected.filter((row, i) => listed[i]?.role !== row.role || listed[i]?.kappa !== row.kappa || listed[i]?.length !== row.length).map((row) => ({ section: roles.indexOf(row.role), label: listed.find((l) => l.role === row.role)?.kappa ?? null, actual: row.kappa }));
+  if (listed.length !== expected.length) labelMismatches.push({ section: null, label: null, actual: null });
+  const fingerprint = hexOf2(seal);
+  return {
+    format,
+    bytes,
+    body: preimage,
+    version: format,
+    flags: 0,
+    sections,
+    manifest: { uri: MANIFEST_SCHEMA[format], labels, section: 0 },
+    holoManifest,
+    metadata: { text: metadataText, section: 1 },
+    extensions,
+    blobs,
+    footer: fingerprint,
+    fingerprint: sealed ? fingerprint : null,
+    kappa: kappa3(bytes),
+    optional,
+    optionalProblem: optionalProblemOf(optional, objects, metadataText),
+    verification: {
+      footer: sealed,
+      seal: sealed,
+      labels: labelMismatches.length === 0,
+      labelMismatches
+    }
+  };
+}
+function optionalProblemOf(optional, objects, metadataText) {
+  const at = (role) => optional.includes(role) ? objects[ROLES_V5.length + optional.indexOf(role)].bytes : null;
+  const snapshot = at("snapshot");
+  if (snapshot) {
+    let row;
+    try {
+      row = JSON.parse(metadataText)?.files?.find((file) => file.kind === SNAPSHOT_SOURCE_KIND);
+    } catch {
+      row = void 0;
+    }
+    if (!row) return `the holo carries a snapshot, and its source manifest names no ${SNAPSHOT_SOURCE_KIND}`;
+    if (row.sha256 !== sha256HexSync(snapshot)) return `the snapshot object's sha256 is not the source manifest's ${SNAPSHOT_SOURCE_KIND}`;
+  }
+  const sources = at("sources");
+  if (sources) {
+    try {
+      readSources(sources);
+    } catch (error) {
+      return error.message;
+    }
+  }
+  return null;
+}
+function blake3HexOf(bytes) {
+  let s = "";
+  for (const b of bytes) s += b.toString(16).padStart(2, "0");
+  return s;
+}
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function resolveArchive(parsed) {
+  if (parsed.format >= 5) return resolveArchiveV5(parsed);
+  const extension = (name) => parsed.extensions.find((e) => e.name === name);
+  const directoryExtension = extension(DIRECTORY_EXTENSION);
+  const modelExtension = extension(MODEL_EXTENSION);
+  if (!directoryExtension) fail("archive.directory", `missing extension ${DIRECTORY_EXTENSION}`);
+  if (!modelExtension) fail("archive.provenance", `missing extension ${MODEL_EXTENSION}`);
+  const directory = JSON.parse(directoryExtension.text);
+  const provenance = JSON.parse(modelExtension.text);
+  const byLabel = new Map(parsed.blobs.map((b) => [b.label, b]));
+  const blob = (label, what) => {
+    const found = byLabel.get(label);
+    if (!found) fail("archive.directory", `${what} ${label} is not a content blob of this archive`);
+    return found;
+  };
+  const layers = Array.isArray(directory.layers) ? directory.layers : [];
+  const wasmLayer = layers.find((l) => l.kind === "wasm");
+  const viewLayer = layers.find((l) => l.kind === "view");
+  if (!wasmLayer) fail("archive.directory", "application directory has no wasm layer");
+  if (!viewLayer) fail("archive.directory", "application directory has no view layer");
+  if (wasmLayer.entry !== "holo_run") fail("archive.directory", `wasm layer entry is ${wasmLayer.entry}, expected holo_run`);
+  if (typeof provenance.model_content_kappa !== "string") fail("archive.provenance", "model extension names no model_content_kappa");
+  const guest = blob(wasmLayer.content_kappa, "wasm layer");
+  const view = blob(viewLayer.content_kappa, "view layer");
+  const model = blob(provenance.model_content_kappa, "model document");
+  const capabilities = blob(directory.requires_kappa, "capability set");
+  const consistent = provenance.guest_content_kappa === wasmLayer.content_kappa && parsed.manifest.labels.includes(wasmLayer.content_kappa) && parsed.manifest.labels.includes(viewLayer.content_kappa) && parsed.manifest.labels.includes(directory.requires_kappa) && parsed.manifest.uri === APP_MANIFEST_URI;
+  let modelDocument;
+  try {
+    modelDocument = JSON.parse(decoder.decode(model.content));
+  } catch (error) {
+    fail("archive.model", `model document is not JSON: ${error.message}`);
+  }
+  return {
+    directory,
+    provenance,
+    modelDocument,
+    guest,
+    view,
+    model,
+    capabilities,
+    identities: {
+      archiveFingerprint: parsed.fingerprint,
+      footer: parsed.footer,
+      guestKappa: guest.label,
+      viewKappa: view.label,
+      modelKappa: model.label,
+      capabilitiesKappa: capabilities.label,
+      applicationKappa: provenance.application_kappa ?? null,
+      verified: parsed.verification.footer && parsed.verification.labels && consistent,
+      consistent
+    }
+  };
+}
+function resolveArchiveV5(parsed) {
+  const manifest = parsed.holoManifest;
+  const provenance = JSON.parse(parsed.extensions.find((e) => e.name === MODEL_EXTENSION).text);
+  const [capabilities, guest, view, model] = parsed.blobs;
+  const wasmLayer = manifest.layers?.find((l) => l.kind === "wasm");
+  const viewLayer = manifest.layers?.find((l) => l.kind === "view");
+  const entry = ["hologram:guest/core-wasm@2", "hologram:guest/core-wasm@3"].includes(wasmLayer?.contract) ? "holo_step" : "holo_run";
+  if (!wasmLayer || wasmLayer.entry !== entry) fail("archive.directory", `the manifest has no wasm layer entered at ${entry}`);
+  if (!viewLayer) fail("archive.directory", "the manifest has no view layer");
+  const applicationKappa = labelOf(parsed.format, parsed.sections[0].body);
+  const consistent = canonicalJson(manifest) === decoder.decode(parsed.sections[0].body) && manifest.requires === capabilities.label && wasmLayer.kappa === guest.label && viewLayer.kappa === view.label && (provenance.schema === PROVENANCE_SCHEMA[parsed.format] || parsed.format === 6 && provenance.schema === EVALUATOR_PROVENANCE_SCHEMA) && provenance.guest_content_kappa === guest.label && provenance.model_content_kappa === model.label && provenance.view_binding?.view_content_kappa === view.label && provenance.application_kappa === applicationKappa && canonicalJson(provenance) === parsed.extensions.find((e) => e.name === MODEL_EXTENSION).text && !parsed.optionalProblem;
+  let modelDocument;
+  try {
+    modelDocument = JSON.parse(decoder.decode(model.content));
+  } catch (error) {
+    fail("archive.model", `model document is not JSON: ${error.message}`);
+  }
+  return {
+    directory: { schema_version: parsed.format, primary_layer: 0, requires_kappa: manifest.requires, layers: manifest.layers.map((l) => ({ ...l, content_kappa: l.kappa })) },
+    manifest,
+    provenance,
+    modelDocument,
+    guest,
+    view,
+    model,
+    capabilities,
+    identities: {
+      archiveFingerprint: parsed.fingerprint,
+      footer: parsed.footer,
+      archiveKappa: parsed.kappa,
+      basis: manifest.basis ?? null,
+      guestKappa: guest.label,
+      viewKappa: view.label,
+      modelKappa: model.label,
+      capabilitiesKappa: capabilities.label,
+      applicationKappa,
+      verified: parsed.verification.seal && parsed.verification.labels && consistent,
+      consistent
+    }
+  };
+}
+var encoder = new TextEncoder();
+
+// node_modules/prism-code/src/capabilities.mjs
+var DEFAULT_SET = "default";
+var CAPABILITY_KINDS = Object.freeze(["outbound-hosts", "key-value-stores", "variables", "providers"]);
+var ENTRY = Object.freeze({
+  "outbound-hosts": /^([*]|[a-z][a-z0-9+.-]*):\/\/([*]|([*][.])?[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*)(:([*]|[0-9]{1,5}))?$/,
+  "key-value-stores": /^([*]|[a-z0-9][a-z0-9_-]*)$/,
+  variables: /^([*]|[a-z][a-z0-9_]*)$/,
+  providers: /^([*]|[a-z][a-z0-9-]*)$/
+});
+var MEMBERS = CAPABILITY_KINDS.flatMap((kind) => [`allow-${kind}`, `deny-${kind}`]);
+var DEFAULT_PORTS = Object.freeze({ http: "80", https: "443", ws: "80", wss: "443" });
+var invalid = (message) => fail("capabilities.invalid", message);
+function parseHostEntry(entry) {
+  const [scheme, rest] = entry.split("://");
+  const colon = rest.indexOf(":");
+  return colon < 0 ? { scheme, host: rest, port: null } : { scheme, host: rest.slice(0, colon), port: rest.slice(colon + 1) };
+}
+function hostMatches(entry, url) {
+  const e = parseHostEntry(entry);
+  if (e.scheme !== "*" && e.scheme !== url.scheme) return false;
+  if (e.host.startsWith("*.")) {
+    if (!url.host.endsWith(e.host.slice(1))) return false;
+  } else if (e.host !== "*" && e.host !== url.host) return false;
+  if (e.port === "*") return true;
+  if (e.port === null) return url.port === (DEFAULT_PORTS[url.scheme] ?? "");
+  return e.port === url.port;
+}
+function requestedUrl(resource) {
+  let url;
+  try {
+    url = new URL(resource);
+  } catch {
+    return null;
+  }
+  const scheme = url.protocol.slice(0, -1);
+  if (!url.hostname) return null;
+  return { scheme, host: url.hostname.toLowerCase(), port: url.port || DEFAULT_PORTS[scheme] || "" };
+}
+function matches(kind, entry, resource) {
+  if (kind === "outbound-hosts") return hostMatches(entry, resource);
+  return entry === "*" || entry === resource;
+}
+function grantOf(capabilities, setName = DEFAULT_SET) {
+  if (capabilities !== null && capabilities !== void 0 && !Object.hasOwn(capabilities.sets, setName)) {
+    invalid(`the capability file has no set ${setName}; it has ${Object.keys(capabilities.sets).join(", ")}`);
+  }
+  const set = capabilities ? capabilities.sets[setName] : {};
+  const list = (member) => set[member] ?? [];
+  const allows = (kind, resource) => {
+    if (!CAPABILITY_KINDS.includes(kind)) fail("capabilities.kind", `unknown capability kind ${kind}; the kinds are ${CAPABILITY_KINDS.join(", ")}`);
+    if (typeof resource !== "string") return false;
+    const subject = kind === "outbound-hosts" ? requestedUrl(resource) : resource;
+    if (subject === null) return false;
+    return list(`allow-${kind}`).some((e) => matches(kind, e, subject)) && !list(`deny-${kind}`).some((e) => matches(kind, e, subject));
+  };
+  const name = capabilities ? setName : null;
+  return Object.freeze({
+    /** The set in force, or null when no capability file was given. */
+    set: name,
+    /** The members of that set (frozen), or null when no capability file was given (#283 compares the world with them). */
+    members: capabilities ? set : null,
+    allows,
+    /** Throws `CapabilityDeniedError` (`capabilities.<kind>`) unless `allows(kind, resource)`. */
+    assert(kind, resource) {
+      if (allows(kind, resource)) return;
+      throw new CapabilityDeniedError(
+        name === null ? `${kind} ${JSON.stringify(resource)} is denied: no capability file grants anything` : `${kind} ${JSON.stringify(resource)} is denied by capability set ${name}`,
+        { check: `capabilities.${kind}`, details: { kind, resource, set: name } }
+      );
+    },
+    /**
+     * Throws `CapabilityDeniedError` (`capabilities.import`) for a guest import
+     * the grant does not link. The world `hologram:guest/core-wasm@1` lists no
+     * imports, so no import names a capability kind and every import is denied.
+     */
+    linkImport(entry) {
+      throw new CapabilityDeniedError(
+        `guest import ${entry.module}.${entry.name} (${entry.kind}) is denied: the world hologram:guest/core-wasm@1 lists no imports, so no capability set can grant one`,
+        { check: "capabilities.import", details: { import: { module: entry.module, name: entry.name, kind: entry.kind }, set: name } }
+      );
+    }
+  });
+}
+var NO_CAPABILITIES = grantOf(null);
+
+// node_modules/prism-code/src/session.mjs
+var SESSION_CONTRACT = "hologram:guest/core-wasm@2";
+var SESSION_EXPORTS = Object.freeze(["holo_alloc", "holo_step", "memory"]);
+var CHECKPOINT_CONTRACT = "hologram:guest/core-wasm@3";
+var CHECKPOINT_EXPORTS = Object.freeze(["holo_alloc", "holo_restore", "holo_state", "holo_step", "memory"]);
+
+// node_modules/prism-code/src/core.mjs
+var CORE_CONTRACT = "hologram:guest/core-wasm@1";
+var REQUIRED_EXPORTS = Object.freeze({
+  [CORE_CONTRACT]: ["memory", "holo_alloc", "holo_run"],
+  [SESSION_CONTRACT]: [...SESSION_EXPORTS],
+  [CHECKPOINT_CONTRACT]: [...CHECKPOINT_EXPORTS]
+});
+async function compileGuest(wasmBytes, grant = NO_CAPABILITIES, contract = CORE_CONTRACT) {
+  let module;
+  try {
+    module = await WebAssembly.compile(wasmBytes);
+  } catch (error) {
+    fail("core.compile", `guest does not compile: ${error.message}`);
+  }
+  for (const entry of WebAssembly.Module.imports(module)) grant.linkImport(entry);
+  const exportNames = WebAssembly.Module.exports(module).map((e) => e.name).sort();
+  const expected = [...REQUIRED_EXPORTS[contract] ?? REQUIRED_EXPORTS[CORE_CONTRACT]].sort();
+  if (exportNames.length !== expected.length || exportNames.some((n, i) => n !== expected[i])) {
+    fail("core.exports", `guest exports ${JSON.stringify(exportNames)}, expected ${JSON.stringify(expected)}`);
+  }
+  return module;
+}
+function checkRequest(request, limits = {}) {
+  if (!(request instanceof Uint8Array)) fail("core.request", "request must be a Uint8Array");
+  if (limits.guestAllocation !== void 0 && request.length > limits.guestAllocation) {
+    fail("core.allocation", `request of ${request.length} bytes exceeds the guest allocation maximum ${limits.guestAllocation}`);
+  }
+}
+function instantiateGuest(module, imports = {}) {
+  return new WebAssembly.Instance(module, imports);
+}
+function runInstance(instance, request) {
+  const { exports } = instance;
+  const at = exports.holo_alloc(request.length) >>> 0;
+  new Uint8Array(exports.memory.buffer, at, request.length).set(request);
+  const packed = BigInt.asUintN(64, exports.holo_run(at, request.length));
+  const offset = Number(packed >> 32n);
+  const length = Number(packed & 0xffffffffn);
+  if (offset + length > exports.memory.buffer.byteLength) {
+    fail("core.response", `guest response ${offset}+${length} lies outside its memory`);
+  }
+  return new Uint8Array(exports.memory.buffer.slice(offset, offset + length));
+}
+function equalBytes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+async function runAcceptance(vectors, dispatch) {
+  const failed = [];
+  let index = 0;
+  for (const vector of vectors) {
+    let actual;
+    try {
+      actual = await dispatch(vector.request);
+    } catch (error) {
+      failed.push({ index, request: vector.request, expected: vector.response, error });
+      index++;
+      continue;
+    }
+    if (!equalBytes(actual, vector.response)) {
+      failed.push({ index, request: vector.request, expected: vector.response, actual });
+    }
+    index++;
+  }
+  return { total: vectors.length, passed: vectors.length - failed.length, failed };
+}
+
+// node_modules/prism-code/src/middleware.mjs
+var MIDDLEWARE_STEPS = Object.freeze(["verify", "instantiate", "dispatch", "record"]);
+var PRIORITIES = ["high", "normal", "low"];
+var RELATIONS = ["before", "after"];
+function checkMiddleware(middleware) {
+  if (typeof middleware !== "function") fail("middleware.shape", "a middleware is a function (next, context) => handler");
+}
+function checkTags(tags) {
+  if (!Array.isArray(tags) || tags.some((t) => typeof t !== "string")) fail("middleware.shape", "tags must be an array of strings");
+  return [...tags];
+}
+function wrap(entry, next, context) {
+  return async (args) => {
+    let passed = {};
+    const inner = async (innerArgs) => {
+      try {
+        return await next(innerArgs);
+      } catch (error) {
+        passed = { error };
+        throw error;
+      }
+    };
+    try {
+      const handler = entry.middleware(inner, context);
+      if (typeof handler !== "function") fail("middleware.shape", `middleware ${entry.name ?? "(anonymous)"} did not return a handler`);
+      return await handler(args);
+    } catch (error) {
+      if (error instanceof PrismError || "error" in passed && passed.error === error) throw error;
+      const label = entry.name ?? "(anonymous)";
+      throw new MiddlewareError(`middleware ${label} at step ${entry.step} failed: ${error?.message ?? String(error)}`, {
+        details: { name: entry.name ?? null, step: entry.step, tags: [...entry.tags] },
+        cause: error
+      });
+    }
+  };
+}
+var MiddlewareStack = class _MiddlewareStack {
+  #absolute = [];
+  #relative = [];
+  #named(name) {
+    return this.#absolute.find((e) => e.name === name) ?? this.#relative.find((e) => e.name === name);
+  }
+  #claim(name, override) {
+    if (name === void 0) return;
+    if (typeof name !== "string" || name === "") fail("middleware.shape", "a middleware name is a non-empty string");
+    if (!this.#named(name)) return;
+    if (!override) fail("middleware.name", `a middleware named ${name} is already on the stack; pass override: true to replace it`);
+    this.remove(name);
+  }
+  /** Add a middleware at a step: `{ step, name?, tags?, priority?: 'high' | 'normal' | 'low', override? }`. */
+  add(middleware, options = {}) {
+    checkMiddleware(middleware);
+    const { step, name, tags = [], priority = "normal", override = false } = options;
+    if (!MIDDLEWARE_STEPS.includes(step)) fail("middleware.step", `step must be one of ${MIDDLEWARE_STEPS.join(", ")}, not ${JSON.stringify(step)}`);
+    if (!PRIORITIES.includes(priority)) fail("middleware.shape", `priority must be one of ${PRIORITIES.join(", ")}`);
+    const entry = { middleware, step, name, tags: checkTags(tags), priority };
+    this.#claim(name, override);
+    this.#absolute.push(entry);
+    return this;
+  }
+  /**
+   * Add a middleware next to a named one, at that one's step:
+   * `{ relation: 'before' | 'after', toMiddleware, name?, tags?, override? }`.
+   * The target may be added later; it must be on the stack when a step runs.
+   */
+  addRelativeTo(middleware, options = {}) {
+    checkMiddleware(middleware);
+    const { relation, toMiddleware, name, tags = [], override = false } = options;
+    if (!RELATIONS.includes(relation)) fail("middleware.shape", `relation must be before or after, not ${JSON.stringify(relation)}`);
+    if (typeof toMiddleware !== "string") fail("middleware.shape", "toMiddleware names the middleware to sit next to");
+    const entry = { middleware, name, tags: checkTags(tags), relation, toMiddleware };
+    this.#claim(name, override);
+    this.#relative.push(entry);
+    return this;
+  }
+  /** Remove a middleware by name or by the function itself. Returns whether anything was removed. */
+  remove(nameOrMiddleware) {
+    const match = typeof nameOrMiddleware === "string" ? (e) => e.name === nameOrMiddleware : (e) => e.middleware === nameOrMiddleware;
+    const before = this.#absolute.length + this.#relative.length;
+    this.#absolute = this.#absolute.filter((e) => !match(e));
+    this.#relative = this.#relative.filter((e) => !match(e));
+    return this.#absolute.length + this.#relative.length !== before;
+  }
+  /** Remove every middleware carrying `tag`. Returns whether anything was removed. */
+  removeByTag(tag2) {
+    const before = this.#absolute.length + this.#relative.length;
+    this.#absolute = this.#absolute.filter((e) => !e.tags.includes(tag2));
+    this.#relative = this.#relative.filter((e) => !e.tags.includes(tag2));
+    return this.#absolute.length + this.#relative.length !== before;
+  }
+  /** Apply a `Pluggable`, an object with `applyToStack(stack)`. */
+  use(pluggable) {
+    if (!pluggable || typeof pluggable.applyToStack !== "function") fail("middleware.shape", "a pluggable has an applyToStack(stack) method");
+    pluggable.applyToStack(this);
+    return this;
+  }
+  /** A copy with the same entries; changing one stack leaves the other alone. */
+  clone() {
+    const copy = new _MiddlewareStack();
+    for (const e of this.#absolute) copy.add(e.middleware, { step: e.step, name: e.name, tags: e.tags, priority: e.priority });
+    for (const e of this.#relative) copy.addRelativeTo(e.middleware, { relation: e.relation, toMiddleware: e.toMiddleware, name: e.name, tags: e.tags });
+    return copy;
+  }
+  /** Every entry in the order it runs: by step, then outermost first. */
+  identify() {
+    return this.#ordered().map((e) => ({ step: e.step, name: e.name ?? null, tags: [...e.tags] }));
+  }
+  #ordered() {
+    const pending = /* @__PURE__ */ new Map();
+    for (const e of this.#relative) {
+      if (!pending.has(e.toMiddleware)) pending.set(e.toMiddleware, []);
+      pending.get(e.toMiddleware).push(e);
+    }
+    const placed = /* @__PURE__ */ new Set();
+    const expand2 = (entry, step) => {
+      const resolved = { ...entry, step };
+      placed.add(entry);
+      const around = entry.name === void 0 ? [] : pending.get(entry.name) ?? [];
+      const before = around.filter((e) => e.relation === "before").flatMap((e) => expand2(e, step));
+      const after = around.filter((e) => e.relation === "after").flatMap((e) => expand2(e, step));
+      return [...before, resolved, ...after];
+    };
+    const order = [];
+    for (const step of MIDDLEWARE_STEPS) {
+      const here = this.#absolute.filter((e) => e.step === step);
+      for (const priority of PRIORITIES) {
+        for (const e of here.filter((x) => x.priority === priority)) order.push(...expand2(e, step));
+      }
+    }
+    const stray = this.#relative.find((e) => !placed.has(e));
+    if (stray) {
+      fail("middleware.relative", `middleware ${stray.name ?? "(anonymous)"} is ${stray.relation} ${stray.toMiddleware}, which is not on the stack`);
+    }
+    return order;
+  }
+  /** The handler for one step: every middleware at that step around `terminal`. */
+  resolve(step, terminal, context = {}) {
+    if (!MIDDLEWARE_STEPS.includes(step)) fail("middleware.step", `step must be one of ${MIDDLEWARE_STEPS.join(", ")}, not ${JSON.stringify(step)}`);
+    const here = this.#ordered().filter((e) => e.step === step);
+    const stepContext = { ...context, step };
+    let handler = terminal;
+    for (let i = here.length - 1; i >= 0; i--) handler = wrap(here[i], handler, stepContext);
+    return handler;
+  }
+};
+function createMiddlewareStack() {
+  return new MiddlewareStack();
+}
+
+// node_modules/prism-code/src/tracing.mjs
+var STATUS_ERROR = 2;
+var KIND_INTERNAL = 0;
+var TRACING_TAG = "tracing";
+function attributesBefore(step, args, context) {
+  const attributes = { "prism.step": step };
+  const app = context.application;
+  if (app?.name) attributes["prism.application.name"] = app.name;
+  if (app?.kind) attributes["prism.application.kind"] = app.kind;
+  if (args?.request instanceof Uint8Array) attributes["prism.request.size"] = args.request.length;
+  return attributes;
+}
+function attributesAfter(step, result) {
+  if (step === "verify" && result && typeof result === "object") {
+    return { "prism.verdict.level": result.level, "prism.verdict.passed": result.passed };
+  }
+  if ((step === "dispatch" || step === "record") && result instanceof Uint8Array) return { "prism.response.size": result.length };
+  return {};
+}
+function tracingMiddleware(tracer, step) {
+  return (next, context) => async (args) => tracer.startActiveSpan(`prism.${step}`, { kind: KIND_INTERNAL, attributes: attributesBefore(step, args, context) }, async (span) => {
+    try {
+      const result = await next(args);
+      span.setAttributes(attributesAfter(step, result));
+      return result;
+    } catch (error) {
+      span.recordException(error);
+      span.setStatus({ code: STATUS_ERROR, message: error?.message ?? String(error) });
+      if (error?.code) span.setAttribute("prism.error.code", error.code);
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
+}
+function experimental_tracing({ tracer, steps = MIDDLEWARE_STEPS } = {}) {
+  if (!tracer || typeof tracer.startActiveSpan !== "function") {
+    fail("middleware.shape", "experimental_tracing needs a tracer with startActiveSpan, such as trace.getTracer() from @opentelemetry/api");
+  }
+  return Object.freeze({
+    applyToStack(stack) {
+      for (const step of steps) {
+        stack.add(tracingMiddleware(tracer, step), { step, name: `tracing.${step}`, tags: [TRACING_TAG], priority: "high" });
+      }
+    }
+  });
+}
+
+// src/host/verdantHoloHost.ts
+var enc2 = new TextEncoder();
+var dec = new TextDecoder();
+var VerdantHoloHost = class {
+  constructor(bus) {
+    this.bus = bus;
+    this.guest = null;
+    this.snapshot = {
+      loaded: false,
+      verified: false,
+      address: null,
+      bytes: 0,
+      vectorCount: 0,
+      vectorsPassed: 0,
+      dispatchCount: 0,
+      refusalCount: 0,
+      loadError: null
+    };
+  }
+  getSnapshot() {
+    return this.snapshot;
+  }
+  isVerified() {
+    return this.snapshot.loaded && this.snapshot.verified && this.guest !== null;
+  }
+  /** Loads and verifies `verdant-ui.holo` from raw archive bytes (works in Node & Browser). */
+  async loadFromBytes(bytes) {
+    const loadSpan = this.bus.startSpan("holo.load", {
+      endpointKind: "prism",
+      endpointId: "verdant-ui-holo",
+      attributes: { "verdant.holo_bytes": bytes.byteLength }
+    });
+    const t0 = performance.now();
+    try {
+      const parsed = parseArchive(asBytes(bytes));
+      const sealOk = parsed.format >= 5 ? parsed.verification.seal !== false : parsed.verification.footer !== false;
+      if (!sealOk || parsed.verification.footer === false) {
+        throw new Error("refused: verdant-ui.holo integrity footer/seal verification failed");
+      }
+      const resolved = resolveArchive(parsed);
+      if (resolved.identities && resolved.identities.ok === false) {
+        throw new Error("refused: verdant-ui.holo identity verification failed");
+      }
+      const appDoc = resolved.modelDocument.application;
+      if (!appDoc) {
+        throw new Error("refused: verdant-ui.holo missing application document");
+      }
+      const wasmModule = await compileGuest(resolved.guest.content, void 0, CORE_CONTRACT);
+      const rawVectors = appDoc.acceptance_vectors ?? appDoc.acceptanceVectors ?? [];
+      const vectors = rawVectors.map((v) => ({
+        request: Uint8Array.from(v.request),
+        response: Uint8Array.from(v.response)
+      }));
+      const requestMaximum = Number(appDoc.request_maximum ?? appDoc.requestMaximum ?? 1024);
+      const verifySpan = this.bus.startSpan("holo.verify", {
+        endpointKind: "prism",
+        endpointId: "verdant-ui-holo",
+        parentContext: loadSpan.context
+      });
+      const acc = await runAcceptance(vectors, (req) => {
+        checkRequest(req, { request: requestMaximum, guestAllocation: requestMaximum * 16 });
+        return runInstance(instantiateGuest(wasmModule, {}), req);
+      });
+      const address = String(parsed.kappa ?? parsed.fingerprint ?? "verified");
+      const total = Number(acc?.total ?? vectors.length);
+      const passed = Number(acc?.passed ?? 0);
+      const ok = Boolean(acc && total > 0 && passed === total);
+      verifySpan.setAttributes({
+        "verdant.holo_address": address,
+        "verdant.holo_verified": ok,
+        "verdant.holo_vectors_total": total,
+        "verdant.holo_vectors_passed": passed
+      });
+      if (!ok) {
+        const msg = `refused: verdant-ui.holo failed acceptance verification (${passed}/${total})`;
+        verifySpan.end("error", msg);
+        throw new Error(msg);
+      }
+      verifySpan.end("ok");
+      const middleware = createMiddlewareStack();
+      middleware.use(
+        experimental_tracing({
+          tracer: this.bus.asOtelTracer({
+            endpointKind: "prism",
+            endpointId: "verdant-ui-holo"
+          }),
+          steps: ["dispatch"]
+        })
+      );
+      this.guest = {
+        name: String(appDoc.name ?? "verdant-ui"),
+        module: wasmModule,
+        requestMaximum: Number(appDoc.request_maximum ?? appDoc.requestMaximum ?? 1024),
+        middleware
+      };
+      this.snapshot = {
+        loaded: true,
+        verified: true,
+        address,
+        bytes: bytes.byteLength,
+        vectorCount: total,
+        vectorsPassed: passed,
+        dispatchCount: 0,
+        refusalCount: 0,
+        loadError: null
+      };
+      loadSpan.setAttributes({
+        "verdant.holo_address": address,
+        "verdant.holo_verified": true,
+        "verdant.holo_ms": Math.round(performance.now() - t0)
+      });
+      loadSpan.end("ok");
+      return this.snapshot;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.guest = null;
+      this.snapshot = {
+        ...this.snapshot,
+        loaded: false,
+        verified: false,
+        loadError: msg
+      };
+      loadSpan.end("error", msg);
+      throw err;
+    }
+  }
+  /** Fetches `./holos/verdant-ui.holo` relative to the current document (subpath-safe for GitHub Pages). */
+  async loadFromUrl(url = "./holos/verdant-ui.holo") {
+    const res = await fetch(url);
+    if (!res.ok) {
+      const msg = `refused: failed to fetch ${url} (HTTP ${res.status})`;
+      this.snapshot = { ...this.snapshot, loaded: false, verified: false, loadError: msg };
+      throw new Error(msg);
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    return this.loadFromBytes(buf);
+  }
+  async dispatchRaw(command) {
+    if (!this.guest || !this.snapshot.verified) {
+      throw new Error("refused: verdant-ui.holo is not loaded and verified");
+    }
+    const guest = this.guest;
+    const route = command.split("	").slice(0, 2).join(":");
+    const span = this.bus.startSpan("holo.dispatch", {
+      endpointKind: "prism",
+      endpointId: "verdant-ui-holo",
+      parentContext: this.bus.getActiveTraceContext(),
+      attributes: { "verdant.holo_route": route }
+    });
+    const t0 = performance.now();
+    try {
+      const request = enc2.encode(command);
+      checkRequest(request, { request: guest.requestMaximum, guestAllocation: guest.requestMaximum * 16 });
+      const outBytes = await this.bus.runWithTraceContext(span.context, async () => {
+        const instance = instantiateGuest(guest.module, {});
+        const runStep = guest.middleware.resolve(
+          "dispatch",
+          (args) => runInstance(args.instance, args.request),
+          { application: { name: guest.name, kind: "holo" } }
+        );
+        return await runStep({ instance, request });
+      });
+      const raw = dec.decode(outBytes);
+      const refused = raw.startsWith("refused:");
+      const latencyUs = Math.max(1, Math.round((performance.now() - t0) * 1e3));
+      this.snapshot = {
+        ...this.snapshot,
+        dispatchCount: this.snapshot.dispatchCount + 1,
+        refusalCount: this.snapshot.refusalCount + (refused ? 1 : 0)
+      };
+      span.setAttributes({
+        "verdant.holo_refused": refused,
+        "verdant.holo_latency_us": latencyUs
+      });
+      span.end("ok");
+      return { raw, refused, latencyUs };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      span.end("error", msg);
+      throw err;
+    }
+  }
+  async dispatchConsent(consent, modelLoaded, storesHydrated, contextWarmed) {
+    const cmd = `verdant	consent	${consent}	${modelLoaded ? "1" : "0"}	${storesHydrated ? "1" : "0"}	${contextWarmed ? "1" : "0"}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    if (refused) return { phase: "refused", unlocked: false, refused: true, raw };
+    const [phase, lock] = raw.split("	");
+    return {
+      phase: phase === "ready" ? "ready" : phase === "initializing" ? "initializing" : "consent",
+      unlocked: lock === "unlocked",
+      refused: false,
+      raw
+    };
+  }
+  async dispatchGrant(organ, capability, offlineMode, explicitDenied) {
+    const cmd = `verdant	grant	${organ}	${capability}	${offlineMode ? "1" : "0"}	${explicitDenied ? "1" : "0"}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return {
+      allowed: !refused && raw.startsWith("allow	"),
+      refused,
+      reason: raw,
+      raw
+    };
+  }
+  async dispatchCompartment(ownerCompartment, activeCompartment, visibility) {
+    const cmd = `verdant	compartment	${ownerCompartment}	${activeCompartment}	${visibility}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return {
+      visible: !refused && raw === "visible",
+      refused,
+      raw
+    };
+  }
+  async dispatchPart(partId, verb) {
+    const cmd = `verdant	part	${partId}	${verb}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return {
+      ok: !refused && raw.startsWith("ok	"),
+      refused,
+      raw
+    };
+  }
+  async dispatchGuiTree() {
+    const { raw, refused } = await this.dispatchRaw("verdant	gui	tree");
+    const parts = !refused && raw.startsWith("tree	") ? raw.slice(5).split(",").filter(Boolean) : [];
+    return { parts, refused, raw };
+  }
+  async dispatchObserverPerceive() {
+    const { raw, refused } = await this.dispatchRaw("verdant	observer	perceive");
+    const parts = !refused && raw.startsWith("tree	") ? raw.slice(5).split(",").filter(Boolean) : [];
+    return { parts, refused, raw };
+  }
+  async dispatchCellTune(target) {
+    const { raw, refused } = await this.dispatchRaw(`verdant	cells	tune	${target}`);
+    return {
+      routed: !refused && raw.startsWith("routed	"),
+      target: !refused && raw.startsWith("routed	") ? raw.slice(7) : "",
+      refused,
+      raw
+    };
+  }
+  async dispatchTelemetryTraceparent(traceparent) {
+    const { raw, refused } = await this.dispatchRaw(`verdant	telemetry	traceparent	${traceparent}`);
+    return {
+      ok: !refused && raw === "ok	traceparent",
+      refused,
+      raw
+    };
+  }
+  async dispatchTelemetryTiming(startMs, endMs) {
+    const s = Math.max(0, Math.floor(startMs));
+    const e = Math.max(0, Math.floor(endMs));
+    const { raw, refused } = await this.dispatchRaw(`verdant	telemetry	timing	${s}	${e}`);
+    return {
+      ok: !refused && raw === "ok	timing",
+      refused,
+      raw
+    };
+  }
+  async verifyHostCarrier(prismId, carriers) {
+    const tail = carriers.length > 0 ? carriers.join("	") : "";
+    const { raw, refused } = await this.dispatchRaw(`verdant	instance	host	${prismId}	${tail}`);
+    return { ok: !refused && raw === "ok	host", refused, raw };
+  }
+  async verifyInstanceSync(originPrismId, peerPrismId) {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant	instance	sync	${originPrismId}	${peerPrismId}`
+    );
+    return { ok: !refused && raw === "ok	sync", refused, raw };
+  }
+  async verifyDataRead(ownerPrismId, readerPrismId, visibility) {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant	instance	read	${ownerPrismId}	${readerPrismId}	${visibility}`
+    );
+    return { ok: !refused && raw === "ok	read", refused, raw };
+  }
+  async verifyCatalogPublish(visibility, permission) {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant	instance	catalog	${visibility}	${permission}`
+    );
+    return { ok: !refused && raw === "ok	catalog", refused, raw };
+  }
+  async verifyPinUri(uri) {
+    const { raw, refused } = await this.dispatchRaw(`verdant	instance	pin	${uri}`);
+    return { ok: !refused && raw === "ok	pin", refused, raw };
+  }
+  async verifyContributorStanding(agentPrismId, maintainerPrismId, link) {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant	contributor	standing	${agentPrismId}	${maintainerPrismId}	${link}`
+    );
+    return { ok: !refused && raw === "ok	standing", refused, raw };
+  }
+  async verifyContributorApproval(viewerPrismId, agentPrismId, maintainerPrismId, link, blake3Digest2) {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant	contributor	approve	${viewerPrismId}	${agentPrismId}	${maintainerPrismId}	${link}	${blake3Digest2}`
+    );
+    return { enabled: !refused && raw === "enabled	grant,reject", refused, raw };
+  }
+  async verifyMirrorRelease(viewerPrismId, maintainerPrismId, gatesPassed, gatesFailed, semver) {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant	mirror	judge	${viewerPrismId}	${maintainerPrismId}	${Math.max(0, Math.floor(gatesPassed))}	${Math.max(0, Math.floor(gatesFailed))}	${semver}`
+    );
+    return { ok: !refused && raw === "ok	mirror	publish", refused, raw };
+  }
+  async verifyRelayMcpDelivery(params) {
+    const b = (v) => v ? "1" : "0";
+    const cmd = [
+      "verdant",
+      "relay",
+      "deliver",
+      Math.max(0, Math.floor(params.frames)),
+      Math.max(0, Math.floor(params.receivedFrames)),
+      Math.max(0, Math.floor(params.bytes)),
+      Math.max(0, Math.floor(params.receivedBytes)),
+      b(params.digestVerified),
+      b(params.utf8Verified),
+      b(params.envelopeVerified),
+      b(params.sessionVerified),
+      b(params.consentVerified),
+      params.agentPrismId,
+      params.maintainerPrismId,
+      params.link,
+      params.audience,
+      params.replay,
+      Math.max(0, Math.floor(params.skewMs)),
+      b(params.scopeGranted)
+    ].join("	");
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === "ok	relay	admitted", refused, raw };
+  }
+  async dispatchGuiJourneys() {
+    const { raw, refused } = await this.dispatchRaw("verdant	gui	journeys");
+    const parts = !refused && raw.startsWith("journeys	") ? raw.slice(9).split(",").filter(Boolean) : [];
+    return { parts, refused, raw };
+  }
+  async dispatchGuiUsability(journey) {
+    const { raw, refused } = await this.dispatchRaw(`verdant	gui	usability	${journey}`);
+    return { ok: !refused && raw.startsWith("pass	iso9241-11	"), refused, raw };
+  }
+  async dispatchGuiDesign(activity = "cycle") {
+    const { raw, refused } = await this.dispatchRaw(`verdant	gui	design	${activity}`);
+    return { ok: !refused && (raw.startsWith("cycle	") || raw.startsWith("next	")), refused, raw };
+  }
+  async dispatchObserverJourney(participantPrismId, kind, journey) {
+    const { raw, refused } = await this.dispatchRaw(
+      `verdant	observer	journey	${participantPrismId}	${kind}	${journey}`
+    );
+    return { ok: !refused && raw === `observed	${kind}	${journey}`, refused, raw };
+  }
+  async verifyKernelAdmission(params) {
+    const b = (v) => v ? "1" : "0";
+    const cmd = [
+      "verdant",
+      "kernel",
+      "admit",
+      b(params.signed),
+      params.maintainer,
+      b(params.checksPassed),
+      b(params.isGenesis),
+      b(params.parentMatchesHead),
+      b(params.verifierMatchesRequired)
+    ].join("	");
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === "ok	kernel	admitted", refused, raw };
+  }
+  async verifyStudioGenerate(admitted, probePassed) {
+    const cmd = `verdant	studio	generate	${admitted ? "1" : "0"}	${probePassed ? "1" : "0"}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === "ok	studio	generated", refused, raw };
+  }
+  async verifyStudioProposeGenerator(params) {
+    const b = (v) => v ? "1" : "0";
+    const cmd = [
+      "verdant",
+      "studio",
+      "propose-generator",
+      params.agentPrismId,
+      params.maintainerPrismId,
+      params.link,
+      b(params.hasCitation),
+      b(params.hasSchema),
+      b(params.hasProbe)
+    ].join("	");
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === "ok	studio	proposed", refused, raw };
+  }
+  async verifyStudioPromote(params) {
+    const cmd = [
+      "verdant",
+      "studio",
+      "promote",
+      params.viewerPrismId,
+      params.maintainerPrismId,
+      params.blake3Digest,
+      params.checksPassed ? "1" : "0"
+    ].join("	");
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === "ok	studio	promoted", refused, raw };
+  }
+  async verifyStudioCompose(partCount, unverifiedCount) {
+    const cmd = `verdant	studio	compose	${Math.max(0, Math.floor(partCount))}	${Math.max(0, Math.floor(unverifiedCount))}`;
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === "ok	studio	composed", refused, raw };
+  }
+  async verifyCatalogPin(params) {
+    const b = (v) => v ? "1" : "0";
+    const cmd = [
+      "verdant",
+      "studio",
+      "catalog-pin",
+      b(params.hasUnknownOrCarrier),
+      b(params.kernelMatchesCurrent),
+      b(params.kernelIsShared),
+      b(params.hasDupOrKernelEntry)
+    ].join("	");
+    const { raw, refused } = await this.dispatchRaw(cmd);
+    return { ok: !refused && raw === "ok	studio	catalog-pin", refused, raw };
+  }
+};
 
 // src/engine/stitchKernelCustody.ts
 var te4 = new TextEncoder();
@@ -5265,7 +4425,7 @@ var STCH2_HEADER_BYTES = 80;
 var KERNEL_SEND_HIGH_BYTES = 1024 * 1024;
 var KERNEL_SEND_LOW_BYTES = 256 * 1024;
 var GF256_POLY_LOW = 29;
-var HEX64_RE2 = /^[0-9a-f]{64}$/;
+var HEX64_RE = /^[0-9a-f]{64}$/;
 var VERDANT_PIN_NAME_RE = /^stitch:\/\/verdant\/[a-z0-9][a-z0-9-]*(\/[a-z0-9][a-z0-9-]*)*$/;
 var STITCH_BUDGET_DEFAULTS = Object.freeze({
   requests: 4096,
@@ -5286,7 +4446,7 @@ function bytesEq(a, b) {
   for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
   return diff === 0;
 }
-async function sha256Bytes2(bytes) {
+async function sha256Bytes(bytes) {
   const subtle2 = globalThis.crypto?.subtle;
   if (!subtle2) {
     throw new Error("refused: WebCrypto SubtleCrypto unavailable for STCH2 verification");
@@ -5299,7 +4459,7 @@ async function sha256Bytes2(bytes) {
   return new Uint8Array(await subtle2.digest("SHA-256", copy));
 }
 async function sha256Hex(bytes) {
-  return toHex2(await sha256Bytes2(bytes));
+  return toHex2(await sha256Bytes(bytes));
 }
 function gf256Mul(aIn, bIn) {
   let a = aIn & 255;
@@ -5377,7 +4537,7 @@ async function shardStch2KofN(capsuleBytes, k = 4, n = 8) {
   if (originalByteLen < 1 || originalByteLen >= 2 ** 32) {
     throw new Error(`refused: STCH2 capsule length out of range (${originalByteLen})`);
   }
-  const manifestRoot = await sha256Bytes2(capsuleBytes);
+  const manifestRoot = await sha256Bytes(capsuleBytes);
   const manifestRootHex = toHex2(manifestRoot);
   const shardPayloadLen = Math.ceil(originalByteLen / k);
   const magicBytes = te4.encode(STCH2_MAGIC);
@@ -5407,7 +4567,7 @@ async function shardStch2KofN(capsuleBytes, k = 4, n = 8) {
         }
       }
     }
-    const payloadRoot = await sha256Bytes2(payload);
+    const payloadRoot = await sha256Bytes(payload);
     const rawBytes = new Uint8Array(STCH2_HEADER_BYTES + shardPayloadLen);
     rawBytes.set(magicBytes, 0);
     rawBytes[8] = k;
@@ -5453,7 +4613,7 @@ async function verifyStch2Shard(rawBytesInput, expectedManifestRootHex = null) {
   if (originalByteLen < 1 || payload.byteLength !== expectedPayloadLen) {
     throw new Error(`refused: STCH2 shard ${index} payload length mismatch`);
   }
-  const digest = await sha256Bytes2(payload);
+  const digest = await sha256Bytes(payload);
   if (!bytesEq(digest, payloadRoot)) {
     throw new Error(`refused: STCH2 shard ${index} payload SHA-256 mismatch`);
   }
@@ -5661,7 +4821,7 @@ function parseKernelPin(input) {
     throw new Error("refused: pin name must be stitch://verdant/<name>");
   }
   const capsuleKappa = String(pin.capsuleKappa ?? "").toLowerCase();
-  if (!HEX64_RE2.test(capsuleKappa)) {
+  if (!HEX64_RE.test(capsuleKappa)) {
     throw new Error("refused: pin capsuleKappa must be a 64-char SHA-256 hex digest");
   }
   const dataShardsK = Number(pin.dataShardsK);
@@ -5765,7 +4925,7 @@ function parseCatalogReference(raw, label) {
     throw new Error(`refused: ${label}.name must match stitch://verdant/<seg>(/<seg>)*`);
   }
   const capsuleKappa = typeof rec.capsuleKappa === "string" ? rec.capsuleKappa : "";
-  if (!HEX64_RE2.test(capsuleKappa) || capsuleKappa !== capsuleKappa.toLowerCase()) {
+  if (!HEX64_RE.test(capsuleKappa) || capsuleKappa !== capsuleKappa.toLowerCase()) {
     throw new Error(`refused: ${label}.capsuleKappa must be 64 lowercase hex characters`);
   }
   const visibility = rec.visibility;
@@ -5910,10 +5070,11 @@ async function signHostedPin(identity, params) {
 init_studioGeneratorCatalog();
 
 // src/engine/verdantStitchSync.ts
-init_history_envelope();
 init_studioGeneratorCatalog();
 init_verdantAccessControl();
-init_verdantReleaseDeployer();
+
+// src/engine/verdantReleaseDeployer.ts
+init_studioGeneratorCatalog();
 
 // src/engine/verdantEncryptedChat.ts
 init_push_engine();
@@ -5966,12 +5127,10 @@ async function openChatPayload(params) {
 
 // src/engine/verdantAgentIdentity.ts
 init_studioGeneratorCatalog();
-init_verdantOpenTransport();
 var te6 = new TextEncoder();
 
 // src/engine/verdantHelperOnboarding.ts
 init_studioGeneratorCatalog();
-init_verdantOpenTransport();
 var HELPER_AUTHORIZATION_SCHEMA = "verdant/helper-authorization/1";
 var HELPER_REVOCATION_SCHEMA = "verdant/helper-revocation/1";
 var te7 = new TextEncoder();
@@ -6217,9 +5376,6 @@ function threadRecordRefusal(held, incoming, envelopeSender, revokedPrismIds) {
   return null;
 }
 
-// scripts/verdant-mcp-server.ts
-init_verdantOpenTransport();
-
 // scripts/verdant-forge-bridge.ts
 import { spawn as spawn2 } from "node:child_process";
 import { createHash, randomBytes as randomBytes2 } from "node:crypto";
@@ -6247,8 +5403,20 @@ import {
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve as resolve2 } from "node:path";
-init_entry_module();
-var HEX64_RE3 = /^[0-9a-f]{64}$/;
+
+// scripts/entry-module.ts
+import { basename, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+function isEntryModule(importMetaUrl, ...names) {
+  const argv1 = process.argv[1];
+  if (argv1 === void 0) return false;
+  if (resolve(argv1) !== resolve(fileURLToPath(importMetaUrl))) return false;
+  const base = basename(argv1).replace(/\.(ts|mts|js|mjs)$/, "");
+  return names.some((n) => typeof n === "string" ? n === base : n.test(base));
+}
+
+// scripts/verdant-webrtc-seeder.ts
+var HEX64_RE2 = /^[0-9a-f]{64}$/;
 var SHARD_FILE_RE = /^shard-(\d+)\.stch$/;
 function findHeadlessChromiumBinary() {
   const candidates = [];
@@ -6864,11 +6032,11 @@ async function runWebRtcSelfTest() {
     totalShardsN: 8,
     shardFiles: shards.map((s) => `shard-${s.index}.stch`)
   };
-  const { writeFileSync: writeFileSync7, rmSync: rmSync3 } = await import("node:fs");
-  writeFileSync7(join(capDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
+  const { writeFileSync: writeFileSync5, rmSync: rmSync2 } = await import("node:fs");
+  writeFileSync5(join(capDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
 `);
   for (const s of shards) {
-    writeFileSync7(join(capDir, `shard-${s.index}.stch`), s.rawBytes);
+    writeFileSync5(join(capDir, `shard-${s.index}.stch`), s.rawBytes);
   }
   const token = randomBytes(16).toString("hex");
   const queues = /* @__PURE__ */ new Map();
@@ -6994,7 +6162,7 @@ async function runWebRtcSelfTest() {
     seeder.kill("SIGTERM");
     receiver.kill("SIGTERM");
     server.close();
-    rmSync3(tmpDir, { recursive: true, force: true });
+    rmSync2(tmpDir, { recursive: true, force: true });
   }
 }
 async function main() {
@@ -7063,7 +6231,7 @@ async function main() {
     }
     if (url.pathname.startsWith("/pin/")) {
       const k = url.pathname.slice(5).toLowerCase();
-      if (!HEX64_RE3.test(k)) {
+      if (!HEX64_RE2.test(k)) {
         res.writeHead(400).end("bad kappa");
         return;
       }
@@ -7079,7 +6247,7 @@ async function main() {
       const [, , k, idxStr] = url.pathname.split("/");
       const kappa3 = (k ?? "").toLowerCase();
       const idx = Number.parseInt(idxStr ?? "", 10);
-      if (!HEX64_RE3.test(kappa3) || !Number.isInteger(idx) || idx < 0) {
+      if (!HEX64_RE2.test(kappa3) || !Number.isInteger(idx) || idx < 0) {
         res.writeHead(400).end("bad shard request");
         return;
       }
@@ -7098,7 +6266,7 @@ async function main() {
     }
     if (url.pathname.startsWith("/custody/pin/") && req.method === "POST") {
       const kappa3 = url.pathname.slice("/custody/pin/".length).toLowerCase();
-      if (!HEX64_RE3.test(kappa3)) {
+      if (!HEX64_RE2.test(kappa3)) {
         res.writeHead(400).end("bad kappa");
         return;
       }
@@ -7123,7 +6291,7 @@ async function main() {
       const [, , , k, idxStr] = url.pathname.split("/");
       const kappa3 = (k ?? "").toLowerCase();
       const idx = Number.parseInt(idxStr ?? "", 10);
-      if (!HEX64_RE3.test(kappa3) || !Number.isInteger(idx) || idx < 0) {
+      if (!HEX64_RE2.test(kappa3) || !Number.isInteger(idx) || idx < 0) {
         res.writeHead(400).end("bad shard write");
         return;
       }
@@ -7188,7 +6356,7 @@ if (isEntryModule(import.meta.url, "verdant-webrtc-seeder")) {
 // scripts/verdant-forge-bridge.ts
 var te9 = new TextEncoder();
 var td4 = new TextDecoder();
-var HEX64_RE4 = /^[0-9a-f]{64}$/i;
+var HEX64_RE3 = /^[0-9a-f]{64}$/i;
 var NON_MAIN_BRANCH_RE = /^refs\/heads\/[a-z0-9][a-z0-9._-]*\/[a-z0-9._/-]+$/i;
 var MAGIC_BYTES = 16;
 var LEN_BYTES = 8;
@@ -7395,7 +6563,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
   }
   readPin(capsuleKappa) {
     const clean = capsuleKappa.trim().toLowerCase();
-    if (!HEX64_RE4.test(clean)) {
+    if (!HEX64_RE3.test(clean)) {
       throw new Error(`refused: invalid capsuleKappa "${capsuleKappa}"`);
     }
     const pinPath = join2(this.custodyDir, clean, "pin.json");
@@ -7519,7 +6687,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
   async tree(capsuleKappa, branch = "refs/heads/main", prefix = "") {
     const wasm = await this.ensureWasm();
     const { pin } = await this.openHistory(capsuleKappa);
-    const commit = pin.refs[branch] ?? (HEX64_RE4.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : "");
+    const commit = pin.refs[branch] ?? (HEX64_RE3.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : "");
     if (!commit) {
       throw new Error(`refused: ${pin.name} has no branch or commit "${branch}"`);
     }
@@ -7537,7 +6705,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
   async read(capsuleKappa, branch = "refs/heads/main", path) {
     const wasm = await this.ensureWasm();
     const { pin } = await this.openHistory(capsuleKappa);
-    const commit = pin.refs[branch] ?? (HEX64_RE4.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : "");
+    const commit = pin.refs[branch] ?? (HEX64_RE3.test(branch) || /^[0-9a-f]{40}$/i.test(branch) ? branch : "");
     if (!commit) {
       throw new Error(`refused: ${pin.name} has no branch or commit "${branch}"`);
     }
@@ -7586,7 +6754,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
       bytes = new Uint8Array(Buffer.from(put.bytesBase64, "base64"));
     } else if (typeof put.url === "string") {
       const expected = typeof put.sha256 === "string" ? put.sha256.trim().toLowerCase() : "";
-      if (!HEX64_RE4.test(expected)) {
+      if (!HEX64_RE3.test(expected)) {
         throw new Error(`refused: url put for "${cleanPath}" requires a valid 64-hex sha256`);
       }
       let parsedUrl;
@@ -7614,7 +6782,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
       bytes = buf;
     } else if (put.base && Array.isArray(put.splices)) {
       const expected = typeof put.sha256 === "string" ? put.sha256.trim().toLowerCase() : "";
-      if (!HEX64_RE4.test(expected)) {
+      if (!HEX64_RE3.test(expected)) {
         throw new Error(`refused: splice put for "${cleanPath}" requires a valid 64-hex sha256`);
       }
       const basePath = (put.base.path ?? cleanPath).replace(/^\/+/, "");
@@ -8108,7 +7276,7 @@ try {
         const parts = url.pathname.slice("/custody/".length).split("/");
         const kappa3 = parts[0] ?? "";
         const file = parts[1] ?? "";
-        if (!HEX64_RE4.test(kappa3) || !/^(pin\.json|shard-\d+\.stch)$/.test(file)) {
+        if (!HEX64_RE3.test(kappa3) || !/^(pin\.json|shard-\d+\.stch)$/.test(file)) {
           res.writeHead(400).end("bad path");
           return;
         }
@@ -8142,7 +7310,7 @@ try {
         const parts = url.pathname.slice("/custody-out/".length).split("/");
         const kappa3 = parts[0] ?? "";
         const file = parts[1] ?? "";
-        if (!HEX64_RE4.test(kappa3) || !/^(pin\.json|shard-\d+\.stch)$/.test(file)) {
+        if (!HEX64_RE3.test(kappa3) || !/^(pin\.json|shard-\d+\.stch)$/.test(file)) {
           res.writeHead(400).end("bad path");
           return;
         }
@@ -8297,7 +7465,7 @@ try {
         }
         if (p.base && Array.isArray(p.splices) && p.base.capsuleKappa.trim().toLowerCase() === pin.capsuleKappa) {
           const expected = typeof p.sha256 === "string" ? p.sha256.trim().toLowerCase() : "";
-          if (!HEX64_RE4.test(expected)) {
+          if (!HEX64_RE3.test(expected)) {
             throw new Error(`refused: splice put for "${cleanPath}" requires a valid 64-hex sha256`);
           }
           preResolved.push({
@@ -8443,7 +7611,7 @@ var ForgeProposalAssembler = class {
         };
       }
     }
-    if (typeof data2.capsuleKappa === "string" && HEX64_RE4.test(data2.capsuleKappa) && typeof data2.branch === "string" && typeof data2.message === "string") {
+    if (typeof data2.capsuleKappa === "string" && HEX64_RE3.test(data2.capsuleKappa) && typeof data2.branch === "string" && typeof data2.message === "string") {
       return this.validatePayload(data2);
     }
     return { ready: false };
@@ -8452,7 +7620,7 @@ var ForgeProposalAssembler = class {
     const capsuleKappa = String(data2.capsuleKappa ?? "").trim().toLowerCase();
     const branch = String(data2.branch ?? "").trim();
     const message = String(data2.message ?? "").trim();
-    if (!HEX64_RE4.test(capsuleKappa) || !branch || !message) {
+    if (!HEX64_RE3.test(capsuleKappa) || !branch || !message) {
       return { ready: false, error: "refused: forge proposal requires capsuleKappa, branch, and message" };
     }
     const puts = Array.isArray(data2.puts) ? data2.puts : [];
@@ -9576,19 +8744,19 @@ var VerdantMcpStudioAdapter = class {
     if (!this.autopushStop) await this.startAutopushListener();
     if (this.autopushLiveChannels) this.autopushLiveChannels[`peer:${peer}`] = await this.liveChannelFor(ch);
     const channelId = ch.channelId;
-    const endpoint = await new Promise((resolve6) => {
+    const endpoint = await new Promise((resolve5) => {
       const timer = setTimeout(() => {
         this.autopushEndpointWaiters.delete(channelId);
-        resolve6(null);
+        resolve5(null);
       }, 8e3);
       this.autopushEndpointWaiters.set(channelId, (ep) => {
         clearTimeout(timer);
-        resolve6(ep);
+        resolve5(ep);
       });
       if (!this.sendAutopushRegister(channelId, senderVapidPublicKey)) {
         clearTimeout(timer);
         this.autopushEndpointWaiters.delete(channelId);
-        resolve6(null);
+        resolve5(null);
       }
     });
     if (!endpoint) {
@@ -9634,12 +8802,12 @@ var VerdantMcpStudioAdapter = class {
     this.autopushLiveChannels = liveState.channels;
     const keys2 = await this.ensureDerivedPushKeys();
     const vapidPubB64u = b64u(keys2.vapidPk);
-    return new Promise((resolve6) => {
+    return new Promise((resolve5) => {
       let settled = false;
       const done = (res) => {
         if (settled) return;
         settled = true;
-        resolve6(res);
+        resolve5(res);
       };
       const timer = setTimeout(() => {
         done({ connected: this.autopushConnected, channelReady: Boolean(stored.endpoint), uaid: liveState.uaid });
@@ -9904,10 +9072,28 @@ var VerdantMcpStudioAdapter = class {
   }
 };
 
-// scripts/verdant-mcp-server.ts
-init_entry_module();
-init_verdant_mcp_release();
-init_release_ledger();
+// scripts/verdant-mcp-release.ts
+function uiReleaseDigestOf(version, commit, mcpSha256) {
+  return `verdantui-v${version}@${commit}${mcpSha256 ? `+mcp.sha256-${mcpSha256}` : ""}`;
+}
+function parseReleaseDigest(digest) {
+  const m = /^verdantui-v([0-9A-Za-z.+-]+?)@([0-9a-f]{40})(?:\+mcp\.sha256-([0-9a-f]{64}))?$/.exec(digest);
+  return m ? { version: m[1], commit: m[2], mcpSha256: m[3] ?? null } : null;
+}
+var te12 = new TextEncoder();
+
+// scripts/release-ledger.ts
+var RELEASE_RECEIPTS_SCHEMA = "verdant-ui/release-receipts/1";
+function finalTargetStates(receipts) {
+  const last = /* @__PURE__ */ new Map();
+  for (const r of receipts) {
+    const prev = last.get(r.target);
+    if (!prev || r.ordinal >= prev.ordinal) {
+      last.set(r.target, { target: r.target, state: r.state, ordinal: r.ordinal, ...r.reason ? { reason: r.reason } : {} });
+    }
+  }
+  return [...last.values()].map(({ ordinal: _o, ...t }) => t);
+}
 
 // src/engine/verdantObserverOps.ts
 var IngressBudget = class {
@@ -9940,10 +9126,57 @@ var SPACE_PROPOSAL_SCHEMA = "verdant-ui/space-proposal/1";
 var SPACE_REVISION_SCHEMA = "verdant-ui/space-proposal-revision/1";
 var SPACE_AGREEMENT_SCHEMA = "verdant-ui/space-proposal-agreement/1";
 var SPACE_PROMOTION_SCHEMA = "verdant-ui/space-proposal-promotion/1";
+var SPACE_GATE_RECEIPT_SCHEMA = "verdant-ui/space-gate-receipt/1";
 var SPACE_STEWARD_SIGNATURE_SCHEMA = "verdant-ui/space-proposal-signature/1";
 var SPACE_WITHDRAWAL_SCHEMA = "verdant-ui/space-proposal-withdrawal/1";
+var REQUIRED_RELEASE_GATES = [
+  "prism:build",
+  "prism:check",
+  "prism:vectors",
+  "eval:surface",
+  "eval:facets",
+  "ratchet",
+  "studio:check",
+  "lint",
+  "test",
+  "send-receive-liveness",
+  "test:bench",
+  "build:pages"
+];
 var data = (e) => e.data && typeof e.data === "object" ? e.data : {};
 var str = (v) => typeof v === "string" ? v : "";
+function extractRequiredGates(d) {
+  const fromData = Array.isArray(d.requiredGates) ? d.requiredGates.map(str).filter(Boolean) : null;
+  if (fromData) return [...new Set(fromData)];
+  const bodyObj = d.body && typeof d.body === "object" ? d.body : null;
+  if (bodyObj && Array.isArray(bodyObj.requiredGates)) {
+    return [...new Set(bodyObj.requiredGates.map(str).filter(Boolean))];
+  }
+  return null;
+}
+function parseGateEntries(d) {
+  const out = [];
+  if (Array.isArray(d.gates)) {
+    for (const item of d.gates) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item;
+      const gate2 = str(rec.gate) || str(rec.name);
+      if (!gate2) continue;
+      const ok2 = rec.ok === true || rec.passed === true || rec.state === "passed";
+      const ms2 = typeof rec.ms === "number" && Number.isFinite(rec.ms) ? rec.ms : void 0;
+      const reason2 = str(rec.reason) || void 0;
+      out.push({ gate: gate2, ok: ok2, ...ms2 !== void 0 ? { ms: ms2 } : {}, ...reason2 ? { reason: reason2 } : {} });
+    }
+    return out;
+  }
+  const gate = str(d.gate) || str(d.name);
+  if (!gate) return out;
+  const ok = d.ok === true || d.passed === true || d.state === "passed";
+  const ms = typeof d.ms === "number" && Number.isFinite(d.ms) ? d.ms : void 0;
+  const reason = str(d.reason) || void 0;
+  out.push({ gate, ok, ...ms !== void 0 ? { ms } : {}, ...reason ? { reason } : {} });
+  return out;
+}
 function foldSpaceProposals(events, opts) {
   const ordered = [...events].sort((a, b) => a.at === b.at ? a.id < b.id ? -1 : 1 : a.at < b.at ? -1 : 1);
   const byId = /* @__PURE__ */ new Map();
@@ -9954,14 +9187,19 @@ function foldSpaceProposals(events, opts) {
       const id = str(d.proposalId);
       const refiners = Array.isArray(d.refiners) ? [...new Set(d.refiners.map(str).filter(Boolean))] : [];
       if (!id || byId.has(id) || refiners.length === 0 || !refiners.includes(e.senderPrismId) || !str(d.digest)) continue;
+      const context = str(d.context);
+      const declaredGates = extractRequiredGates(d) ?? [];
+      const requiredGates = opts.requiredGates ? [...new Set(opts.requiredGates(context, { id, declaredGates, body: d.body }).filter(Boolean))] : declaredGates;
       byId.set(id, {
         id,
-        context: str(d.context),
+        context,
         proposer: e.senderPrismId,
         refiners,
         agreements: /* @__PURE__ */ new Map(),
         status: "refining",
-        signatures: /* @__PURE__ */ new Set(),
+        signatures: /* @__PURE__ */ new Map(),
+        requiredGates,
+        gateReceiptsByRev: /* @__PURE__ */ new Map(),
         refusals: [],
         revisions: [{ number: 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title), summary: str(d.summary), body: d.body }]
       });
@@ -9984,8 +9222,13 @@ function foldSpaceProposals(events, opts) {
         refuse("revision does not extend the latest revision");
         continue;
       }
-      p.revisions.push({ number: latest.number + 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title) || latest.title, summary: str(d.summary) || latest.summary, body: d.body });
+      const revBody = d.body;
+      p.revisions.push({ number: latest.number + 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title) || latest.title, summary: str(d.summary) || latest.summary, body: revBody });
       p.agreements.clear();
+      const updatedGates = extractRequiredGates(d);
+      if (updatedGates) {
+        p.requiredGates = opts.requiredGates ? [...new Set(opts.requiredGates(p.context, { id: p.id, declaredGates: updatedGates, body: revBody }).filter(Boolean))] : updatedGates;
+      }
     } else if (schema === SPACE_AGREEMENT_SCHEMA) {
       if (p.status !== "refining") continue;
       if (!p.refiners.includes(e.senderPrismId)) {
@@ -9997,6 +9240,37 @@ function foldSpaceProposals(events, opts) {
         continue;
       }
       p.agreements.set(e.senderPrismId, latest.digest);
+    } else if (schema === SPACE_GATE_RECEIPT_SCHEMA) {
+      if (p.status === "withdrawn") {
+        refuse("gate receipt after withdrawal");
+        continue;
+      }
+      if (str(d.revisionDigest) !== latest.digest) {
+        refuse("gate receipt names a superseded revision");
+        continue;
+      }
+      const entries = parseGateEntries(d);
+      if (entries.length === 0) {
+        refuse("gate receipt names no gate");
+        continue;
+      }
+      let map = p.gateReceiptsByRev.get(latest.digest);
+      if (!map) {
+        map = /* @__PURE__ */ new Map();
+        p.gateReceiptsByRev.set(latest.digest, map);
+      }
+      for (const entry of entries) {
+        map.set(entry.gate, {
+          gate: entry.gate,
+          revisionDigest: latest.digest,
+          ok: entry.ok,
+          eventId: e.id,
+          signer: e.senderPrismId,
+          at: e.at,
+          ...entry.ms !== void 0 ? { ms: entry.ms } : {},
+          ...entry.reason ? { reason: entry.reason } : {}
+        });
+      }
     } else if (schema === SPACE_PROMOTION_SCHEMA) {
       if (p.status !== "refining") continue;
       if (!p.refiners.includes(e.senderPrismId)) {
@@ -10014,7 +9288,7 @@ function foldSpaceProposals(events, opts) {
       p.status = "promoted";
       p.promotedAt = e.at;
     } else if (schema === SPACE_STEWARD_SIGNATURE_SCHEMA) {
-      if (p.status !== "promoted") {
+      if (p.status !== "promoted" && p.status !== "signed") {
         refuse("steward signature before promotion");
         continue;
       }
@@ -10022,11 +9296,27 @@ function foldSpaceProposals(events, opts) {
         refuse("signature names another revision");
         continue;
       }
-      if (!opts.stewardsOf(p.context, Date.parse(e.at)).includes(e.senderPrismId)) {
+      const signedAtMs = Date.parse(e.at);
+      if (!opts.stewardsOf(p.context, signedAtMs).includes(e.senderPrismId) || opts.maySign && !opts.maySign(e.senderPrismId, p.context, signedAtMs)) {
         refuse(`signer is not a steward of ${p.context}`);
         continue;
       }
-      p.signatures.add(e.senderPrismId);
+      if (p.requiredGates.length > 0) {
+        const receipts = p.gateReceiptsByRev.get(latest.digest);
+        const unpassed = p.requiredGates.filter((g2) => receipts?.get(g2)?.ok !== true);
+        if (unpassed.length > 0) {
+          refuse(`ERR_UNSIGNED_RELEASE: gate receipts incomplete or failed for ${latest.digest} (${unpassed.join(", ")})`);
+          continue;
+        }
+      }
+      if (!p.signatures.has(e.senderPrismId)) {
+        p.signatures.set(e.senderPrismId, {
+          signer: e.senderPrismId,
+          eventId: e.id,
+          at: e.at,
+          revisionDigest: latest.digest
+        });
+      }
       const t = opts.threshold(p.context);
       if (t !== void 0 && t >= 1 && p.signatures.size >= t) p.status = "signed";
     } else if (schema === SPACE_WITHDRAWAL_SCHEMA) {
@@ -10039,6 +9329,9 @@ function foldSpaceProposals(events, opts) {
   }
   return [...byId.values()].map((p) => {
     const latest = p.revisions[p.revisions.length - 1];
+    const latestReceipts = p.gateReceiptsByRev.get(latest.digest);
+    const gateReceipts = latestReceipts ? [...latestReceipts.values()] : [];
+    const signatureList = [...p.signatures.values()];
     return {
       id: p.id,
       context: p.context,
@@ -10048,7 +9341,9 @@ function foldSpaceProposals(events, opts) {
       agreedOnLatest: p.refiners.filter((r) => p.agreements.get(r) === latest.digest || p.status !== "refining" && p.status !== "withdrawn"),
       status: p.status,
       ...p.promotedAt ? { promotedAt: p.promotedAt } : {},
-      ...p.signatures.size ? { signedBy: [...p.signatures] } : {},
+      ...signatureList.length ? { signedBy: signatureList.map((s) => s.signer), signatures: signatureList } : {},
+      requiredGates: p.requiredGates,
+      gateReceipts,
       refusals: p.refusals
     };
   });
@@ -10058,6 +9353,13 @@ var STEP_TEXT = {
   [SPACE_PROPOSAL_SCHEMA]: () => "proposed revision 1",
   [SPACE_REVISION_SCHEMA]: (d) => `revised to revision ${Number(d.revision)}${str(d.summary) ? `: ${str(d.summary)}` : ""}`,
   [SPACE_AGREEMENT_SCHEMA]: () => "agreed",
+  [SPACE_GATE_RECEIPT_SCHEMA]: (d) => {
+    const entries = parseGateEntries(d);
+    if (entries.length === 0) return "recorded gate receipt";
+    if (entries.length === 1) return `recorded gate ${entries[0].gate}: ${entries[0].ok ? "passed" : "failed"}`;
+    const passed = entries.filter((g2) => g2.ok).length;
+    return `recorded ${passed}/${entries.length} gate receipts`;
+  },
   [SPACE_PROMOTION_SCHEMA]: () => "promoted it for steward signature",
   [SPACE_STEWARD_SIGNATURE_SCHEMA]: () => "signed as steward",
   [SPACE_WITHDRAWAL_SCHEMA]: () => "withdrew it"
@@ -10066,6 +9368,7 @@ var STEP_TEXT = {
 // src/engine/verdantStewardship.ts
 var STEWARD_ENROLLMENT_SCHEMA = "verdant-ui/steward-enrollment/1";
 var STEWARD_GRANT_SCHEMA = "verdant-ui/steward-grant/1";
+var PART_SEAL_SCHEMA = "verdant-ui/part-seal/1";
 var live = (g2, at) => !g2.revokedAt || Date.parse(g2.revokedAt) > at;
 function stewardsOf(grants, context, at) {
   return [...new Set(grants.filter((g2) => g2.context === context && Date.parse(g2.at) <= at && live(g2, at)).map((g2) => g2.subject))];
@@ -10187,6 +9490,17 @@ function foldStewardship(events, isTrustedRoot) {
 }
 
 // scripts/verdant-mcp-server.ts
+var GOVERNANCE_EVENT_SCHEMAS = /* @__PURE__ */ new Set([
+  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_ENROLLMENT_SCHEMA,
+  STEWARD_GRANT_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA,
+  PART_SEAL_SCHEMA
+]);
+function isStewardGovernanceEvent(ev) {
+  const schema = ev.data?.schema;
+  return typeof schema === "string" && GOVERNANCE_EVENT_SCHEMAS.has(schema);
+}
 var STUDIO_STEWARD_CONTEXT = "verdant-studio";
 var HELD_SENDS_FILE = "held-sends.jsonl";
 var IDENTITY_STREAM_SPEC = "verdant/identity-stream/1";
@@ -10413,17 +9727,35 @@ var VERDANT_MCP_TOOLS = [
   },
   {
     name: "verdant_space_proposal",
-    description: "Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Each step is a signed event in the Space thread.",
+    description: "Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), gate-receipt (records passing/failing verification gate receipt for a revision), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Each step is a signed event in the Space thread.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["create", "revise", "agree", "promote", "sign", "withdraw", "comment"] },
+        action: { type: "string", enum: ["create", "revise", "agree", "gate-receipt", "promote", "sign", "withdraw", "comment"] },
         text: { type: "string", description: "The comment, for action comment." },
-        revisionDigest: { type: "string", description: "For action comment: the digest of the revision you read." },
+        revisionDigest: { type: "string", description: "For action comment or gate-receipt: the digest of the revision." },
         threadId: { type: "string", minLength: 1 },
         proposalId: { type: "string", minLength: 1 },
         context: { type: "string" },
         refiners: { type: "array", items: { type: "string" } },
+        requiredGates: { type: "array", items: { type: "string" } },
+        gate: { type: "string" },
+        ok: { type: "boolean" },
+        ms: { type: "number" },
+        reason: { type: "string" },
+        gates: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              gate: { type: "string" },
+              name: { type: "string" },
+              ok: { type: "boolean" },
+              ms: { type: "number" },
+              reason: { type: "string" }
+            }
+          }
+        },
         title: { type: "string" },
         summary: { type: "string" },
         body: { type: "object" }
@@ -10656,7 +9988,7 @@ var VERDANT_MCP_TOOLS = [
   },
   {
     name: "verdant_ui_release_propose",
-    description: "Prepare a VerdantUI release for the owner: runs all 11 mirror-publish gates (dry run) on main, records the gate-generated proof session, and posts a signed proposal card (proposalDigest verdantui-v<version>@<commit>) to the thread. The owner approves on the card; verdant_ui_publish then publishes exactly that commit.",
+    description: "RETIRED (refused with ERR_DEPRECATED_USE_STEWARD_SIGNATURE): releases are initiated in a Space proposal and triggered by a promoted verdant-ui/space-proposal-signature/1 event passed to verdant_ui_publish.",
     inputSchema: {
       type: "object",
       required: ["threadId", "why"],
@@ -10670,12 +10002,12 @@ var VERDANT_MCP_TOOLS = [
   },
   {
     name: "verdant_ui_publish",
-    description: "Gated MCP release publisher for VerdantUI: requires a human-signed approvalEventId (refuses missing or agent self-approval with ERR_MISSING_GRANT), runs all 11 mirror-publish gates, and returns a compact 3-reference release receipt.",
+    description: "Gated MCP release publisher for VerdantUI: requires a promoted verdant-ui/space-proposal-signature/1 signatureEventId and complete matching in-Verdant gate receipts (refuses missing signature or missing/incomplete gate receipts with ERR_UNSIGNED_RELEASE; enforces idempotence on replayed signature with ERR_RELEASE_ALREADY_ISSUED).",
     inputSchema: {
       type: "object",
-      required: ["approvalEventId"],
       properties: {
-        approvalEventId: { type: "string", minLength: 1 },
+        signatureEventId: { type: "string", minLength: 1 },
+        approvalEventId: { type: "string", minLength: 1, description: "Deprecated parameter; refused with ERR_UNSIGNED_RELEASE unless referencing a valid steward signature." },
         stage: { type: "string", enum: ["canary", "production"], default: "production" },
         includeGitHubMirror: { type: "boolean", default: true },
         dryRun: { type: "boolean", default: false }
@@ -10706,24 +10038,24 @@ var VerdantMcpRuntime = class {
     this.seenIpnsEnvelopeDigests = /* @__PURE__ */ new Set();
     /** Verified envelopes whose payload parts could not be read yet; retried on every sync. */
     this.unresolvedIpnsEnvelopes = /* @__PURE__ */ new Map();
-    this.cwd = resolve5(options.cwd ?? process.cwd());
-    this.dataDir = resolve5(this.cwd, options.dataDir ?? ".verdant/mcp");
-    this.custodyDir = resolve5(this.cwd, options.custodyDir ?? ".verdant/custody");
-    this.threadsDir = join6(this.dataDir, "threads");
-    this.telemetryPath = join6(this.dataDir, "telemetry.jsonl");
-    this.identityPath = join6(this.dataDir, "identity.json");
-    this.streamStatePath = join6(this.dataDir, "github-stream.json");
-    this.kernelCatalogPath = join6(this.dataDir, "kernel-catalog.json");
-    this.processedForgeProposalsPath = join6(this.cwd, ".verdant", "forge", "processed-proposals.json");
+    this.cwd = resolve4(options.cwd ?? process.cwd());
+    this.dataDir = resolve4(this.cwd, options.dataDir ?? ".verdant/mcp");
+    this.custodyDir = resolve4(this.cwd, options.custodyDir ?? ".verdant/custody");
+    this.threadsDir = join4(this.dataDir, "threads");
+    this.telemetryPath = join4(this.dataDir, "telemetry.jsonl");
+    this.identityPath = join4(this.dataDir, "identity.json");
+    this.streamStatePath = join4(this.dataDir, "github-stream.json");
+    this.kernelCatalogPath = join4(this.dataDir, "kernel-catalog.json");
+    this.processedForgeProposalsPath = join4(this.cwd, ".verdant", "forge", "processed-proposals.json");
     this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.owners = options.owners ?? RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
     this.ingressBudget = options.ingressBudget ?? new IngressBudget(256 * 1024, 8 * 1024 * 1024, 10 * 6e4);
-    const peersFile = join6(this.dataDir, "ipns-peers.json");
-    if (existsSync6(peersFile)) {
+    const peersFile = join4(this.dataDir, "ipns-peers.json");
+    if (existsSync4(peersFile)) {
       try {
-        const extra = JSON.parse(readFileSync6(peersFile, "utf8"));
+        const extra = JSON.parse(readFileSync4(peersFile, "utf8"));
         const list = Array.isArray(extra) ? extra : extra && typeof extra === "object" && "peers" in extra && Array.isArray(extra.peers) ? extra.peers : [];
         for (const name of list) {
           if (typeof name === "string" && /^k51[a-z0-9]+$/i.test(name.trim())) {
@@ -10735,6 +10067,8 @@ var VerdantMcpRuntime = class {
     }
     this.subscriptionPollIntervalMs = options.subscriptionPollIntervalMs ?? 0;
     this.maxRetainedThreadEvents = Math.max(1, options.maxRetainedThreadEvents ?? 1e3);
+    this.uiPublishRunner = options.uiPublishRunner;
+    this.issuedReleasesPath = join4(this.dataDir, "issued-releases.json");
     this.github = options.githubBridge ?? createGhCliBridge();
     const openMailboxUrl = (options.openMailboxUrl ?? process.env.VERDANT_OPEN_MAILBOX_URL ?? "").trim();
     this.customRelayInjected = Boolean(options.relayBridge);
@@ -10750,17 +10084,17 @@ var VerdantMcpRuntime = class {
     }
     this.bus = new ObserverStreamBus();
     this.holoHost = new VerdantHoloHost(this.bus);
-    mkdirSync6(this.threadsDir, { recursive: true });
-    mkdirSync6(this.custodyDir, { recursive: true });
-    if (existsSync6(this.streamStatePath)) {
+    mkdirSync4(this.threadsDir, { recursive: true });
+    mkdirSync4(this.custodyDir, { recursive: true });
+    if (existsSync4(this.streamStatePath)) {
       try {
-        this.streamState = JSON.parse(readFileSync6(this.streamStatePath, "utf8"));
+        this.streamState = JSON.parse(readFileSync4(this.streamStatePath, "utf8"));
       } catch {
         this.streamState = null;
       }
     }
-    const holoPath = options.holoPath ?? join6(this.cwd, "app/.prism/build/verdant-ui.holo");
-    if (existsSync6(holoPath)) {
+    const holoPath = options.holoPath ?? join4(this.cwd, "app/.prism/build/verdant-ui.holo");
+    if (existsSync4(holoPath)) {
       this.holoPathToLoad = holoPath;
     }
   }
@@ -10768,26 +10102,26 @@ var VerdantMcpRuntime = class {
     if (this.identity && (!this.holoPathToLoad || this.holoReady)) return this.identity;
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        if (!this.holoReady && this.holoPathToLoad && existsSync6(this.holoPathToLoad)) {
-          await this.holoHost.loadFromBytes(new Uint8Array(readFileSync6(this.holoPathToLoad)));
+        if (!this.holoReady && this.holoPathToLoad && existsSync4(this.holoPathToLoad)) {
+          await this.holoHost.loadFromBytes(new Uint8Array(readFileSync4(this.holoPathToLoad)));
           this.holoReady = true;
         }
-        const mbKeyPath = join6(this.dataDir, "ipns-mailbox-key.json");
-        if (!existsSync6(mbKeyPath) && process.env.VERDANT_AGENT_MAILBOX_KEY?.trim()) {
+        const mbKeyPath = join4(this.dataDir, "ipns-mailbox-key.json");
+        if (!existsSync4(mbKeyPath) && process.env.VERDANT_AGENT_MAILBOX_KEY?.trim()) {
           try {
             const parsedMb = JSON.parse(process.env.VERDANT_AGENT_MAILBOX_KEY.trim());
             if (parsedMb?.ipnsName?.startsWith("k51") && parsedMb.privateKeyJwk) {
-              writeFileSync6(mbKeyPath, `${JSON.stringify(parsedMb, null, 2)}
+              writeFileSync4(mbKeyPath, `${JSON.stringify(parsedMb, null, 2)}
 `);
             }
           } catch {
           }
         }
-        if (!existsSync6(this.identityPath) && process.env.VERDANT_AGENT_IDENTITY?.trim()) {
+        if (!existsSync4(this.identityPath) && process.env.VERDANT_AGENT_IDENTITY?.trim()) {
           try {
             const envId = JSON.parse(process.env.VERDANT_AGENT_IDENTITY.trim());
             if (envId?.prismId?.startsWith("prism:")) {
-              writeFileSync6(this.identityPath, `${JSON.stringify(envId, null, 2)}
+              writeFileSync4(this.identityPath, `${JSON.stringify(envId, null, 2)}
 `);
               this.identity = envId;
               return envId;
@@ -10795,15 +10129,15 @@ var VerdantMcpRuntime = class {
           } catch {
           }
         }
-        if (existsSync6(this.identityPath)) {
-          const parsed = JSON.parse(readFileSync6(this.identityPath, "utf8"));
+        if (existsSync4(this.identityPath)) {
+          const parsed = JSON.parse(readFileSync4(this.identityPath, "utf8"));
           if (parsed?.prismId?.startsWith("prism:")) {
             this.identity = parsed;
             return parsed;
           }
         }
         const created = await createPrismIdentity({ slug: "agent", carrier: "local" });
-        writeFileSync6(this.identityPath, `${JSON.stringify(created, null, 2)}
+        writeFileSync4(this.identityPath, `${JSON.stringify(created, null, 2)}
 `);
         this.identity = created;
         return created;
@@ -10822,18 +10156,18 @@ var VerdantMcpRuntime = class {
     }
   }
   readThreads() {
-    if (!existsSync6(this.threadsDir)) return [];
-    return readdirSync5(this.threadsDir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync6(join6(this.threadsDir, f), "utf8")));
+    if (!existsSync4(this.threadsDir)) return [];
+    return readdirSync3(this.threadsDir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync4(join4(this.threadsDir, f), "utf8")));
   }
   readThread(threadId) {
-    const p = join6(this.threadsDir, `${threadId}.json`);
-    if (!existsSync6(p)) return null;
-    return JSON.parse(readFileSync6(p, "utf8"));
+    const p = join4(this.threadsDir, `${threadId}.json`);
+    if (!existsSync4(p)) return null;
+    return JSON.parse(readFileSync4(p, "utf8"));
   }
   readThreadEvents(threadId) {
-    const p = join6(this.threadsDir, `${threadId}.jsonl`);
-    if (!existsSync6(p)) return [];
-    return readFileSync6(p, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l));
+    const p = join4(this.threadsDir, `${threadId}.jsonl`);
+    if (!existsSync4(p)) return [];
+    return readFileSync4(p, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l));
   }
   isThreadMember(thread, viewerPrismId) {
     if (!viewerPrismId) return true;
@@ -10850,19 +10184,19 @@ var VerdantMcpRuntime = class {
       participants: [...participants],
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
-    writeFileSync6(join6(this.threadsDir, `${threadId}.json`), `${JSON.stringify(updated, null, 2)}
+    writeFileSync4(join4(this.threadsDir, `${threadId}.json`), `${JSON.stringify(updated, null, 2)}
 `);
     return updated;
   }
   appendThreadEvent(threadId, ev) {
     const existing = this.readThreadEvents(threadId);
     if (existing.some((e) => e.id === ev.id)) return;
-    appendFileSync2(join6(this.threadsDir, `${threadId}.jsonl`), `${JSON.stringify(ev)}
+    appendFileSync2(join4(this.threadsDir, `${threadId}.jsonl`), `${JSON.stringify(ev)}
 `);
     const t = this.readThread(threadId);
     if (t) {
-      writeFileSync6(
-        join6(this.threadsDir, `${threadId}.json`),
+      writeFileSync4(
+        join4(this.threadsDir, `${threadId}.json`),
         `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}
 `
       );
@@ -11140,7 +10474,7 @@ var VerdantMcpRuntime = class {
     await this.github.updateStreamGist(gistId, `${JSON.stringify(doc, null, 2)}
 `);
     this.streamState = { gistId, doc, lastPollId: this.streamState?.lastPollId };
-    writeFileSync6(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
+    writeFileSync4(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
 `);
     try {
       await this.relay.publish(syncTopic, {
@@ -11187,7 +10521,7 @@ var VerdantMcpRuntime = class {
       createdAt: now,
       updatedAt: now
     };
-    writeFileSync6(join6(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}
+    writeFileSync4(join4(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}
 `);
     this.emitResourcesListChanged(`thread-created:${threadId}`);
     await this.publishThreadPayloadSealed(id, threadId, {
@@ -11206,15 +10540,15 @@ var VerdantMcpRuntime = class {
     return record;
   }
   async publishRelayPayloadToPublicIpns(id, destinationKeyId, relayPayload, opts) {
-    const keyPath = join6(this.dataDir, "ipns-mailbox-key.json");
-    if (!existsSync6(keyPath)) return;
+    const keyPath = join4(this.dataDir, "ipns-mailbox-key.json");
+    if (!existsSync4(keyPath)) return;
     try {
-      const mbKey = JSON.parse(readFileSync6(keyPath, "utf8"));
-      const headPath = join6(this.dataDir, "ipns-mailbox-head.json");
+      const mbKey = JSON.parse(readFileSync4(keyPath, "utf8"));
+      const headPath = join4(this.dataDir, "ipns-mailbox-head.json");
       let prevState = null;
-      if (existsSync6(headPath)) {
+      if (existsSync4(headPath)) {
         try {
-          prevState = JSON.parse(readFileSync6(headPath, "utf8"));
+          prevState = JSON.parse(readFileSync4(headPath, "utf8"));
         } catch {
           prevState = null;
         }
@@ -11301,7 +10635,7 @@ var VerdantMcpRuntime = class {
         });
       }
       if (putRes.ok) {
-        writeFileSync6(
+        writeFileSync4(
           headPath,
           `${JSON.stringify(
             {
@@ -11333,7 +10667,7 @@ var VerdantMcpRuntime = class {
     if (!sealed) {
       const waitingForKeys = missing.length ? missing : participants.filter((p) => p !== id.prismId);
       appendFileSync2(
-        join6(this.dataDir, HELD_SENDS_FILE),
+        join4(this.dataDir, HELD_SENDS_FILE),
         `${JSON.stringify({ threadId, inner, waitingForKeys, at: (/* @__PURE__ */ new Date()).toISOString() })}
 `
       );
@@ -11349,11 +10683,11 @@ var VerdantMcpRuntime = class {
   }
   /** Sends every held draft whose recipients' keys are now held; the rest stay held. */
   async retryHeldSends() {
-    const path = join6(this.dataDir, HELD_SENDS_FILE);
-    if (!existsSync6(path)) return { sent: 0, held: 0 };
+    const path = join4(this.dataDir, HELD_SENDS_FILE);
+    if (!existsSync4(path)) return { sent: 0, held: 0 };
     const id = await this.ensureInitialized();
-    const lines = readFileSync6(path, "utf8").split("\n").filter((l) => l.trim());
-    writeFileSync6(path, "");
+    const lines = readFileSync4(path, "utf8").split("\n").filter((l) => l.trim());
+    writeFileSync4(path, "");
     let sent = 0;
     for (const line of lines) {
       let held;
@@ -11402,8 +10736,77 @@ var VerdantMcpRuntime = class {
     const s = this.heldStewardship();
     return {
       stewardsOf: (context, at) => stewardsOf(s.grants, context, at),
-      threshold: (context) => s.thresholds[context]
+      threshold: (context) => s.thresholds[context],
+      maySign: (signer, context, at) => mayAct(s.grants, signer, context, "publish", at).ok,
+      requiredGates: (context, proposal) => context === "releases" ? [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...proposal.declaredGates])] : proposal.declaredGates
     };
+  }
+  /** All steward governance records (`bootstrap`, `enrollment`, `grant`, `threshold`, `part-seal`) in a thread. */
+  threadGovernanceEvents(threadId) {
+    return this.readThreadEvents(threadId).filter(isStewardGovernanceEvent);
+  }
+  /** Distribute all steward governance records of a thread as a sealed snapshot for late-joining nodes (GOV-1). */
+  async publishThreadGovernanceSnapshot(threadId) {
+    const id = await this.ensureInitialized();
+    const thread = this.readThread(threadId);
+    if (!thread) return { published: false, count: 0 };
+    const governanceEvents = this.threadGovernanceEvents(threadId);
+    if (governanceEvents.length === 0) return { published: false, count: 0 };
+    const delivery = await this.publishThreadPayloadSealed(id, threadId, {
+      type: "verdant/thread-snapshot/1",
+      thread,
+      governanceEvents
+    });
+    if (this.streamState?.doc.syncTopic) {
+      const relayUrl = this.streamState.doc.stitchRelay ?? "";
+      const isRetiredNtfy = !this.customRelayInjected && /^https?:\/\/([^/]+\.)?ntfy\.sh(\/|$)/i.test(relayUrl.trim());
+      if (!isRetiredNtfy) {
+        try {
+          await this.relay.publish(this.streamState.doc.syncTopic, {
+            type: "verdant/thread-snapshot/1",
+            thread,
+            governanceEvents
+          });
+        } catch {
+        }
+      }
+    }
+    return { published: delivery.state === "sealed", count: governanceEvents.length };
+  }
+  async ingestGovernanceEvents(thread, governanceEvents, pinnedKeys, refused) {
+    if (!Array.isArray(governanceEvents) || governanceEvents.length === 0) return 0;
+    let added = 0;
+    for (const govEv of governanceEvents) {
+      if (!govEv || govEv.threadId !== thread.id || !isStewardGovernanceEvent(govEv)) continue;
+      if (this.getRevokedHelperPrismIds().has(govEv.senderPrismId)) {
+        refused.push({
+          eventId: govEv.id ?? "gov-event",
+          reason: `refused ERR_HELPER_REVOKED: sender ${govEv.senderPrismId} is revoked`
+        });
+        continue;
+      }
+      const verdict = await verifyStitchThreadEvent({
+        event: govEv,
+        thread,
+        pinnedKeys
+      });
+      if (!verdict.ok) {
+        refused.push({
+          eventId: govEv.id || "gov-event",
+          reason: verdict.reason ?? "refused: governance event failed verification"
+        });
+        continue;
+      }
+      if (verdict.keyThumbprint && !pinnedKeys.has(govEv.senderPrismId)) {
+        pinnedKeys.set(govEv.senderPrismId, verdict.keyThumbprint);
+      }
+      const beforeCount = this.readThreadEvents(thread.id).length;
+      this.appendThreadEvent(thread.id, govEv);
+      if (this.readThreadEvents(thread.id).length > beforeCount) {
+        added += 1;
+      }
+    }
+    return added;
   }
   /** One step of a VerdantUI Space proposal (see src/engine/verdantSpaceProposals.ts). */
   async spaceProposalStep(args) {
@@ -11427,19 +10830,61 @@ var VerdantMcpRuntime = class {
       if (!refiners.includes(self)) throw new Error("refused ERR_NOT_REFINER: the creator must be one of the refiners");
       const title = String(args.title ?? "");
       const summary2 = String(args.summary ?? "");
-      data2 = { schema: SPACE_PROPOSAL_SCHEMA, proposalId, context: String(args.context ?? ""), refiners, title, summary: summary2, body: args.body ?? {}, digest: digestOf(title, summary2, args.body, null) };
+      const requiredGates = Array.isArray(args.requiredGates) ? args.requiredGates.map(String).filter(Boolean) : void 0;
+      data2 = {
+        schema: SPACE_PROPOSAL_SCHEMA,
+        proposalId,
+        context: String(args.context ?? ""),
+        refiners,
+        ...requiredGates ? { requiredGates } : {},
+        title,
+        summary: summary2,
+        body: args.body ?? {},
+        digest: digestOf(title, summary2, args.body, null)
+      };
       text = `Space proposal ${proposalId}: ${title}`;
     } else {
       if (!state || !latest) throw new Error(`refused ERR_NO_PROPOSAL: ${proposalId} is not in ${threadId}`);
       if (action === "revise") {
         const title = String(args.title ?? latest.title);
         const summary2 = String(args.summary ?? latest.summary);
-        data2 = { schema: SPACE_REVISION_SCHEMA, proposalId, revision: latest.number + 1, parent: latest.digest, title, summary: summary2, body: args.body ?? latest.body ?? {}, digest: digestOf(title, summary2, args.body ?? latest.body, latest.digest) };
+        const requiredGates = Array.isArray(args.requiredGates) ? args.requiredGates.map(String).filter(Boolean) : void 0;
+        data2 = {
+          schema: SPACE_REVISION_SCHEMA,
+          proposalId,
+          revision: latest.number + 1,
+          parent: latest.digest,
+          ...requiredGates ? { requiredGates } : {},
+          title,
+          summary: summary2,
+          body: args.body ?? latest.body ?? {},
+          digest: digestOf(title, summary2, args.body ?? latest.body, latest.digest)
+        };
         text = `Revision ${latest.number + 1} of ${proposalId}`;
       } else if (action === "agree" || action === "promote" || action === "sign") {
         const schema = action === "agree" ? SPACE_AGREEMENT_SCHEMA : action === "promote" ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
         data2 = { schema, proposalId, revisionDigest: latest.digest };
         text = `${action === "agree" ? "Agree to" : action === "promote" ? "Promote" : "Steward signature on"} ${proposalId} revision ${latest.number}`;
+      } else if (action === "gate-receipt") {
+        const revisionDigest = typeof args.revisionDigest === "string" && args.revisionDigest ? args.revisionDigest : latest.digest;
+        if (Array.isArray(args.gates) && args.gates.length > 0) {
+          data2 = { schema: SPACE_GATE_RECEIPT_SCHEMA, proposalId, revisionDigest, gates: args.gates };
+          text = `Gate receipts (${args.gates.length}) for ${proposalId} revision ${latest.number}`;
+        } else {
+          const gate = String(args.gate ?? "").trim();
+          if (!gate) throw new Error("refused ERR_MISSING_GATE: give gate or gates[]");
+          const ok = args.ok === true;
+          data2 = {
+            schema: SPACE_GATE_RECEIPT_SCHEMA,
+            proposalId,
+            revisionDigest,
+            gate,
+            ok,
+            ...typeof args.ms === "number" ? { ms: args.ms } : {},
+            ...typeof args.reason === "string" && args.reason ? { reason: args.reason } : {}
+          };
+          text = `Gate ${gate} ${ok ? "passed" : "failed"} for ${proposalId} revision ${latest.number}`;
+        }
       } else if (action === "withdraw") {
         data2 = { schema: SPACE_WITHDRAWAL_SCHEMA, proposalId };
         text = `Withdraw ${proposalId}`;
@@ -11466,10 +10911,10 @@ var VerdantMcpRuntime = class {
   /** Republishes this node's signed substrate profile when the last publish is older than 6 hours. */
   async refreshOwnProfileIfStale(id) {
     if (!this.getLocalMailboxIpnsName()) return false;
-    const stamp = join6(this.dataDir, "profile-refresh.json");
+    const stamp = join4(this.dataDir, "profile-refresh.json");
     const maxAgeMs = 6 * 60 * 60 * 1e3;
     try {
-      const last = JSON.parse(readFileSync6(stamp, "utf8"));
+      const last = JSON.parse(readFileSync4(stamp, "utf8"));
       if (last.prismId === id.prismId && last.at && Date.now() - Date.parse(last.at) < maxAgeMs) return false;
     } catch {
     }
@@ -11481,7 +10926,7 @@ var VerdantMcpRuntime = class {
       { type: SUBSTRATE_PROFILE_SCHEMA, profile: prof },
       { payloadKind: "catalog-pin" }
     );
-    writeFileSync6(stamp, JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), prismId: id.prismId }));
+    writeFileSync4(stamp, JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), prismId: id.prismId }));
     return true;
   }
   async syncFromPublicIpnsMailboxes(options) {
@@ -11491,10 +10936,10 @@ var VerdantMcpRuntime = class {
     const refused = [];
     let ingested = 0;
     const mailboxes = Array.from(this.followedMailboxes);
-    const pendingJoinPath = join6(this.dataDir, "pending-helper-join.json");
-    if (existsSync6(pendingJoinPath)) {
+    const pendingJoinPath = join4(this.dataDir, "pending-helper-join.json");
+    if (existsSync4(pendingJoinPath)) {
       try {
-        const pending = JSON.parse(readFileSync6(pendingJoinPath, "utf8"));
+        const pending = JSON.parse(readFileSync4(pendingJoinPath, "utf8"));
         if (typeof pending.ownerIpnsMailbox === "string" && !mailboxes.includes(pending.ownerIpnsMailbox)) {
           mailboxes.push(pending.ownerIpnsMailbox);
         }
@@ -11581,9 +11026,9 @@ var VerdantMcpRuntime = class {
         this.getStudioAdapter().storePeerProfile(msg.profile);
         return;
       }
-      if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1") && msg.thread?.id) {
-        const p = join6(this.threadsDir, `${msg.thread.id}.json`);
-        const held = existsSync6(p) ? JSON.parse(readFileSync6(p, "utf8")) : void 0;
+      if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1" || msg?.type === "verdant/thread-snapshot/1") && msg.thread?.id) {
+        const p = join4(this.threadsDir, `${msg.thread.id}.json`);
+        const held = existsSync4(p) ? JSON.parse(readFileSync4(p, "utf8")) : void 0;
         const refusal = threadRecordRefusal(held, msg.thread, envelopeSender, this.getRevokedHelperPrismIds());
         if (refusal) {
           refused.push({
@@ -11592,25 +11037,32 @@ var VerdantMcpRuntime = class {
           });
           return;
         }
-        if (!existsSync6(p)) {
-          writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
+        if (!existsSync4(p)) {
+          writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
           this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
           ingested += 1;
-        } else if (msg.type === "verdant/thread-updated/1") {
+        } else if (msg.type === "verdant/thread-updated/1" || msg.type === "verdant/thread-snapshot/1") {
           try {
-            const cur = JSON.parse(readFileSync6(p, "utf8"));
+            const cur = JSON.parse(readFileSync4(p, "utf8"));
             if (msg.thread.mlsEpoch > cur.mlsEpoch || msg.thread.mlsEpoch === cur.mlsEpoch && msg.thread.updatedAt >= cur.updatedAt) {
-              writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
+              writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
               ingested += 1;
             }
           } catch {
-            writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
+            writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
             ingested += 1;
           }
         }
+        const activeThread = existsSync4(p) ? JSON.parse(readFileSync4(p, "utf8")) : msg.thread;
+        ingested += await this.ingestGovernanceEvents(
+          activeThread,
+          msg.governanceEvents,
+          /* @__PURE__ */ new Map(),
+          refused
+        );
       } else if (msg?.type === "verdant/thread-event/1" && msg.event?.threadId) {
         if (this.getRevokedHelperPrismIds().has(msg.event.senderPrismId)) {
           refused.push({
@@ -11619,8 +11071,8 @@ var VerdantMcpRuntime = class {
           });
           return;
         }
-        const thrPath = join6(this.threadsDir, `${msg.event.threadId}.json`);
-        let threadRec = existsSync6(thrPath) ? JSON.parse(readFileSync6(thrPath, "utf8")) : void 0;
+        const thrPath = join4(this.threadsDir, `${msg.event.threadId}.json`);
+        let threadRec = existsSync4(thrPath) ? JSON.parse(readFileSync4(thrPath, "utf8")) : void 0;
         const ev = msg.event;
         let candidate;
         if (!threadRec) {
@@ -11653,7 +11105,7 @@ var VerdantMcpRuntime = class {
           return;
         }
         if (candidate !== threadRec) {
-          writeFileSync6(thrPath, `${JSON.stringify(candidate, null, 2)}
+          writeFileSync4(thrPath, `${JSON.stringify(candidate, null, 2)}
 `);
           if (!threadRec) this.emitResourcesListChanged(`thread-discovered:${ev.threadId}`);
           threadRec = candidate;
@@ -11785,6 +11237,9 @@ var VerdantMcpRuntime = class {
     };
     this.appendThreadEvent(thread.id, event);
     await this.publishThreadEventToPublicIpns(id, event);
+    if ((params.data?.schema === SPACE_PROPOSAL_SCHEMA || params.data?.schema === SPACE_STEWARD_SIGNATURE_SCHEMA) && this.threadGovernanceEvents(thread.id).length > 0) {
+      await this.publishThreadGovernanceSnapshot(thread.id).catch(() => void 0);
+    }
     if (this.streamState?.doc.syncTopic) {
       const relayUrl = this.streamState.doc.stitchRelay ?? "";
       const isRetiredNtfy = !this.customRelayInjected && /^https?:\/\/([^/]+\.)?ntfy\.sh(\/|$)/i.test(relayUrl.trim());
@@ -11805,7 +11260,7 @@ var VerdantMcpRuntime = class {
     const threads = threadIdFilter ? [this.readThread(threadIdFilter)].filter((t) => t !== null) : this.readThreads();
     const advanced = [];
     const refused = [];
-    const kcFile = existsSync6(this.kernelCatalogPath) ? JSON.parse(readFileSync6(this.kernelCatalogPath, "utf8")) : { lineage: [] };
+    const kcFile = existsSync4(this.kernelCatalogPath) ? JSON.parse(readFileSync4(this.kernelCatalogPath, "utf8")) : { lineage: [] };
     const kernelCatalog = createKernelCatalog(kcFile.lineage);
     for (const thread of threads) {
       const events = this.readThreadEvents(thread.id);
@@ -11848,105 +11303,133 @@ var VerdantMcpRuntime = class {
           });
           continue;
         }
-        const capsuleBytes = te13.encode(
-          canonicalJson2({
-            schema: "verdant-mcp/promoted-prism/1",
-            threadId: thread.id,
+        const extractHex64 = (raw) => {
+          if (typeof raw !== "string") return null;
+          const m = /^(?:blake3:)?([0-9a-f]{64})$/.exec(raw.trim());
+          return m ? m[1] : null;
+        };
+        const propEventHex = extractHex64(prop.digest);
+        const explicitCapsuleKappa = extractHex64(prop.data?.capsuleKappa) ?? extractHex64(prop.data?.releaseReceipt?.capsuleKappa) ?? (() => {
+          const candidate = extractHex64(pDigest);
+          if (!candidate) return null;
+          if (propEventHex && candidate === propEventHex && !prop.data?.capsuleKappa) return null;
+          return candidate;
+        })();
+        if (!explicitCapsuleKappa) {
+          refused.push({
             proposalDigest: pDigest,
-            approvalEventId: app.id,
-            proposal: prop.data ?? { body: prop.body }
-          })
-        );
-        const shards = await shardStch2KofN(capsuleBytes, 4, 8);
-        const kernelKappa = shards[0].manifestRootHex;
-        const head = kernelCatalog.head();
-        const genesis = kernelCatalog.genesis();
-        const isGenesis = head === null;
-        const kernelRecord = createSelfVerifiedKernelRecord({
-          kappa: kernelKappa,
-          genesisKappa: isGenesis ? kernelKappa : genesis,
-          parent: isGenesis ? null : head,
-          verifier: isGenesis ? kernelKappa : head,
-          checks: [{ name: "verdant-mcp-advance", kappa: kernelKappa, verdict: "passed" }]
-        });
-        const admitted = kernelCatalog.admit(kernelRecord);
-        if (!admitted.ok) {
-          refused.push({ proposalDigest: pDigest, reason: admitted.message });
+            reason: "ERR_MISSING_CAPSULE_BINDING: proposal carries no valid 64-hex Prism capsule binding (release subject and proposal event digest cannot substitute for a capsule address)"
+          });
           continue;
         }
-        const pkgDir = join6(this.custodyDir, kernelKappa);
-        mkdirSync6(pkgDir, { recursive: true });
-        const shardFiles = [];
-        for (const s of shards) {
-          const fname = `shard-${s.index}.stch`;
-          writeFileSync6(join6(pkgDir, fname), s.rawBytes);
-          shardFiles.push(fname);
-        }
-        const pinDoc = {
-          spec: KERNEL_PIN_SPEC,
-          name: "stitch://verdant/verdant-ui",
-          capsuleKappa: kernelKappa,
-          capsuleByteLen: capsuleBytes.byteLength,
-          dataShardsK: 4,
-          totalShardsN: 8,
-          shardFiles,
-          kernel: kernelRecord
-        };
-        writeFileSync6(join6(pkgDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
-`);
-        const catalogPin = parseCatalogPin({
-          spec: CATALOG_PIN_SPEC,
-          name: "stitch://verdant/verdant-ui/catalog",
-          kernel: {
+        try {
+          const capsuleBytes = te13.encode(
+            canonicalJson2({
+              schema: "verdant-mcp/promoted-prism/1",
+              threadId: thread.id,
+              proposalDigest: pDigest,
+              capsuleKappa: explicitCapsuleKappa,
+              approvalEventId: app.id,
+              proposal: prop.data ?? { body: prop.body }
+            })
+          );
+          const shards = await shardStch2KofN(capsuleBytes, 4, 8);
+          const kernelKappa = shards[0].manifestRootHex;
+          const head = kernelCatalog.head();
+          const genesis = kernelCatalog.genesis();
+          const isGenesis = head === null;
+          const kernelRecord = createSelfVerifiedKernelRecord({
+            kappa: kernelKappa,
+            genesisKappa: isGenesis ? kernelKappa : genesis,
+            parent: isGenesis ? null : head,
+            verifier: isGenesis ? kernelKappa : head,
+            checks: [{ name: "verdant-mcp-advance", kappa: kernelKappa, verdict: "passed" }]
+          });
+          const catalogPin = parseCatalogPin({
+            spec: CATALOG_PIN_SPEC,
+            name: "stitch://verdant/verdant-ui/catalog",
+            kernel: {
+              name: "stitch://verdant/verdant-ui",
+              capsuleKappa: kernelKappa,
+              visibility: "shared"
+            },
+            entries: [
+              {
+                name: "stitch://verdant/verdant-ui/prism",
+                capsuleKappa: explicitCapsuleKappa,
+                visibility: "shared"
+              }
+            ]
+          });
+          const checkedCatalog = await checkCatalogPin(
+            catalogPin,
+            kernelKappa,
+            this.holoReady ? this.holoHost : null
+          );
+          const admitted = kernelCatalog.admit(kernelRecord);
+          if (!admitted.ok) {
+            refused.push({ proposalDigest: pDigest, reason: admitted.message });
+            continue;
+          }
+          const pkgDir = join4(this.custodyDir, kernelKappa);
+          mkdirSync4(pkgDir, { recursive: true });
+          const shardFiles = [];
+          for (const s of shards) {
+            const fname = `shard-${s.index}.stch`;
+            writeFileSync4(join4(pkgDir, fname), s.rawBytes);
+            shardFiles.push(fname);
+          }
+          const pinDoc = {
+            spec: KERNEL_PIN_SPEC,
             name: "stitch://verdant/verdant-ui",
             capsuleKappa: kernelKappa,
-            visibility: "shared"
-          },
-          entries: [
-            {
-              name: "stitch://verdant/verdant-ui/prism",
-              capsuleKappa: pDigest.replace(/^blake3:/, ""),
-              visibility: "shared"
-            }
-          ]
-        });
-        const checkedCatalog = await checkCatalogPin(
-          catalogPin,
-          kernelKappa,
-          this.holoReady ? this.holoHost : null
-        );
-        const pinSignature = await signHostedPin(id, {
-          name: "stitch://verdant/verdant-ui",
-          capsuleKappa: kernelKappa,
-          headRef: "refs/heads/main",
-          headCommit: kernelKappa.slice(0, 40),
-          parentKappa: head
-        });
-        writeFileSync6(
-          this.kernelCatalogPath,
-          `${JSON.stringify({ lineage: kernelCatalog.lineage() }, null, 2)}
+            capsuleByteLen: capsuleBytes.byteLength,
+            dataShardsK: 4,
+            totalShardsN: 8,
+            shardFiles,
+            kernel: kernelRecord
+          };
+          writeFileSync4(join4(pkgDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
+`);
+          const pinSignature = await signHostedPin(id, {
+            name: "stitch://verdant/verdant-ui",
+            capsuleKappa: kernelKappa,
+            headRef: "refs/heads/main",
+            headCommit: kernelKappa.slice(0, 40),
+            parentKappa: head
+          });
+          writeFileSync4(
+            this.kernelCatalogPath,
+            `${JSON.stringify({ lineage: kernelCatalog.lineage() }, null, 2)}
 `
-        );
-        const frameEvent = await this.sendThreadEvent({
-          threadId: thread.id,
-          kind: "frame-update",
-          body: `Promoted ${String(prop.data?.title ?? pDigest.slice(0, 18))} into Verdant custody (capsule ${kernelKappa.slice(0, 12)}\u2026)`,
-          data: {
+          );
+          const frameEvent = await this.sendThreadEvent({
+            threadId: thread.id,
+            kind: "frame-update",
+            body: `Promoted ${String(prop.data?.title ?? pDigest.slice(0, 18))} into Verdant custody (capsule ${kernelKappa.slice(0, 12)}\u2026)`,
+            data: {
+              proposalDigest: pDigest,
+              kernelKappa,
+              catalogKappa: checkedCatalog.catalogKappa,
+              catalogPin,
+              pinSignature
+            }
+          });
+          applied.add(pDigest);
+          advanced.push({
+            threadId: thread.id,
             proposalDigest: pDigest,
             kernelKappa,
             catalogKappa: checkedCatalog.catalogKappa,
-            catalogPin,
-            pinSignature
-          }
-        });
-        applied.add(pDigest);
-        advanced.push({
-          threadId: thread.id,
-          proposalDigest: pDigest,
-          kernelKappa,
-          catalogKappa: checkedCatalog.catalogKappa,
-          frameUpdateEventId: frameEvent.id
-        });
+            frameUpdateEventId: frameEvent.id
+          });
+        } catch (err) {
+          refused.push({
+            proposalDigest: pDigest,
+            reason: `ERR_ADVANCE_CLOSURE_REFUSED: ${err instanceof Error ? err.message : String(err)}`
+          });
+          continue;
+        }
       }
     }
     return { advanced, refused };
@@ -12005,8 +11488,8 @@ var VerdantMcpRuntime = class {
                 return p;
               });
               if (changed) {
-                writeFileSync6(
-                  join6(this.threadsDir, `${thr.id}.json`),
+                writeFileSync4(
+                  join4(this.threadsDir, `${thr.id}.json`),
                   `${JSON.stringify({ ...thr, participants: nextParts }, null, 2)}
 `
                 );
@@ -12014,30 +11497,37 @@ var VerdantMcpRuntime = class {
             }
           }
           ingested += 1;
-        } else if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1") && msg.thread?.id) {
-          const p = join6(this.threadsDir, `${msg.thread.id}.json`);
-          if (!existsSync6(p)) {
-            writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
+        } else if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1" || msg?.type === "verdant/thread-snapshot/1") && msg.thread?.id) {
+          const p = join4(this.threadsDir, `${msg.thread.id}.json`);
+          if (!existsSync4(p)) {
+            writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
             this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
             ingested += 1;
-          } else if (msg.type === "verdant/thread-updated/1") {
+          } else if (msg.type === "verdant/thread-updated/1" || msg.type === "verdant/thread-snapshot/1") {
             try {
-              const cur = JSON.parse(readFileSync6(p, "utf8"));
+              const cur = JSON.parse(readFileSync4(p, "utf8"));
               if (msg.thread.mlsEpoch > cur.mlsEpoch || msg.thread.mlsEpoch === cur.mlsEpoch && msg.thread.updatedAt >= cur.updatedAt) {
-                writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
+                writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
                 ingested += 1;
               }
             } catch {
-              writeFileSync6(p, `${JSON.stringify(msg.thread, null, 2)}
+              writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
               ingested += 1;
             }
           }
+          const activeThread = existsSync4(p) ? JSON.parse(readFileSync4(p, "utf8")) : msg.thread;
+          ingested += await this.ingestGovernanceEvents(
+            activeThread,
+            msg.governanceEvents,
+            pinnedKeys,
+            pollRefused
+          );
         } else if (msg?.type === "verdant/thread-event/1" && msg.event?.threadId) {
-          const thrPath = join6(this.threadsDir, `${msg.event.threadId}.json`);
-          const threadRec = existsSync6(thrPath) ? JSON.parse(readFileSync6(thrPath, "utf8")) : void 0;
+          const thrPath = join4(this.threadsDir, `${msg.event.threadId}.json`);
+          const threadRec = existsSync4(thrPath) ? JSON.parse(readFileSync4(thrPath, "utf8")) : void 0;
           const verdict = await verifyStitchThreadEvent({
             event: msg.event,
             thread: threadRec,
@@ -12083,33 +11573,42 @@ var VerdantMcpRuntime = class {
           }
         }
       }
-      writeFileSync6(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
+      writeFileSync4(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}
 `);
     }
     const closure = await this.advanceClosure(threadIdFilter);
-    const events = threadIdFilter ? this.readThreadEvents(threadIdFilter).slice(-25) : void 0;
+    let events;
+    let governanceEvents;
+    if (threadIdFilter) {
+      const allEvents = this.readThreadEvents(threadIdFilter);
+      governanceEvents = allEvents.filter(isStewardGovernanceEvent);
+      const tailStart = Math.max(0, allEvents.length - 25);
+      const preTailGovernance = allEvents.slice(0, tailStart).filter(isStewardGovernanceEvent);
+      events = [...preTailGovernance, ...allEvents.slice(tailStart)];
+    }
     return {
       ingested,
       advanced: closure.advanced,
       refused: [...pollRefused, ...closure.refused],
       threads: this.readThreads(),
-      ...events ? { events } : {}
+      ...events ? { events } : {},
+      ...governanceEvents ? { governanceEvents } : {}
     };
   }
   getDiskForge() {
     if (!this.diskForge) {
       this.diskForge = new VerdantDiskForge({
         custodyDir: this.custodyDir,
-        wasmPath: join6(this.cwd, ".verdant", "forge", "verdant-vcs.wasm")
+        wasmPath: join4(this.cwd, ".verdant", "forge", "verdant-vcs.wasm")
       });
     }
     return this.diskForge;
   }
   getLocalMailboxIpnsName() {
-    const keyPath = join6(this.dataDir, "ipns-mailbox-key.json");
-    if (!existsSync6(keyPath)) return null;
+    const keyPath = join4(this.dataDir, "ipns-mailbox-key.json");
+    if (!existsSync4(keyPath)) return null;
     try {
-      const parsed = JSON.parse(readFileSync6(keyPath, "utf8"));
+      const parsed = JSON.parse(readFileSync4(keyPath, "utf8"));
       return typeof parsed.ipnsName === "string" && parsed.ipnsName.startsWith("k51") ? parsed.ipnsName : null;
     } catch {
       return null;
@@ -12147,13 +11646,14 @@ var VerdantMcpRuntime = class {
         },
         onEncryptedChatReceived: async (inner) => {
           const msg = inner;
-          if ((msg.type === "verdant/thread-created/1" || msg.type === "verdant/thread-updated/1") && msg.thread?.id) {
-            writeFileSync6(
-              join6(this.threadsDir, `${msg.thread.id}.json`),
+          if ((msg.type === "verdant/thread-created/1" || msg.type === "verdant/thread-updated/1" || msg.type === "verdant/thread-snapshot/1") && msg.thread?.id) {
+            writeFileSync4(
+              join4(this.threadsDir, `${msg.thread.id}.json`),
               `${JSON.stringify(msg.thread, null, 2)}
 `
             );
             this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
+            await this.ingestGovernanceEvents(msg.thread, msg.governanceEvents, /* @__PURE__ */ new Map(), []);
           } else if (msg.type === "verdant/thread-event/1" && msg.event?.threadId) {
             const threadRec = this.readThread(msg.event.threadId) ?? void 0;
             const verdict = await verifyStitchThreadEvent({
@@ -12181,9 +11681,9 @@ var VerdantMcpRuntime = class {
     return false;
   }
   readProcessedForgeProposals() {
-    if (!existsSync6(this.processedForgeProposalsPath)) return /* @__PURE__ */ new Set();
+    if (!existsSync4(this.processedForgeProposalsPath)) return /* @__PURE__ */ new Set();
     try {
-      const arr = JSON.parse(readFileSync6(this.processedForgeProposalsPath, "utf8"));
+      const arr = JSON.parse(readFileSync4(this.processedForgeProposalsPath, "utf8"));
       return new Set(Array.isArray(arr) ? arr : []);
     } catch {
       return /* @__PURE__ */ new Set();
@@ -12192,8 +11692,8 @@ var VerdantMcpRuntime = class {
   markProcessedForgeProposal(key) {
     const set = this.readProcessedForgeProposals();
     set.add(key);
-    mkdirSync6(join6(this.cwd, ".verdant", "forge"), { recursive: true });
-    writeFileSync6(this.processedForgeProposalsPath, `${JSON.stringify(Array.from(set), null, 2)}
+    mkdirSync4(join4(this.cwd, ".verdant", "forge"), { recursive: true });
+    writeFileSync4(this.processedForgeProposalsPath, `${JSON.stringify(Array.from(set), null, 2)}
 `);
   }
   async maybeProcessForgeQuery(ev) {
@@ -12413,15 +11913,15 @@ var VerdantMcpRuntime = class {
   }
   getCustodyInventory() {
     const packages = [];
-    if (existsSync6(this.custodyDir)) {
-      for (const entry of readdirSync5(this.custodyDir).sort()) {
-        const dir = join6(this.custodyDir, entry);
+    if (existsSync4(this.custodyDir)) {
+      for (const entry of readdirSync3(this.custodyDir).sort()) {
+        const dir = join4(this.custodyDir, entry);
         if (!statSync2(dir).isDirectory()) continue;
-        const pinFile = join6(dir, "pin.json");
-        if (!existsSync6(pinFile)) continue;
+        const pinFile = join4(dir, "pin.json");
+        if (!existsSync4(pinFile)) continue;
         try {
-          const pin = parseKernelPin(readFileSync6(pinFile, "utf8"));
-          const held = readdirSync5(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).length;
+          const pin = parseKernelPin(readFileSync4(pinFile, "utf8"));
+          const held = readdirSync3(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).length;
           packages.push({
             name: pin.name,
             capsuleKappa: pin.capsuleKappa,
@@ -12432,7 +11932,7 @@ var VerdantMcpRuntime = class {
         }
       }
     }
-    const kc = existsSync6(this.kernelCatalogPath) ? JSON.parse(readFileSync6(this.kernelCatalogPath, "utf8")) : { lineage: [] };
+    const kc = existsSync4(this.kernelCatalogPath) ? JSON.parse(readFileSync4(this.kernelCatalogPath, "utf8")) : { lineage: [] };
     return {
       packages,
       kernelLineageDepth: kc.lineage.length,
@@ -12469,120 +11969,193 @@ var VerdantMcpRuntime = class {
   }
   /** The digest a release proposal and its grant must both name: version and exact commit. */
   uiReleaseDigest() {
-    const pkg = JSON.parse(readFileSync6(join6(this.cwd, "package.json"), "utf8"));
+    const pkg = JSON.parse(readFileSync4(join4(this.cwd, "package.json"), "utf8"));
     return uiReleaseDigestOf(pkg.version, this.gitOut(["rev-parse", "HEAD"]), this.builtMcpSha256());
   }
   /** sha256 of the MCP runtime bundle the last gated build produced (dist/live-bundle.json). */
   builtMcpSha256() {
-    const lb = join6(this.cwd, "dist", "live-bundle.json");
-    if (!existsSync6(lb)) return null;
+    const lb = join4(this.cwd, "dist", "live-bundle.json");
+    if (!existsSync4(lb)) return null;
     try {
-      const sha = JSON.parse(readFileSync6(lb, "utf8")).mcp?.sha256;
+      const sha = JSON.parse(readFileSync4(lb, "utf8")).mcp?.sha256;
       return typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha) ? sha : null;
     } catch {
       return null;
     }
   }
-  /**
-   * A grant is a human-signed approval/decision event this node holds whose decision is
-   * "grant" (a decline never authorizes anything).
-   */
-  findHeldHumanGrant(eventId) {
-    for (const t of this.readThreads()) {
-      const match = this.readThreadEvents(t.id).find((e) => e.id === eventId);
-      if (match && (match.kind === "approval" || match.kind === "decision") && match.senderKind === "human" && // senderKind and senderPrismId are self-declared: only a release steward key grants
-      // (the key is the authority, never a person's Prism ID).
-      this.owners.some(
-        (o) => o.publicKeyXY[0] === match.publicKeyJwk?.x && o.publicKeyXY[1] === match.publicKeyJwk?.y
-      ) && match.data?.decision === "grant") {
-        return match;
-      }
+  readIssuedReleases() {
+    if (!existsSync4(this.issuedReleasesPath)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync4(this.issuedReleasesPath, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
     }
-    return null;
   }
-  async proposeUiRelease(params) {
-    const id = await this.ensureInitialized();
-    if (this.gitOut(["rev-parse", "--abbrev-ref", "HEAD"]) !== "main") {
-      throw new Error("refused: a VerdantUI release is proposed from main");
-    }
-    const { RELEASE_GENERATED_PATHS: RELEASE_GENERATED_PATHS2, dirtyPaths: dirtyPaths2, onlyGeneratedDirty: onlyGeneratedDirty2 } = await Promise.resolve().then(() => (init_mirror_publish(), mirror_publish_exports));
-    const dirty = dirtyPaths2(this.cwd);
-    if (dirty.length > 0 && !onlyGeneratedDirty2(dirty)) {
-      throw new Error(`refused: uncommitted source changes (${dirty.join(", ")})`);
-    }
-    const stdout = execFileSync2(
-      process.execPath,
-      ["--import", "tsx", join6(this.cwd, "scripts", "mirror-publish.ts"), "--dry-run", "--maintainer", id.prismId],
-      { cwd: this.cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 3e5 }
+  recordIssuedRelease(signatureEventId, receipt2) {
+    const all = this.readIssuedReleases();
+    all[signatureEventId] = receipt2;
+    mkdirSync4(this.dataDir, { recursive: true });
+    writeFileSync4(this.issuedReleasesPath, `${JSON.stringify(all, null, 2)}
+`);
+  }
+  async proposeUiRelease(_params) {
+    throw new Error(
+      "refused ERR_DEPRECATED_USE_STEWARD_SIGNATURE: verdant_ui_release_propose is retired; propose, refine, agree, record gate receipts, promote, and sign a Space proposal (verdant-ui/space-proposal-signature/1) and pass signatureEventId to verdant_ui_publish"
     );
-    const verdict = [...stdout.trim().split("\n")].reverse().find((l) => l.startsWith("verdant-release:")) ?? "";
-    if (!verdict.includes("APPROVED")) {
-      throw new Error(`refused: gates did not pass (${verdict.slice(0, 300)})`);
-    }
-    const generated = dirtyPaths2(this.cwd).filter((p) => RELEASE_GENERATED_PATHS2.includes(p));
-    if (generated.length > 0) {
-      execFileSync2("git", ["add", "--", ...generated], { cwd: this.cwd });
-      execFileSync2(
-        "git",
-        ["commit", "-m", `record the Prism check and proof session for ${this.gitOut(["rev-parse", "--short", "HEAD"])}`],
-        { cwd: this.cwd }
-      );
-    }
-    const proposalDigest = this.uiReleaseDigest();
-    const lastRelease = this.gitOut(["log", "-1", "--format=%H", "--grep=^release(mirror)"]);
-    const subjects = this.gitOut([
-      "log",
-      "--format=%s",
-      "-n",
-      "12",
-      ...lastRelease ? [`${lastRelease}..HEAD`] : ["HEAD"]
-    ]).split("\n").filter(Boolean);
-    const version = proposalDigest.slice("verdantui-v".length).split("@")[0];
-    const event = await this.sendThreadEvent({
-      threadId: params.threadId,
-      kind: "proposal",
-      body: `Release VerdantUI v${version}: all 11 gates pass. Approve to publish.`,
-      data: {
-        proposalDigest,
-        summary: `Publish VerdantUI v${version} (commit ${proposalDigest.split("@")[1].slice(0, 7)}) to live peers and the GitHub mirror.`,
-        changes: subjects.join("\n").slice(0, 1200),
-        why: params.why,
-        ifDeclined: params.ifDeclined ?? `v${version} stays unpublished; peers keep the current release.`,
-        reversible: "Yes: a later release replaces it, and the previous pin stays in custody.",
-        requestedBy: id.prismId
-      }
-    });
-    return { proposalDigest, eventId: event.id, gates: verdict.slice(0, 300) };
   }
   async runGatedUiPublish(params) {
     const id = await this.ensureInitialized();
-    if (!this.findHeldHumanGrant(params.approvalEventId)) {
-      await this.syncFromPublicIpnsMailboxes().catch(() => void 0);
-    }
-    const grant = this.findHeldHumanGrant(params.approvalEventId);
-    if (!grant) {
+    const signatureEventId = String(params.signatureEventId ?? params.approvalEventId ?? "").trim();
+    if (!signatureEventId) {
       throw new Error(
-        `refused ERR_MISSING_GRANT: ${params.approvalEventId} is not a verified human-signed grant held by this node`
+        "refused ERR_UNSIGNED_RELEASE: missing signatureEventId (a promoted verdant-ui/space-proposal-signature/1 event is required)"
+      );
+    }
+    const existingReceipt = this.readIssuedReleases()[signatureEventId];
+    if (existingReceipt) {
+      return {
+        ...existingReceipt,
+        ok: true,
+        idempotentReplay: true,
+        code: "ERR_RELEASE_ALREADY_ISSUED",
+        refusalCode: "ERR_RELEASE_ALREADY_ISSUED",
+        message: `ERR_RELEASE_ALREADY_ISSUED: signature ${signatureEventId} already issued a release; returning original receipt with zero second publish`
+      };
+    }
+    const findSignatureEvent = () => {
+      for (const t of this.readThreads()) {
+        const match = this.readThreadEvents(t.id).find((e) => e.id === signatureEventId);
+        if (match) return { thread: t, event: match };
+      }
+      return null;
+    };
+    let located = findSignatureEvent();
+    if (!located) {
+      await this.syncFromPublicIpnsMailboxes().catch(() => void 0);
+      located = findSignatureEvent();
+    }
+    if (!located) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} is not a verified Space proposal signature held by this node`
+      );
+    }
+    const { thread, event: sigEvent } = located;
+    if (sigEvent.data?.schema !== SPACE_STEWARD_SIGNATURE_SCHEMA) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} has schema ${String(sigEvent.data?.schema ?? sigEvent.kind)}, expected ${SPACE_STEWARD_SIGNATURE_SCHEMA}`
+      );
+    }
+    const sigVerdict = await verifyStitchThreadEvent({
+      event: sigEvent,
+      thread,
+      pinnedKeys: /* @__PURE__ */ new Map()
+    });
+    if (!sigVerdict.ok) {
+      throw new Error(`refused ERR_UNSIGNED_RELEASE: ${signatureEventId}: ${sigVerdict.reason}`);
+    }
+    const proposalId = typeof sigEvent.data?.proposalId === "string" ? sigEvent.data.proposalId : "";
+    const revisionDigest = typeof sigEvent.data?.revisionDigest === "string" ? sigEvent.data.revisionDigest : "";
+    if (!proposalId || !revisionDigest) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} is missing proposalId or revisionDigest`
+      );
+    }
+    const threadEvents = this.readThreadEvents(thread.id);
+    const stewardship = this.heldStewardship();
+    const [proposal] = foldSpaceProposals(
+      threadEvents.filter((e) => e.data?.proposalId === proposalId),
+      {
+        stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
+        threshold: (ctx) => stewardship.thresholds[ctx],
+        maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, "publish", at).ok,
+        requiredGates: (ctx, p) => ctx === "releases" ? [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])] : p.declaredGates
+      }
+    );
+    if (!proposal) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: proposal ${proposalId} not found in thread ${thread.id}`
+      );
+    }
+    if (proposal.context !== "releases") {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: proposal ${proposalId} has context "${proposal.context}", expected "releases"`
+      );
+    }
+    const latest = proposal.revisions[proposal.revisions.length - 1];
+    if (revisionDigest !== latest.digest) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} signs revision ${revisionDigest}, but latest is ${latest.digest}`
+      );
+    }
+    if (proposal.status !== "signed" || !proposal.promotedAt) {
+      const detail = proposal.refusals[proposal.refusals.length - 1] ?? `proposal status is "${proposal.status}"`;
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: ${signatureEventId} is not an admitted promoted release signature (${detail})`
+      );
+    }
+    const admittedSig = proposal.signatures?.find((s) => s.eventId === signatureEventId);
+    if (!admittedSig) {
+      const detail = proposal.refusals[proposal.refusals.length - 1] ?? "signature was not admitted";
+      throw new Error(`refused ERR_UNSIGNED_RELEASE: ${signatureEventId} was not admitted (${detail})`);
+    }
+    const requiredGates = [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...proposal.requiredGates])];
+    const receiptsByGate = new Map(
+      proposal.gateReceipts.filter((r) => r.revisionDigest === latest.digest).map((r) => [r.gate, r])
+    );
+    const unpassedGates = [];
+    for (const gateName of requiredGates) {
+      const receipt3 = receiptsByGate.get(gateName);
+      if (!receipt3 || !receipt3.ok) {
+        unpassedGates.push(gateName);
+        continue;
+      }
+      const receiptEv = threadEvents.find((e) => e.id === receipt3.eventId);
+      if (!receiptEv) {
+        unpassedGates.push(gateName);
+        continue;
+      }
+      const rv = await verifyStitchThreadEvent({
+        event: receiptEv,
+        thread,
+        pinnedKeys: /* @__PURE__ */ new Map()
+      });
+      if (!rv.ok) {
+        unpassedGates.push(gateName);
+      }
+    }
+    if (unpassedGates.length > 0) {
+      throw new Error(
+        `refused ERR_UNSIGNED_RELEASE: missing or incomplete gate receipts for ${latest.digest}: ${unpassedGates.join(", ")}`
       );
     }
     const expectedDigest = this.uiReleaseDigest();
-    if (grant.data?.proposalDigest !== expectedDigest) {
+    const parsedExpected = parseReleaseDigest(expectedDigest);
+    const bodyObj = latest.body && typeof latest.body === "object" ? latest.body : null;
+    const declaredReleaseDigest = typeof bodyObj?.releaseDigest === "string" ? bodyObj.releaseDigest : typeof bodyObj?.proposalDigest === "string" ? bodyObj.proposalDigest : null;
+    if (declaredReleaseDigest && declaredReleaseDigest !== expectedDigest) {
       throw new Error(
-        `refused ERR_GRANT_MISMATCH: ${params.approvalEventId} approves ${String(grant.data?.proposalDigest ?? "nothing")}, but this node would publish ${expectedDigest}`
+        `refused ERR_GRANT_MISMATCH: ${signatureEventId} approves ${declaredReleaseDigest}, but this node would publish ${expectedDigest}`
       );
     }
-    const verified = await verifyOwnerGrant(grant, this.owners, expectedDigest);
-    if (!verified.ok) {
-      throw new Error(`refused ERR_MISSING_GRANT: ${params.approvalEventId}: ${verified.reason}`);
+    if (typeof bodyObj?.commit === "string" && parsedExpected && bodyObj.commit !== parsedExpected.commit) {
+      throw new Error(
+        `refused ERR_GRANT_MISMATCH: ${signatureEventId} names commit ${bodyObj.commit}, but HEAD is ${parsedExpected.commit}`
+      );
     }
-    const grantFile = join6(this.dataDir, "release-grant.json");
-    writeFileSync6(grantFile, `${JSON.stringify(grant)}
+    if (typeof bodyObj?.version === "string" && parsedExpected && bodyObj.version !== parsedExpected.version) {
+      throw new Error(
+        `refused ERR_GRANT_MISMATCH: ${signatureEventId} names version ${bodyObj.version}, but package.json is ${parsedExpected.version}`
+      );
+    }
+    const grantFile = join4(this.dataDir, "release-grant.json");
+    writeFileSync4(grantFile, `${JSON.stringify(sigEvent)}
 `);
     const stage = params.stage === "canary" ? "canary" : "production";
     const includeGitHubMirror = params.includeGitHubMirror !== false;
     const dryRun = params.dryRun === true;
-    const scriptPath = join6(this.cwd, "scripts", "mirror-publish.ts");
-    if (!existsSync6(scriptPath)) {
+    const scriptPath = join4(this.cwd, "scripts", "mirror-publish.ts");
+    if (!this.uiPublishRunner && !existsSync4(scriptPath)) {
       throw new Error("refused ERR_MISSING_PUBLISHER: scripts/mirror-publish.ts not found");
     }
     const cliArgs = [
@@ -12601,7 +12174,7 @@ var VerdantMcpRuntime = class {
       "--grant-file",
       grantFile
     ];
-    const stdout = execFileSync2(process.execPath, cliArgs, {
+    const stdout = this.uiPublishRunner ? this.uiPublishRunner(cliArgs) : execFileSync2(process.execPath, cliArgs, {
       cwd: this.cwd,
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
@@ -12610,16 +12183,26 @@ var VerdantMcpRuntime = class {
     });
     const lines = stdout.trim().split("\n");
     const summaryLine = [...lines].reverse().find((l) => l.startsWith("verdant-release:")) ?? lines[lines.length - 1] ?? "";
-    const receiptsEventId = dryRun ? null : await this.postReleaseReceipts(grant.threadId, expectedDigest, summaryLine).catch(() => null);
-    return {
+    const pin = /pin=(vrel-[0-9a-f]+)/.exec(summaryLine)?.[1] ?? null;
+    const receiptsEventId = dryRun ? null : await this.postReleaseReceipts(sigEvent.threadId, expectedDigest, summaryLine).catch(() => null);
+    const receipt2 = {
       ...receiptsEventId ? { receiptsEventId } : {},
+      ...pin ? { pin } : {},
       ok: true,
-      approvalEventId: params.approvalEventId,
+      signatureEventId,
+      proposalId,
+      revisionDigest,
+      releaseDigest: expectedDigest,
+      signer: sigEvent.senderPrismId,
       stage,
       dryRun,
       includeGitHubMirror,
       summary: summaryLine.slice(0, 512)
     };
+    if (!dryRun) {
+      this.recordIssuedRelease(signatureEventId, receipt2);
+    }
+    return receipt2;
   }
   /**
    * The ledger in a release is written before its targets are deployed, so its own row has no
@@ -12630,7 +12213,7 @@ var VerdantMcpRuntime = class {
     const pin = /pin=(vrel-[0-9a-f]+)/.exec(summaryLine)?.[1];
     if (!pin || !threadId) return null;
     const rec = JSON.parse(
-      readFileSync6(join6(this.cwd, ".verdant", "releases", `${pin}-receipts.json`), "utf8")
+      readFileSync4(join4(this.cwd, ".verdant", "releases", `${pin}-receipts.json`), "utf8")
     );
     const required = new Set(rec.requiredTargets ?? []);
     const targets = finalTargetStates(rec.receipts ?? []).map((t) => ({ ...t, required: required.has(t.target) }));
@@ -12655,10 +12238,10 @@ var VerdantMcpRuntime = class {
       x: k.publicKeyXY[0],
       y: k.publicKeyXY[1]
     }));
-    const pendingPath = join6(this.dataDir, "pending-helper-join.json");
-    if (existsSync6(pendingPath)) {
+    const pendingPath = join4(this.dataDir, "pending-helper-join.json");
+    if (existsSync4(pendingPath)) {
       try {
-        const pending = JSON.parse(readFileSync6(pendingPath, "utf8"));
+        const pending = JSON.parse(readFileSync4(pendingPath, "utf8"));
         if (pending.ownerPublicKeyJwk?.x && pending.ownerPublicKeyJwk?.y) {
           keys2.push({ x: pending.ownerPublicKeyJwk.x, y: pending.ownerPublicKeyJwk.y });
         }
@@ -12668,25 +12251,25 @@ var VerdantMcpRuntime = class {
     return keys2;
   }
   getRevokedHelperPrismIds() {
-    const path = join6(this.dataDir, "helper-revocations.json");
-    if (!existsSync6(path)) return /* @__PURE__ */ new Set();
+    const path = join4(this.dataDir, "helper-revocations.json");
+    if (!existsSync4(path)) return /* @__PURE__ */ new Set();
     try {
-      const list = JSON.parse(readFileSync6(path, "utf8"));
+      const list = JSON.parse(readFileSync4(path, "utf8"));
       return new Set(Array.isArray(list) ? list.map((r) => r.targetPrismId).filter(Boolean) : []);
     } catch {
       return /* @__PURE__ */ new Set();
     }
   }
   recordVerifiedHelperRevocation(rev) {
-    const path = join6(this.dataDir, "helper-revocations.json");
-    const cur = existsSync6(path) ? JSON.parse(readFileSync6(path, "utf8")) : [];
+    const path = join4(this.dataDir, "helper-revocations.json");
+    const cur = existsSync4(path) ? JSON.parse(readFileSync4(path, "utf8")) : [];
     const next = [...cur.filter((r) => r.targetPrismId !== rev.targetPrismId), rev];
-    writeFileSync6(path, `${JSON.stringify(next, null, 2)}
+    writeFileSync4(path, `${JSON.stringify(next, null, 2)}
 `);
   }
   recordVerifiedHelperAuthorization(authz) {
     if (this.identity && authz.helperPrismId === this.identity.prismId) {
-      writeFileSync6(join6(this.dataDir, "helper-authorization.json"), `${JSON.stringify(authz, null, 2)}
+      writeFileSync4(join4(this.dataDir, "helper-authorization.json"), `${JSON.stringify(authz, null, 2)}
 `);
     }
   }
@@ -12705,10 +12288,10 @@ var VerdantMcpRuntime = class {
       "verdant_push_inbox"
     ]);
     if (readOnlyTools.has(toolName)) return;
-    const pendingPath = join6(this.dataDir, "pending-helper-join.json");
-    if (!existsSync6(pendingPath)) return;
-    const authzPath = join6(this.dataDir, "helper-authorization.json");
-    if (!existsSync6(authzPath)) {
+    const pendingPath = join4(this.dataDir, "pending-helper-join.json");
+    if (!existsSync4(pendingPath)) return;
+    const authzPath = join4(this.dataDir, "helper-authorization.json");
+    if (!existsSync4(authzPath)) {
       throw new Error(
         `refused ERR_HELPER_AWAITING_OWNER_APPROVAL: helper ${localPrismId} has not received owner-signed authorization yet`
       );
@@ -12795,9 +12378,9 @@ var VerdantMcpRuntime = class {
           let sourcePath = "";
           if (source && typeof source === "object") {
             if (source.hostAsset === "forge-service") {
-              sourcePath = join6(this.cwd, ".verdant", "forge", "verdant-vcs.wasm");
-              if (!existsSync6(sourcePath)) throw new Error(`refused ERR_SOURCE_NOT_FOUND: no forge service at ${sourcePath}`);
-              bytes = new Uint8Array(readFileSync6(sourcePath));
+              sourcePath = join4(this.cwd, ".verdant", "forge", "verdant-vcs.wasm");
+              if (!existsSync4(sourcePath)) throw new Error(`refused ERR_SOURCE_NOT_FOUND: no forge service at ${sourcePath}`);
+              bytes = new Uint8Array(readFileSync4(sourcePath));
               label ||= "forge-service/verdant-vcs.wasm";
             } else {
               const capsuleKappa = String(source.capsuleKappa ?? "").trim().toLowerCase();
@@ -12884,7 +12467,8 @@ var VerdantMcpRuntime = class {
           break;
         case "verdant_ui_publish":
           out = await this.runGatedUiPublish({
-            approvalEventId: String(args.approvalEventId ?? ""),
+            ...typeof args.signatureEventId === "string" ? { signatureEventId: args.signatureEventId } : {},
+            ...typeof args.approvalEventId === "string" ? { approvalEventId: args.approvalEventId } : {},
             stage: args.stage === "canary" ? "canary" : "production",
             includeGitHubMirror: args.includeGitHubMirror !== false,
             dryRun: args.dryRun === true
@@ -12956,21 +12540,21 @@ var VerdantMcpRuntime = class {
           let framePin = null;
           let refusal = engine ? null : "ERR_ENGINE_NOT_IN_CUSTODY";
           if (engine) {
-            for (const entry of readdirSync5(this.custodyDir).sort()) {
-              const dir = join6(this.custodyDir, entry);
-              const pinFile = join6(dir, "pin.json");
-              if (!existsSync6(pinFile)) continue;
+            for (const entry of readdirSync3(this.custodyDir).sort()) {
+              const dir = join4(this.custodyDir, entry);
+              const pinFile = join4(dir, "pin.json");
+              if (!existsSync4(pinFile)) continue;
               try {
-                const pin = parseKernelPin(readFileSync6(pinFile, "utf8"));
+                const pin = parseKernelPin(readFileSync4(pinFile, "utf8"));
                 if (pin.name !== engine.name || pin.capsuleKappa !== engine.capsuleKappa) continue;
-                const shardFiles = readdirSync5(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).sort();
+                const shardFiles = readdirSync3(dir).filter((f) => /^shard-\d+\.stch$/.test(f)).sort();
                 if (shardFiles.length < pin.dataShardsK) {
                   refusal = "ERR_ENGINE_SHARDS_INSUFFICIENT";
                   continue;
                 }
                 let rebuilt = null;
                 try {
-                  rebuilt = await recoverStch2KofN(shardFiles.map((f) => new Uint8Array(readFileSync6(join6(dir, f)))), pin.capsuleKappa);
+                  rebuilt = await recoverStch2KofN(shardFiles.map((f) => new Uint8Array(readFileSync4(join4(dir, f)))), pin.capsuleKappa);
                 } catch {
                   rebuilt = null;
                 }
@@ -13320,10 +12904,13 @@ var VerdantMcpRuntime = class {
         const latestSeq = allEvents.length;
         const retainedStartIdx = Math.max(0, latestSeq - this.maxRetainedThreadEvents);
         const oldestRetainedSeq = latestSeq === 0 ? 0 : retainedStartIdx + 1;
-        const retained = allEvents.slice(retainedStartIdx).map((ev, idx) => ({
+        const allWithSeq = allEvents.map((ev, idx) => ({
           ...ev,
-          eventSeq: oldestRetainedSeq + idx
+          eventSeq: idx + 1
         }));
+        const retained = allWithSeq.slice(retainedStartIdx);
+        const preRetainedGovernance = allWithSeq.slice(0, retainedStartIdx).filter(isStewardGovernanceEvent);
+        const governanceEvents = allWithSeq.filter(isStewardGovernanceEvent);
         const rawCursor = req.params?.afterSeq ?? req.params?.cursor;
         const parsedAfterSeq = typeof rawCursor === "number" ? rawCursor : typeof rawCursor === "string" && /^cur-.*-(\d+)$/.test(rawCursor) ? Number(rawCursor.replace(/^cur-.*-/, "")) : typeof rawCursor === "string" && /^\d+$/.test(rawCursor) ? Number(rawCursor) : 0;
         if (parsedAfterSeq > latestSeq) {
@@ -13342,7 +12929,7 @@ var VerdantMcpRuntime = class {
           };
         }
         const gapDetected = parsedAfterSeq > 0 && oldestRetainedSeq > 1 && parsedAfterSeq < oldestRetainedSeq - 1;
-        const events = parsedAfterSeq <= 0 || gapDetected ? retained : retained.filter((ev) => ev.eventSeq > parsedAfterSeq);
+        const events = parsedAfterSeq <= 0 || gapDetected ? [...preRetainedGovernance, ...retained] : retained.filter((ev) => ev.eventSeq > parsedAfterSeq);
         const cursor = `cur-${threadId}-${latestSeq}`;
         return {
           jsonrpc: "2.0",
@@ -13362,7 +12949,8 @@ var VerdantMcpRuntime = class {
                     gapDetected,
                     snapshotRequired: gapDetected,
                     thread,
-                    events
+                    events,
+                    governanceEvents
                   },
                   null,
                   2
@@ -13545,8 +13133,8 @@ ${json}`);
     void queue.finally(() => process.exit(0));
   });
 }
-var isMain2 = isEntryModule(import.meta.url, "verdant-mcp-server", "verdant-mcp", /^runtime-[0-9a-f]{64}$/);
-if (isMain2) {
+var isMain = isEntryModule(import.meta.url, "verdant-mcp-server", "verdant-mcp", /^runtime-[0-9a-f]{64}$/);
+if (isMain) {
   const runtime = new VerdantMcpRuntime({
     cwd: process.env.VERDANT_CWD || process.cwd(),
     ...process.env.VERDANT_DATA_DIR ? { dataDir: process.env.VERDANT_DATA_DIR } : {},
