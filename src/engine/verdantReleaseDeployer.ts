@@ -45,6 +45,7 @@ export type DeploymentTargetState =
   | 'staged'
   | 'deployed'
   | 'verified'
+  | 'degraded'
   | 'rolled-back'
   | 'failed'
   | 'refused';
@@ -149,6 +150,7 @@ const VALID_TARGET_STATES = new Set<string>([
   'staged',
   'deployed',
   'verified',
+  'degraded',
   'rolled-back',
   'failed',
   'refused',
@@ -245,7 +247,7 @@ export function summarizeReleaseDeployment(params: {
       liveTargets.push(target);
       continue;
     }
-    if (state === 'failed' || state === 'refused' || state === 'rolled-back') {
+    if (state === 'failed' || state === 'refused' || state === 'rolled-back' || state === 'degraded') {
       if (isRequired) {
         haltedRequiredTargets.push(target);
       } else {

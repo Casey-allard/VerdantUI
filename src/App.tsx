@@ -61,6 +61,7 @@ import { getVerdantMessagingStore } from './engine/verdantMessagingStore';
 import { VERDANT_UI_SPACE_ID } from './engine/verdantUiProgram';
 import { getVerdantRootPrismRuntime } from './engine/verdantRootPrism';
 import { getVerdantLiveChannel } from './engine/verdantLiveChannel';
+import { getVerdantStitchSyncClient } from './engine/verdantStitchSync';
 import type { LlamaVTensorWorkerClient } from './engine/workerClient';
 
 const StreamsStatusPill: FC<{
@@ -471,6 +472,7 @@ export default function App() {
 
   useEffect(() => {
     let toastTimer: ReturnType<typeof setTimeout> | null = null;
+    getVerdantStitchSyncClient().enableBrowserDirectPush();
     rootPrism.setNavigationCallbacks({
       onOpenHome: () => setActiveView({ kind: 'thread' }),
       onOpenSettings: () => setActiveView({ kind: 'settings' }),

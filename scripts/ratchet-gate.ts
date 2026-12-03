@@ -30,9 +30,11 @@ export interface RatchetViolation {
     | 'prism-template-lock'
     | 'mirror-hosting-contract'
     | 'studio-api-governance'
+    | 'account-bound-url'
     | 'policy-config';
   readonly path: string;
   readonly line?: number;
+  readonly grammar?: string;
   readonly detail: string;
 }
 
@@ -48,6 +50,7 @@ export interface RatchetSnapshot {
   readonly coiSwRaw: string | null;
   readonly mcpToolsRaw: string | null;
   readonly verdantHostRaw?: string | null;
+  readonly bootstrapManifestRaw?: string | null;
   readonly rootFiles: readonly string[];
   readonly srcFiles: Readonly<Record<string, string>>;
 }
@@ -175,6 +178,7 @@ export function loadRatchetSnapshot(cwd = process.cwd()): RatchetSnapshot {
   const coiPath = join(root, 'public/coi-serviceworker.js');
   const mcpPath = join(root, 'surface/mcp-tools.json');
   const hostPath = join(root, 'scripts/verdant-host.ts');
+  const bootstrapPath = join(root, 'model/verdant-bootstrap.json');
   return {
     policyToml: readReq('model/verdant-ratchet.toml'),
     idsTomlRaw: readReq('model/ids.toml'),
@@ -187,9 +191,31 @@ export function loadRatchetSnapshot(cwd = process.cwd()): RatchetSnapshot {
     coiSwRaw: existsSync(coiPath) ? readFileSync(coiPath, 'utf8') : null,
     mcpToolsRaw: existsSync(mcpPath) ? readFileSync(mcpPath, 'utf8') : null,
     verdantHostRaw: existsSync(hostPath) ? readFileSync(hostPath, 'utf8') : null,
+    bootstrapManifestRaw: existsSync(bootstrapPath) ? readFileSync(bootstrapPath, 'utf8') : null,
     rootFiles: readdirSync(root),
     srcFiles: collectSrcFiles(root),
   };
+}
+
+function extractDeclaredTransportRouteHosts(snapshot: RatchetSnapshot): Set<string> {
+  const hosts = new Set<string>();
+  if (!snapshot.bootstrapManifestRaw) return hosts;
+  try {
+    const parsed = JSON.parse(snapshot.bootstrapManifestRaw) as {
+      transportRoutes?: ReadonlyArray<{ readonly url?: unknown }>;
+    };
+    for (const r of parsed.transportRoutes ?? []) {
+      if (typeof r?.url !== 'string') continue;
+      try {
+        hosts.add(new URL(r.url).hostname.toLowerCase());
+      } catch {
+        // Ignore non-URL route entry
+      }
+    }
+  } catch {
+    // Malformed JSON handled elsewhere
+  }
+  return hosts;
 }
 
 export function evaluateVerdantRatchet(snapshot: RatchetSnapshot): RatchetReport {
@@ -571,6 +597,33 @@ export function evaluateVerdantRatchet(snapshot: RatchetSnapshot): RatchetReport
     });
   }
 
+  // 16. NS-4 zero hardcoded transport host URL literals in shipped src/ (must resolve from signed model)
+  const declaredTransportHosts = extractDeclaredTransportRouteHosts(snapshot);
+  if (declaredTransportHosts.size > 0) {
+    const transportLiteralRe = /(['"`])https?:\/\/([a-z0-9.-]+)(?:[:/][^'"`\s]*)?\1/gi;
+    for (const relPath of srcPaths) {
+      if (/\.test\.[a-z]+$/i.test(relPath)) continue;
+      const content = snapshot.srcFiles[relPath];
+      if (!content) continue;
+      transportLiteralRe.lastIndex = 0;
+      let tMatch: RegExpExecArray | null;
+      while ((tMatch = transportLiteralRe.exec(content)) !== null) {
+        if (tMatch[0].includes('${')) continue;
+        const host = tMatch[2]?.toLowerCase() ?? '';
+        if (declaredTransportHosts.has(host)) {
+          violations.push({
+            category: 'account-bound-url',
+            path: relPath,
+            line: findLineNumber(content, new RegExp(host.replace(/\./g, '\\.'))),
+            grammar: 'transport-host-literal:shipped-code-literal',
+            detail: `ERR_RATCHET_CEILING {ceiling=max_account_bound_url_count, path=${relPath}, grammar=transport-host-literal:shipped-code-literal}: Hardcoded transport host literal "${host}" must load from signed model`,
+          });
+          break;
+        }
+      }
+    }
+  }
+
   return {
     ok: violations.length === 0,
     schema,
@@ -743,6 +796,20 @@ export function verifyPlantedDefects(cleanSnapshot: RatchetSnapshot): {
         ...s,
         verdantHostRaw: `${s.verdantHostRaw ?? ''}\nconst leaked = "https://api.github.com/repos/afflom/VerdantUI";`,
       }),
+    },
+    {
+      name: 'planted-transport-host-literal-in-code',
+      expectedCategory: 'account-bound-url',
+      mutate: (s) => {
+        const host = Array.from(extractDeclaredTransportRouteHosts(s))[0] ?? 'delegated.invalid';
+        return {
+          ...s,
+          srcFiles: {
+            ...s.srcFiles,
+            'src/engine/plantedTransportHostProbe.ts': `export const BAD_HOST = '${['https://', host].join('')}';`,
+          },
+        };
+      },
     },
   ];
 

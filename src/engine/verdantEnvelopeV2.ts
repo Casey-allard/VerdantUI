@@ -18,6 +18,7 @@
  */
 
 import { blake3, jcs, keyOrderConflict } from '../generated/studio/history-envelope.mjs';
+export { keyOrderConflict };
 import type { PrismInstanceIdentity } from './stitchKernelCustody';
 
 const teEnv = new TextEncoder();

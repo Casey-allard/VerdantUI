@@ -344,30 +344,534 @@ export async function fetchVerifiedCarFromGateway(
   return blocks;
 }
 
+const DELEGATED_PUT_RETRYABLE_STATUSES = new Set([408, 425, 429, 502, 503, 504]);
+const DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS = 4;
+const DELEGATED_PUT_DEFAULT_BASE_DELAY_MS = 350;
+const DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS = 15;
+const DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS = 2;
+
+export const DEFAULT_GATEWAY_429_COOLDOWN_MS = 60_000;
+export const MAX_GATEWAY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS = 30_000;
+export const MAX_OPAQUE_NETWORK_COOLDOWN_MS = 300_000;
+
+export type TransportFailureStage =
+  | 'preflight-or-network'
+  | 'dependency-put'
+  | 'head-put'
+  | 'head-get'
+  | 'direct-deliver';
+
+export type TransportOperationName = 'ipns:write' | 'ipns:read' | 'providers:read' | 'direct:deliver';
+
+export interface TransportFailureDetail {
+  readonly stage: TransportFailureStage;
+  readonly operation: TransportOperationName;
+  readonly host: string;
+  readonly status: number | null;
+  readonly browserError?: string;
+  readonly exposedRetryAfterSec: number | null;
+  readonly opaqueNetworkError: boolean;
+  readonly scopeDenied: boolean;
+  readonly indeterminateOutcome: boolean;
+}
+
+export class TransportFailureError extends Error {
+  readonly detail: TransportFailureDetail;
+  constructor(message: string, detail: TransportFailureDetail) {
+    super(message);
+    this.name = 'TransportFailureError';
+    this.detail = detail;
+  }
+}
+
+const gatewayCooldownUntilMs = new Map<string, number>();
+const routeFailureCount = new Map<string, number>();
+const scopePolicyDenials = new Map<string, { readonly reason: string; readonly recordedAtMs: number }>();
+
+function cooldownKeyForUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function hostOnlyForUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  try {
+    return new URL(trimmed).host.toLowerCase();
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, '').split('/')[0]?.toLowerCase() || trimmed;
+  }
+}
+
+function scopeKeyForRoute(rawUrl: string, throttleScope?: string): string | null {
+  const trimmed = throttleScope?.trim();
+  if (trimmed) return `scope:${trimmed.toLowerCase()}`;
+  const originKey = cooldownKeyForUrl(rawUrl);
+  return originKey ? `scope:${originKey}` : null;
+}
+
+export function computeModeledBackoffWithJitterMs(
+  failureCount: number,
+  opts?: {
+    readonly baseMs?: number;
+    readonly maxMs?: number;
+    readonly jitterRatio?: number;
+    readonly randomFn?: () => number;
+  },
+): number {
+  const baseMs = Math.max(0, opts?.baseMs ?? DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS);
+  const maxMs = Math.max(baseMs, opts?.maxMs ?? MAX_OPAQUE_NETWORK_COOLDOWN_MS);
+  const count = Math.max(1, Math.floor(failureCount));
+  const rawExp = Math.min(maxMs, baseMs * Math.pow(2, count - 1));
+  const ratio = Math.max(0, opts?.jitterRatio ?? 0.15);
+  const rand = opts?.randomFn ? opts.randomFn() : Math.random();
+  const jitter = Math.round(rawExp * ratio * Math.min(1, Math.max(0, rand)));
+  return Math.min(MAX_GATEWAY_COOLDOWN_MS, rawExp + jitter);
+}
+
+export function parseGatewayRetryAfterMs(
+  headerOrSec: string | number | null | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  if (typeof headerOrSec === 'number') {
+    return Number.isFinite(headerOrSec) && headerOrSec >= 0
+      ? Math.min(Math.round(headerOrSec * 1000), MAX_GATEWAY_COOLDOWN_MS)
+      : null;
+  }
+  if (typeof headerOrSec !== 'string') return null;
+  const trimmed = headerOrSec.trim();
+  if (!trimmed) return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0
+      ? Math.min(Math.round(seconds * 1000), MAX_GATEWAY_COOLDOWN_MS)
+      : null;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isNaN(dateMs)) {
+    return Math.min(Math.max(0, dateMs - nowMs), MAX_GATEWAY_COOLDOWN_MS);
+  }
+  return null;
+}
+
+/**
+ * Records a per-origin HTTP 429 cooldown from `Retry-After` (up to 24h) or a bounded 60s fallback.
+ * Returns the recorded cooldown duration in ms.
+ */
+export function markGatewayRateLimited(
+  url: string,
+  retryAfterHeaderOrSec?: string | number | null,
+  nowMs: number = Date.now(),
+  opts?: { readonly throttleScope?: string },
+): number {
+  const key = cooldownKeyForUrl(url);
+  if (!key) return 0;
+  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
+  const cooldownMs = parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS;
+  const until = nowMs + cooldownMs;
+  const prev = gatewayCooldownUntilMs.get(key) ?? 0;
+  if (until > prev) {
+    gatewayCooldownUntilMs.set(key, until);
+  }
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (sKey) {
+    const prevScope = gatewayCooldownUntilMs.get(sKey) ?? 0;
+    if (until > prevScope) {
+      gatewayCooldownUntilMs.set(sKey, until);
+    }
+  }
+  return cooldownMs;
+}
+
+/**
+ * Scoped 429 cooldown for NS-2/NS-5: suppresses all routes sharing the same origin or throttle scope
+ * through `max(Retry-After, modeledBackoffWithJitter)`, clamped to 24h.
+ */
+export function markRouteRateLimited(
+  url: string,
+  retryAfterHeaderOrSec?: string | number | null,
+  nowMs: number = Date.now(),
+  opts?: { readonly throttleScope?: string; readonly randomFn?: () => number },
+): number {
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (!originKey && !sKey) return 0;
+  const countKey = sKey ?? originKey;
+  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
+  routeFailureCount.set(countKey, failures);
+  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
+  const modeledMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
+  const cooldownMs = Math.min(
+    MAX_GATEWAY_COOLDOWN_MS,
+    Math.max(parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS, modeledMs),
+  );
+  const until = nowMs + cooldownMs;
+  for (const k of [originKey, sKey]) {
+    if (!k) continue;
+    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
+    if (until > prev) gatewayCooldownUntilMs.set(k, until);
+  }
+  return cooldownMs;
+}
+
+/**
+ * NS-2 browser opaque CORS / network error cooldown branch:
+ * When JS cannot read HTTP status or `Retry-After` (e.g. Cloudflare 429 blocking CORS preflight),
+ * applies bounded exponential cooldown across the origin + throttle scope so repeated sends fail over
+ * cleanly instead of re-hitting the blocked gateway.
+ */
+export function markRouteOpaqueNetworkError(
+  url: string,
+  opts?: { readonly throttleScope?: string; readonly nowMs?: number; readonly randomFn?: () => number },
+): number {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (!originKey && !sKey) return 0;
+  const countKey = sKey ?? originKey;
+  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
+  routeFailureCount.set(countKey, failures);
+  const cooldownMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
+  const until = nowMs + cooldownMs;
+  for (const k of [originKey, sKey]) {
+    if (!k) continue;
+    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
+    if (until > prev) gatewayCooldownUntilMs.set(k, until);
+  }
+  return cooldownMs;
+}
+
+export function markScopePolicyDenied(
+  url: string,
+  reason: string,
+  opts?: { readonly throttleScope?: string; readonly nowMs?: number },
+): void {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  for (const k of [originKey, sKey]) {
+    if (k) scopePolicyDenials.set(k, { reason, recordedAtMs: nowMs });
+  }
+}
+
+export function getScopePolicyDenialReason(url: string, throttleScope?: string): string | null {
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  if (sKey && scopePolicyDenials.has(sKey)) {
+    return scopePolicyDenials.get(sKey)!.reason;
+  }
+  const originKey = cooldownKeyForUrl(url);
+  if (originKey && scopePolicyDenials.has(originKey)) {
+    return scopePolicyDenials.get(originKey)!.reason;
+  }
+  return null;
+}
+
+export function isScopePolicyDenied(url: string, throttleScope?: string): boolean {
+  return getScopePolicyDenialReason(url, throttleScope) !== null;
+}
+
+export function getRouteCooldownRemainingMs(
+  url: string,
+  throttleScope?: string,
+  nowMs: number = Date.now(),
+): number {
+  let maxRemaining = 0;
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  for (const key of [originKey, sKey]) {
+    if (!key) continue;
+    const until = gatewayCooldownUntilMs.get(key);
+    if (until === undefined) continue;
+    const remaining = until - nowMs;
+    if (remaining <= 0) {
+      gatewayCooldownUntilMs.delete(key);
+      continue;
+    }
+    if (remaining > maxRemaining) maxRemaining = remaining;
+  }
+  return maxRemaining;
+}
+
+export function getGatewayCooldownRemainingMs(url: string, nowMs: number = Date.now()): number {
+  const key = cooldownKeyForUrl(url);
+  if (!key) return 0;
+  const until = gatewayCooldownUntilMs.get(key);
+  if (until === undefined) return 0;
+  const remaining = until - nowMs;
+  if (remaining <= 0) {
+    gatewayCooldownUntilMs.delete(key);
+    return 0;
+  }
+  return remaining;
+}
+
+export function isGatewayRateLimited(url: string, nowMs: number = Date.now()): boolean {
+  return getGatewayCooldownRemainingMs(url, nowMs) > 0;
+}
+
+export function clearGatewayCooldown(url: string, throttleScope?: string): void {
+  const key = cooldownKeyForUrl(url);
+  if (key) {
+    gatewayCooldownUntilMs.delete(key);
+    routeFailureCount.delete(key);
+    scopePolicyDenials.delete(key);
+  }
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  if (sKey) {
+    gatewayCooldownUntilMs.delete(sKey);
+    routeFailureCount.delete(sKey);
+    scopePolicyDenials.delete(sKey);
+  }
+}
+
+export function resetGatewayCooldowns(): void {
+  gatewayCooldownUntilMs.clear();
+  routeFailureCount.clear();
+  scopePolicyDenials.clear();
+}
+
+function parseRetryAfterSeconds(headerVal: string | null): number | null {
+  const ms = parseGatewayRetryAfterMs(headerVal);
+  return ms !== null ? ms / 1000 : null;
+}
+
+function formatDelegatedGatewayRecoveryHint(baseUrl: string, detail: string): string {
+  return (
+    `refused: Delegated Routing V1 PUT ${detail} on ${hostOnlyForUrl(baseUrl)}. ` +
+    `Configure a custom Delegated Routing URL (ipnsRoutingUrl) or Open Mailbox URL (openMailboxUrl) in Settings, or switch egress IP.`
+  );
+}
+
 /**
  * Publishes an IPNS Record via Delegated Routing V1 HTTP (`IPIP-337`: `PUT /routing/v1/ipns/<name>`).
  * Outbound-only HTTP — requires zero home port forwarding.
+ * Retries transient HTTP failures (`408/425/429/502/503/504`), fails fast on active, scope-denied,
+ * or long `429` cooldowns (`Retry-After > 15s`), marks opaque CORS/network failures for cooldown failover,
+ * and surfaces sanitized failure telemetry.
  */
 export async function publishIpnsRecordDelegated(
   routingBaseUrl: string,
   ipnsName: string,
   signedRecordBytes: Uint8Array,
   fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+  opts?: {
+    readonly maxAttempts?: number;
+    readonly baseDelayMs?: number;
+    readonly sleepImpl?: (ms: number) => Promise<void>;
+    readonly throttleScope?: string;
+    readonly stage?: TransportFailureStage;
+    readonly nowMs?: number;
+    readonly randomFn?: () => number;
+  },
 ): Promise<void> {
   const base = routingBaseUrl.replace(/\/+$/, '');
+  const host = hostOnlyForUrl(base);
+  const stage: TransportFailureStage = opts?.stage ?? 'head-put';
+  const nowMs = opts?.nowMs ?? Date.now();
+  const denialReason = getScopePolicyDenialReason(base, opts?.throttleScope);
+  if (denialReason) {
+    throw new TransportFailureError(
+      formatDelegatedGatewayRecoveryHint(base, `scope policy denied (${denialReason})`),
+      {
+        stage,
+        operation: 'ipns:write',
+        host,
+        status: 403,
+        exposedRetryAfterSec: null,
+        opaqueNetworkError: false,
+        scopeDenied: true,
+        indeterminateOutcome: false,
+      },
+    );
+  }
+  const activeCooldownMs = getRouteCooldownRemainingMs(base, opts?.throttleScope, nowMs);
+  if (activeCooldownMs > 0) {
+    throw new TransportFailureError(
+      formatDelegatedGatewayRecoveryHint(
+        base,
+        `rate-limited with HTTP 429 cooldown active (Retry-After: ${Math.ceil(activeCooldownMs / 1000)}s)`,
+      ),
+      {
+        stage,
+        operation: 'ipns:write',
+        host,
+        status: 429,
+        exposedRetryAfterSec: Math.ceil(activeCooldownMs / 1000),
+        opaqueNetworkError: false,
+        scopeDenied: false,
+        indeterminateOutcome: false,
+      },
+    );
+  }
   const url = `${base}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
   const bodyBuf = signedRecordBytes.buffer.slice(
     signedRecordBytes.byteOffset,
     signedRecordBytes.byteOffset + signedRecordBytes.byteLength,
   ) as ArrayBuffer;
-  const res = await fetchImpl(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
-    body: bodyBuf,
-  });
-  if (!res.ok) {
-    throw new Error(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`);
+
+  const maxAttempts = Math.max(1, opts?.maxAttempts ?? DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS);
+  const netMaxAttempts =
+    opts?.maxAttempts !== undefined
+      ? Math.min(maxAttempts, 3)
+      : Math.min(maxAttempts, DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS);
+  const baseDelayMs = Math.max(0, opts?.baseDelayMs ?? DELEGATED_PUT_DEFAULT_BASE_DELAY_MS);
+  const sleepImpl =
+    opts?.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let res: Response;
+    try {
+      res = await fetchImpl(url, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
+        body: bodyBuf,
+      });
+    } catch (err) {
+      if (err instanceof TypeError) {
+        const netMsg = err.message || 'Failed to fetch';
+        const netErr = new TransportFailureError(
+          formatDelegatedGatewayRecoveryHint(
+            base,
+            `network/CORS failure (${netMsg} — possible browser CORS block on HTTP 429 rate-limit or unreachable gateway)`,
+          ),
+          {
+            stage: stage === 'head-put' ? 'preflight-or-network' : stage,
+            operation: 'ipns:write',
+            host,
+            status: null,
+            browserError: netMsg,
+            exposedRetryAfterSec: null,
+            opaqueNetworkError: true,
+            scopeDenied: false,
+            indeterminateOutcome: false,
+          },
+        );
+        if (attempt + 1 < netMaxAttempts) {
+          lastError = netErr;
+          const shortDelay = Math.min(baseDelayMs, 250);
+          const jitter = shortDelay > 0 ? Math.floor(Math.random() * Math.min(75, shortDelay)) : 0;
+          await sleepImpl(shortDelay + jitter);
+          continue;
+        }
+        markRouteOpaqueNetworkError(base, {
+          throttleScope: opts?.throttleScope,
+          nowMs: opts?.nowMs,
+          randomFn: opts?.randomFn,
+        });
+        throw netErr;
+      }
+      const errName = err instanceof Error ? err.name : '';
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errName === 'AbortError' || /timeout|timed out|abort/i.test(errMsg)) {
+        throw new TransportFailureError(
+          formatDelegatedGatewayRecoveryHint(base, `timed out (${errMsg || 'timeout'})`),
+          {
+            stage,
+            operation: 'ipns:write',
+            host,
+            status: null,
+            browserError: errMsg || 'timeout',
+            exposedRetryAfterSec: null,
+            opaqueNetworkError: false,
+            scopeDenied: false,
+            indeterminateOutcome: true,
+          },
+        );
+      }
+      throw err;
+    }
+
+    if (res.ok) {
+      clearGatewayCooldown(base, opts?.throttleScope);
+      return;
+    }
+
+    if (res.status === 403 || res.status === 451) {
+      const reason = `HTTP ${res.status} policy denial`;
+      markScopePolicyDenied(base, reason, { throttleScope: opts?.throttleScope, nowMs: opts?.nowMs });
+      throw new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, reason), {
+        stage,
+        operation: 'ipns:write',
+        host,
+        status: res.status,
+        exposedRetryAfterSec: null,
+        opaqueNetworkError: false,
+        scopeDenied: true,
+        indeterminateOutcome: false,
+      });
+    }
+
+    const retryAfterHeader = res.headers?.get?.('Retry-After') ?? null;
+    const retryAfterSec = parseRetryAfterSeconds(retryAfterHeader);
+    if (res.status === 429 && retryAfterSec !== null && retryAfterSec > DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS) {
+      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
+        throttleScope: opts?.throttleScope,
+        randomFn: opts?.randomFn,
+      });
+      throw new TransportFailureError(
+        formatDelegatedGatewayRecoveryHint(
+          base,
+          `rate-limited with HTTP 429 (Retry-After: ${Math.ceil(retryAfterSec)}s; Cloudflare/gateway cooldown active)`,
+        ),
+        {
+          stage,
+          operation: 'ipns:write',
+          host,
+          status: 429,
+          exposedRetryAfterSec: Math.ceil(retryAfterSec),
+          opaqueNetworkError: false,
+          scopeDenied: false,
+          indeterminateOutcome: false,
+        },
+      );
+    }
+
+    const statusErr =
+      res.status === 429
+        ? new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, 'rate-limited with HTTP 429'), {
+            stage,
+            operation: 'ipns:write',
+            host,
+            status: 429,
+            exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
+            opaqueNetworkError: false,
+            scopeDenied: false,
+            indeterminateOutcome: false,
+          })
+        : new TransportFailureError(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`, {
+            stage,
+            operation: 'ipns:write',
+            host,
+            status: res.status,
+            exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
+            opaqueNetworkError: false,
+            scopeDenied: false,
+            indeterminateOutcome: res.status === 504 || res.status === 408,
+          });
+
+    if (DELEGATED_PUT_RETRYABLE_STATUSES.has(res.status) && attempt + 1 < maxAttempts) {
+      lastError = statusErr;
+      const retryAfterMs = retryAfterSec !== null ? Math.round(retryAfterSec * 1000) : null;
+      const jitter = baseDelayMs > 0 ? Math.floor(Math.random() * Math.min(100, baseDelayMs)) : 0;
+      const delayMs = retryAfterMs ?? baseDelayMs * 2 ** attempt + jitter;
+      await sleepImpl(delayMs);
+      continue;
+    }
+    if (res.status === 429) {
+      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
+        throttleScope: opts?.throttleScope,
+        randomFn: opts?.randomFn,
+      });
+    }
+    throw statusErr;
   }
+
+  throw lastError ?? new Error('refused: Delegated Routing V1 PUT failed');
 }
 
 export interface DelegatedProviderRecord {
@@ -387,10 +891,19 @@ export async function fetchDelegatedProviders(
 ): Promise<readonly DelegatedProviderRecord[]> {
   decodeCidV1Raw(cid);
   const base = routingBaseUrl.replace(/\/+$/, '');
+  const cooldownMs = getGatewayCooldownRemainingMs(base);
+  if (cooldownMs > 0) {
+    throw new Error(
+      `refused: Delegated Routing V1 providers query skipped during HTTP 429 cooldown (${Math.ceil(cooldownMs / 1000)}s remaining) on ${base}`,
+    );
+  }
   const res = await fetchImpl(`${base}/routing/v1/providers/${encodeURIComponent(cid)}`, {
     headers: { Accept: 'application/json' },
     cache: 'no-store',
   });
+  if (res.status === 429) {
+    markGatewayRateLimited(base, res.headers?.get?.('Retry-After') ?? null);
+  }
   if (!res.ok) {
     throw new Error(`refused: Delegated Routing V1 providers query HTTP ${res.status}`);
   }
@@ -408,11 +921,20 @@ export async function fetchIpnsRecord(
   fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
 ): Promise<Uint8Array | null> {
   const base = gatewayBaseUrl.replace(/\/+$/, '');
+  const cooldownMs = getGatewayCooldownRemainingMs(base);
+  if (cooldownMs > 0) {
+    throw new Error(
+      `refused: Trustless IPNS fetch skipped during HTTP 429 cooldown (${Math.ceil(cooldownMs / 1000)}s remaining) on ${base}`,
+    );
+  }
   const res = await fetchImpl(
     `${base}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`,
     { headers: { Accept: 'application/vnd.ipfs.ipns-record' }, cache: 'no-store' },
   );
   if (res.status === 404) return null;
+  if (res.status === 429) {
+    markGatewayRateLimited(base, res.headers?.get?.('Retry-After') ?? null);
+  }
   if (!res.ok) {
     throw new Error(`refused: Trustless IPNS fetch HTTP ${res.status} for ${ipnsName}`);
   }
@@ -453,6 +975,12 @@ export async function appendIpnsMailboxItem(opts: {
   const base = opts.endpointUrl.replace(/\/+$/, '');
 
   const putVerifiedBlock = async (bytes: Uint8Array): Promise<string> => {
+    const cooldownMs = getGatewayCooldownRemainingMs(base);
+    if (cooldownMs > 0) {
+      throw new Error(
+        `refused: block PUT skipped during HTTP 429 cooldown (${Math.ceil(cooldownMs / 1000)}s remaining) on ${base}`,
+      );
+    }
     const { cid } = await computeCidV1Raw(bytes);
     const bodyBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     const res = await fetchFn(`${base}/ipfs/${encodeURIComponent(cid)}`, {
@@ -460,6 +988,9 @@ export async function appendIpnsMailboxItem(opts: {
       headers: { 'Content-Type': 'application/vnd.ipld.raw' },
       body: bodyBuf,
     });
+    if (res.status === 429) {
+      markGatewayRateLimited(base, res.headers?.get?.('Retry-After') ?? null);
+    }
     if (!res.ok) {
       throw new Error(`refused: block PUT HTTP ${res.status} for ${cid}`);
     }

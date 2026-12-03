@@ -17,21 +17,66 @@
  *   4. Full W3C OTLP/JSONL telemetry to `.verdant/mcp/telemetry.jsonl`.
  */
 
-import { IPNS_READ_VIA_HOST, ipnsHeadReadUrl, ipnsRecordReadUrl } from '../src/engine/verdantGatewayRegistry';
+import {
+  DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL,
+  IPNS_READ_VIA_HOST,
+  clearGatewayCooldown,
+  evaluateGatewayMailboxDecision,
+  evaluateGatewaySendDecision,
+  getGatewayCooldownRemainingMs,
+  ipnsHeadReadUrl,
+  ipnsRecordReadUrl,
+  isGatewayRateLimited,
+  markGatewayRateLimited,
+  normalizeTransportRouteUrl,
+  qualifyReleaseIpnsWriters,
+  resolveBootstrapIpnsWriteRoutes,
+  selectEligibleIpnsWriters,
+  TransportFailureError,
+  type GatewayMailboxDecision,
+  type SignedTransportRoute,
+  type TransportFailureDetail,
+} from '../src/engine/verdantGatewayRegistry';
+import { publishIpnsRecordDelegated } from '../src/engine/verdantOpenTransport';
+import { prismIdMatchesP256KeySync } from '../src/engine/verdantAccessControl';
+
+function isSafeThreadId(threadId: unknown): threadId is string {
+  if (typeof threadId !== 'string') return false;
+  const clean = threadId.trim();
+  if (!clean || clean !== threadId) return false;
+  if (clean.includes('..') || clean.startsWith('.')) return false;
+  return /^[a-zA-Z0-9._-]+$/.test(clean);
+}
+
+function assertSafeThreadId(threadId: unknown): string {
+  if (!isSafeThreadId(threadId)) {
+    throw new Error(`refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(threadId)}"`);
+  }
+  return threadId;
+}
 import {
   RELEASE_STEWARD_KEYS,
   MAX_INLINE_ENVELOPE_BYTES,
-  publishV2OnlyParts,
+  prepareV2OnlyPartsSigned,
+  readVerifiedParts,
   resolveRelayPayload,
+  type MailboxCheckpoint,
+  type MailboxHeadReservation,
+  type MailboxReservationStore,
+  type SerializedSignedDependency,
 } from '../src/engine/verdantIpnsMailbox';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -71,11 +116,11 @@ import {
 } from '../src/engine/verdantHelperOnboarding';
 import {
   createSignedEnvelopeV2,
+  keyOrderConflict,
   verifyEnvelopeV2,
   type VerdantEnvelopeV2,
 } from '../src/engine/verdantEnvelopeV2';
 import {
-  createEd25519IpnsKeypair,
   createSignedIpnsV2Record,
   decodeIdentityCidV1,
   encodeIdentityCidV1,
@@ -93,10 +138,21 @@ import {
   type SubstrateProfileRecord,
 } from '../src/engine/verdantEncryptedChat';
 import {
+  DIRECT_PUSH_BLOCK_SCHEMA,
+  MemoryDirectRecipientClaimStore,
+  sha256HexBytes,
+  type DirectClaimEvaluationFacts,
+  type DirectRecipientClaimState,
+  type DirectRecipientClaimStore,
+  type SignedDirectDeliveryReceipt,
+} from '../src/engine/verdantPushClient';
+import { createHash } from 'node:crypto';
+import {
   STUDIO_CUTOVER_TOOLS,
   STUDIO_FORGE_HAS_COMMITS_TOOL,
   STUDIO_PUSH_TOOLS,
   VerdantMcpStudioAdapter,
+  writeJsonAtomic,
 } from './verdant-mcp-studio-adapter';
 import { isEntryModule } from './entry-module';
 import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
@@ -145,8 +201,522 @@ const STUDIO_STEWARD_CONTEXT = 'verdant-studio';
 
 /** Thread payloads waiting for a participant's key, kept on this node instead of sent in the clear. */
 const HELD_SENDS_FILE = 'held-sends.jsonl';
+const DURABLE_OUTBOX_FILE = 'durable-outbox.json';
+
+export interface McpOutboxReceipt {
+  readonly at: string;
+  readonly via: string;
+}
+
+export interface McpDurableOutboxEntry {
+  readonly outboxId: string;
+  readonly idempotencyKey: string;
+  readonly threadId: string;
+  readonly senderPrismId: string;
+  readonly inner: Readonly<Record<string, unknown>>;
+  readonly originalAudience: readonly string[];
+  readonly intendedRecipients: readonly string[];
+  readonly sealedChat: unknown | null;
+  readonly waitingForKeys: readonly string[];
+  readonly receipts: Readonly<Record<string, McpOutboxReceipt>>;
+  readonly pendingRecipients: readonly string[];
+  readonly publicationState: 'pending' | 'unknown' | 'committed';
+  readonly committedSeq?: number;
+  readonly committedWriterUrl?: string;
+  readonly envelopeId?: string;
+  readonly envelopeDigest?: string;
+  readonly preparedPrevField?: Readonly<Record<string, unknown>>;
+  readonly preparedDependencies?: ReadonlyArray<{
+    readonly ipnsName: string;
+    readonly recordBase64: string;
+    readonly role: 'prev' | 'part';
+  }>;
+  readonly preparedRecordBase64?: string;
+  readonly preparedEnvelopeJson?: string;
+  readonly needsReview: boolean;
+  readonly lastFailure?: TransportFailureDetail;
+  readonly at: string;
+}
 
 export const IDENTITY_STREAM_SPEC = 'verdant/identity-stream/1';
+
+const MCP_IN_PROCESS_LOCKS = new Map<string, Promise<unknown>>();
+const MCP_ACTIVE_TURNS = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+
+function safeMailboxFileKey(mailboxId: string): string {
+  return mailboxId.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+/**
+ * Durable linearizable per-signing-mailbox reservation, fencing, and checkpoint store
+ * for Native MCP workers/restarts sharing a `dataDir` (`NS-9`).
+ */
+export class NativeFileMailboxReservationStore implements MailboxReservationStore {
+  private readonly locksDir: string;
+  private readonly reservationsDir: string;
+  private readonly checkpointsDir: string;
+  private readonly fencesDir: string;
+  private readonly headFilePath: string;
+  private readonly rootKey: string;
+
+  constructor(private readonly dataDir: string) {
+    this.rootKey = resolve(dataDir);
+    this.locksDir = join(dataDir, 'mailbox-locks');
+    this.reservationsDir = join(dataDir, 'mailbox-reservations');
+    this.checkpointsDir = join(dataDir, 'mailbox-checkpoints');
+    this.fencesDir = join(dataDir, 'mailbox-fences');
+    this.headFilePath = join(dataDir, 'ipns-mailbox-head.json');
+  }
+
+  private turnKey(mailboxId: string): string {
+    return `${this.rootKey}:${mailboxId}`;
+  }
+
+  private fencePath(mailboxId: string): string {
+    return join(this.fencesDir, `${safeMailboxFileKey(mailboxId)}.json`);
+  }
+
+  private reservationPath(mailboxId: string): string {
+    return join(this.reservationsDir, `${safeMailboxFileKey(mailboxId)}.json`);
+  }
+
+  private checkpointPath(mailboxId: string): string {
+    return join(this.checkpointsDir, `${safeMailboxFileKey(mailboxId)}.json`);
+  }
+
+  private lockPath(mailboxId: string): string {
+    return join(this.locksDir, `${safeMailboxFileKey(mailboxId)}.lock`);
+  }
+
+  private readHighestFence(mailboxId: string): number {
+    const p = this.fencePath(mailboxId);
+    if (!existsSync(p)) return 0;
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as { highestFenceToken?: number };
+      return typeof parsed.highestFenceToken === 'number' && Number.isFinite(parsed.highestFenceToken)
+        ? parsed.highestFenceToken
+        : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private writeHighestFence(mailboxId: string, fenceToken: number): void {
+    mkdirSync(this.fencesDir, { recursive: true });
+    writeJsonAtomic(this.fencePath(mailboxId), {
+      mailboxId,
+      highestFenceToken: fenceToken,
+    });
+  }
+
+  private nextFenceToken(mailboxId: string): number {
+    const next = this.readHighestFence(mailboxId) + 1;
+    this.writeHighestFence(mailboxId, next);
+    return next;
+  }
+
+  async runLocked<T>(mailboxId: string, fn: () => Promise<T>): Promise<T> {
+    const key = this.turnKey(mailboxId);
+    const prev = MCP_IN_PROCESS_LOCKS.get(key) ?? Promise.resolve();
+    const runWithFsLock = async (): Promise<T> => {
+      mkdirSync(this.locksDir, { recursive: true });
+      const lp = this.lockPath(mailboxId);
+      const deadline = Date.now() + 10_000;
+      let acquiredFd: number | null = null;
+      while (acquiredFd === null) {
+        try {
+          acquiredFd = openSync(lp, 'wx', 0o600);
+          writeFileSync(acquiredFd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+        } catch (err) {
+          const code = (err as { code?: string }).code;
+          if (code !== 'EEXIST') throw err;
+          try {
+            const st = statSync(lp);
+            if (Date.now() - st.mtimeMs > 30_000) {
+              rmSync(lp, { force: true });
+              continue;
+            }
+          } catch {
+            continue;
+          }
+          if (Date.now() > deadline) {
+            throw new Error(`refused ERR_MAILBOX_LOCK_TIMEOUT: timed out acquiring lock for ${mailboxId}`);
+          }
+          await new Promise((r) => setTimeout(r, 8));
+        }
+      }
+      try {
+        return await fn();
+      } finally {
+        try {
+          closeSync(acquiredFd);
+        } catch {
+          // Ignore close error
+        }
+        try {
+          unlinkSync(lp);
+        } catch {
+          // Ignore unlink error
+        }
+      }
+    };
+
+    const nextRun = prev.then(runWithFsLock, runWithFsLock);
+    const tail = nextRun.then(
+      () => undefined,
+      () => undefined,
+    );
+    MCP_IN_PROCESS_LOCKS.set(key, tail);
+    try {
+      return await nextRun;
+    } finally {
+      if (MCP_IN_PROCESS_LOCKS.get(key) === tail) {
+        MCP_IN_PROCESS_LOCKS.delete(key);
+      }
+    }
+  }
+
+  async loadReservation(mailboxId: string): Promise<MailboxHeadReservation | null> {
+    const p = this.reservationPath(mailboxId);
+    if (!existsSync(p)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as MailboxHeadReservation;
+      return parsed?.schema === 'verdant/mailbox-head-reservation/1' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async saveReservation(
+    reservation: MailboxHeadReservation,
+    opts?: { readonly expectedFenceToken?: number },
+  ): Promise<MailboxHeadReservation> {
+    const existing = await this.loadReservation(reservation.mailboxId);
+    if (
+      opts?.expectedFenceToken !== undefined &&
+      existing &&
+      existing.fenceToken !== opts.expectedFenceToken
+    ) {
+      throw new Error(
+        `refused ERR_STALE_FENCE_TOKEN: expected fence ${opts.expectedFenceToken}, active fence ${existing.fenceToken}`,
+      );
+    }
+    const maxKnownFence = this.readHighestFence(reservation.mailboxId);
+    if (opts?.expectedFenceToken !== undefined && opts.expectedFenceToken < maxKnownFence) {
+      throw new Error(
+        `refused ERR_STALE_FENCE_TOKEN: fence ${opts.expectedFenceToken} superseded by ${maxKnownFence}`,
+      );
+    }
+    if (reservation.fenceToken > maxKnownFence) {
+      this.writeHighestFence(reservation.mailboxId, reservation.fenceToken);
+    }
+    mkdirSync(this.reservationsDir, { recursive: true });
+    const next: MailboxHeadReservation = { ...reservation, updatedAt: new Date().toISOString() };
+    writeJsonAtomic(this.reservationPath(reservation.mailboxId), next);
+    return next;
+  }
+
+  async acquireReservation(params: {
+    readonly mailboxId: string;
+    readonly eventId: string;
+    readonly writerId: string;
+    readonly threadId?: string;
+    readonly originalAudience?: readonly string[];
+    readonly destinationKeyId?: string;
+  }): Promise<{
+    readonly status: 'acquired' | 'resumed' | 'other-reserved';
+    readonly reservation: MailboxHeadReservation;
+  }> {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (existing) {
+        if (existing.eventId !== params.eventId) {
+          return { status: 'other-reserved', reservation: existing };
+        }
+        return { status: 'resumed', reservation: existing };
+      }
+      const cp = await this.loadCheckpoint(params.mailboxId);
+      const fenceToken = this.nextFenceToken(params.mailboxId);
+      const created: MailboxHeadReservation = {
+        schema: 'verdant/mailbox-head-reservation/1',
+        mailboxId: params.mailboxId,
+        reservationId: `rsv-${fenceToken}-${params.eventId.slice(0, 16)}`,
+        fenceToken,
+        writerId: params.writerId,
+        eventId: params.eventId,
+        ...(params.threadId ? { threadId: params.threadId } : {}),
+        ...(params.originalAudience ? { originalAudience: [...params.originalAudience] } : {}),
+        ...(params.destinationKeyId ? { destinationKeyId: params.destinationKeyId } : {}),
+        verifiedParentSeq: cp?.sequence ?? 0,
+        ...(cp?.envelopeId ? { verifiedParentEnvelopeId: cp.envelopeId } : {}),
+        ...(cp?.digest ? { verifiedParentEnvelopeDigest: cp.digest } : {}),
+        ...(cp?.envelopeJson ? { verifiedParentEnvelopeJson: cp.envelopeJson } : {}),
+        nextSequence: (cp?.sequence ?? 0) + 1,
+        state: 'reserved',
+        outcomeUnknown: false,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.saveReservation(created);
+      return { status: 'acquired', reservation: created };
+    });
+  }
+
+  async fenceReservation(params: {
+    readonly mailboxId: string;
+    readonly eventId: string;
+    readonly writerId: string;
+    readonly expectedFenceToken: number;
+  }): Promise<MailboxHeadReservation> {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (!existing) {
+        throw new Error(`refused ERR_RESERVATION_MISSING: no active reservation for ${params.mailboxId}`);
+      }
+      if (existing.eventId !== params.eventId) {
+        throw new Error(`refused ERR_OTHER_EVENT_RESERVED: mailbox reserved by ${existing.eventId}`);
+      }
+      if (existing.fenceToken !== params.expectedFenceToken) {
+        throw new Error(
+          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.expectedFenceToken}, active fence ${existing.fenceToken}`,
+        );
+      }
+      const nextFence = this.nextFenceToken(params.mailboxId);
+      const fenced: MailboxHeadReservation = {
+        ...existing,
+        fenceToken: nextFence,
+        writerId: params.writerId,
+        candidateRecordBase64: undefined,
+        signedDependencies: undefined,
+        prev: undefined,
+        envelopeId: undefined,
+        envelopeDigest: undefined,
+        envelopeJson: undefined,
+        outcomeUnknown: false,
+        state: 'reserved',
+        updatedAt: new Date().toISOString(),
+      };
+      return this.saveReservation(fenced);
+    });
+  }
+
+  async commitCheckpointAndRelease(params: {
+    readonly mailboxId: string;
+    readonly reservationId: string;
+    readonly fenceToken: number;
+    readonly sequence: number;
+    readonly envelopeId: string;
+    readonly digest: string;
+    readonly envelopeJson: string;
+  }): Promise<MailboxCheckpoint> {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (!existing || existing.reservationId !== params.reservationId) {
+        throw new Error(`refused ERR_RESERVATION_MISMATCH: cannot commit released or foreign reservation`);
+      }
+      if (existing.fenceToken !== params.fenceToken) {
+        throw new Error(
+          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.fenceToken}, active fence ${existing.fenceToken}`,
+        );
+      }
+      const prevCp = await this.loadCheckpoint(params.mailboxId);
+      const nextCp: MailboxCheckpoint = {
+        schema: 'verdant/mailbox-checkpoint/1',
+        mailboxId: params.mailboxId,
+        sequence: Math.max(prevCp?.sequence ?? 0, params.sequence),
+        fenceToken: params.fenceToken,
+        envelopeId: params.envelopeId,
+        digest: params.digest,
+        envelopeJson: params.envelopeJson,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.saveCheckpoint(nextCp);
+      rmSync(this.reservationPath(params.mailboxId), { force: true });
+      return nextCp;
+    });
+  }
+
+  async loadCheckpoint(mailboxId: string): Promise<MailboxCheckpoint | null> {
+    const p = this.checkpointPath(mailboxId);
+    let cp: MailboxCheckpoint | null = null;
+    if (existsSync(p)) {
+      try {
+        const parsed = JSON.parse(readFileSync(p, 'utf8')) as MailboxCheckpoint;
+        if (parsed?.schema === 'verdant/mailbox-checkpoint/1') cp = parsed;
+      } catch {
+        cp = null;
+      }
+    }
+    if (existsSync(this.headFilePath)) {
+      try {
+        const h = JSON.parse(readFileSync(this.headFilePath, 'utf8')) as {
+          ipnsName?: string;
+          sequence?: number;
+          envelopeId?: string;
+          digest?: string;
+          envelopeJson?: string;
+        };
+        if (
+          h.ipnsName === mailboxId &&
+          typeof h.sequence === 'number' &&
+          h.sequence > (cp?.sequence ?? 0) &&
+          h.envelopeId &&
+          h.digest &&
+          h.envelopeJson
+        ) {
+          cp = {
+            schema: 'verdant/mailbox-checkpoint/1',
+            mailboxId,
+            sequence: h.sequence,
+            fenceToken: cp?.fenceToken ?? 0,
+            envelopeId: h.envelopeId,
+            digest: h.digest,
+            envelopeJson: h.envelopeJson,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      } catch {
+        // Ignore corrupt head file
+      }
+    }
+    return cp;
+  }
+
+  async saveCheckpoint(checkpoint: MailboxCheckpoint): Promise<void> {
+    mkdirSync(this.checkpointsDir, { recursive: true });
+    const prev = await this.loadCheckpoint(checkpoint.mailboxId);
+    if (prev && prev.sequence > checkpoint.sequence) return;
+    writeJsonAtomic(this.checkpointPath(checkpoint.mailboxId), checkpoint);
+    mkdirSync(this.dataDir, { recursive: true });
+    writeJsonAtomic(this.headFilePath, {
+      ipnsName: checkpoint.mailboxId,
+      sequence: checkpoint.sequence,
+      envelopeId: checkpoint.envelopeId,
+      digest: checkpoint.digest,
+      envelopeJson: checkpoint.envelopeJson,
+    });
+  }
+
+  async waitForActiveTurn(mailboxId: string): Promise<boolean> {
+    const active = MCP_ACTIVE_TURNS.get(this.turnKey(mailboxId));
+    if (!active) return false;
+    await active.promise;
+    return true;
+  }
+
+  beginActiveTurn(mailboxId: string): () => void {
+    const key = this.turnKey(mailboxId);
+    let resolveFn = () => {};
+    const promise = new Promise<void>((res) => {
+      resolveFn = res;
+    });
+    const entry = { promise, resolve: resolveFn };
+    MCP_ACTIVE_TURNS.set(key, entry);
+    return () => {
+      if (MCP_ACTIVE_TURNS.get(key) === entry) {
+        MCP_ACTIVE_TURNS.delete(key);
+      }
+      resolveFn();
+    };
+  }
+}
+
+const MCP_DIRECT_CLAIM_LOCKS = new Map<string, Promise<unknown>>();
+
+/**
+ * Durable linearizable per-`(eventId, recipientPrismId)` fenced direct claim store
+ * for Native MCP workers/restarts sharing a `dataDir` (`NS` direct-amendment).
+ */
+export class NativeFileDirectRecipientClaimStore extends MemoryDirectRecipientClaimStore {
+  private readonly claimsDir: string;
+  private readonly rootKey: string;
+
+  constructor(dataDir: string) {
+    super();
+    this.rootKey = resolve(dataDir);
+    this.claimsDir = join(dataDir, 'direct-claims');
+  }
+
+  private fileStem(eventId: string, recipientPrismId: string): string {
+    return createHash('sha256').update(`${eventId}::${recipientPrismId}`).digest('hex').slice(0, 32);
+  }
+
+  override async runClaimLocked<T>(eventId: string, recipientPrismId: string, fn: () => Promise<T>): Promise<T> {
+    const stem = this.fileStem(eventId, recipientPrismId);
+    const lockKey = `${this.rootKey}:${stem}`;
+    const prev = MCP_DIRECT_CLAIM_LOCKS.get(lockKey) ?? Promise.resolve();
+    const runWithLock = async (): Promise<T> => {
+      mkdirSync(this.claimsDir, { recursive: true });
+      const lp = join(this.claimsDir, `${stem}.lock`);
+      const deadline = Date.now() + 10_000;
+      let acquiredFd: number | null = null;
+      while (acquiredFd === null) {
+        try {
+          acquiredFd = openSync(lp, 'wx', 0o600);
+          writeFileSync(acquiredFd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+        } catch (err) {
+          const code = (err as { code?: string }).code;
+          if (code !== 'EEXIST') throw err;
+          try {
+            const st = statSync(lp);
+            if (Date.now() - st.mtimeMs > 30_000) {
+              rmSync(lp, { force: true });
+              continue;
+            }
+          } catch {
+            continue;
+          }
+          if (Date.now() > deadline) {
+            throw new Error(`refused ERR_DIRECT_LOCK_TIMEOUT: timed out acquiring direct lock`);
+          }
+          await new Promise((r) => setTimeout(r, 8));
+        }
+      }
+      try {
+        return await fn();
+      } finally {
+        try {
+          closeSync(acquiredFd);
+        } catch {
+          // Ignore close error
+        }
+        try {
+          unlinkSync(lp);
+        } catch {
+          // Ignore unlink error
+        }
+      }
+    };
+    const nextRun = prev.then(runWithLock, runWithLock);
+    const tail = nextRun.then(
+      () => undefined,
+      () => undefined,
+    );
+    MCP_DIRECT_CLAIM_LOCKS.set(lockKey, tail);
+    try {
+      return await nextRun;
+    } finally {
+      if (MCP_DIRECT_CLAIM_LOCKS.get(lockKey) === tail) {
+        MCP_DIRECT_CLAIM_LOCKS.delete(lockKey);
+      }
+    }
+  }
+
+  override async loadClaim(eventId: string, recipientPrismId: string): Promise<DirectRecipientClaimState | null> {
+    const p = join(this.claimsDir, `${this.fileStem(eventId, recipientPrismId)}.json`);
+    if (!existsSync(p)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as DirectRecipientClaimState;
+      return parsed?.schema === 'verdant/direct-claim/1' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  override async saveClaim(state: DirectRecipientClaimState): Promise<void> {
+    mkdirSync(this.claimsDir, { recursive: true });
+    writeJsonAtomic(join(this.claimsDir, `${this.fileStem(state.eventId, state.recipientPrismId)}.json`), state);
+  }
+}
 export const IDENTITY_STREAM_FILENAME = 'verdant-identity-stream.json';
 export const IDENTITY_STREAM_GIST_DESC =
   'Verdant GitHub Identity Stream — Prism ID Sync & Stitch Rendezvous';
@@ -237,7 +807,27 @@ export interface VerdantMcpRuntimeOptions {
   /** Optional open-protocol 443 mailbox (`verdant-open-peer`) running beside `ntfy.sh`. */
   readonly openMailboxUrl?: string;
   readonly delegatedRoutingUrl?: string;
+  readonly delegatedRoutingUrls?: readonly string[];
+  readonly writeRoutes?: readonly (string | SignedTransportRoute)[];
   readonly fetchImpl?: typeof fetch;
+  readonly nowMsFn?: () => number;
+  readonly putMaxAttempts?: number;
+  readonly directPeerDeliver?: (params: {
+    readonly recipientPrismId: string;
+    readonly threadId: string;
+    readonly idempotencyKey: string;
+    readonly sealedEnvelope: { readonly type: typeof ENCRYPTED_CHAT_SCHEMA; readonly sealedChat: unknown };
+    readonly originalAudience: readonly string[];
+  }) => Promise<{
+    readonly delivered: boolean;
+    readonly transportAccepted?: boolean;
+    readonly status?: number;
+    readonly via?: string;
+    readonly receiptAt?: string;
+    readonly signedReceipt?: SignedDirectDeliveryReceipt;
+  }>;
+  readonly directClaimStore?: DirectRecipientClaimStore;
+  readonly requireSignedDirectReceipts?: boolean;
   readonly followedMailboxes?: readonly string[];
   readonly ingressBudget?: IngressBudget;
   /** Identities whose signed grants authorize releases (default: the owner anchor). */
@@ -246,6 +836,46 @@ export interface VerdantMcpRuntimeOptions {
   readonly maxRetainedThreadEvents?: number;
   /** Optional runner override for gated UI publish (used in unit tests without spawning mirror-publish). */
   readonly uiPublishRunner?: (cliArgs: readonly string[]) => string;
+}
+
+export function verifyCandidateManifestAndMediaInventory(params: {
+  readonly revisionDigest: string;
+  readonly body: Readonly<Record<string, unknown>> | null;
+  readonly expectedVersion?: string;
+  readonly expectedCommit?: string;
+  readonly expectedMcpSha256?: string | null;
+}): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly reason: string } {
+  const body = params.body;
+  if (!body) return { ok: true };
+
+  // NS-1: Release model writer qualification (`ERR_SINGLE_HOST_DEPENDENCY` when < 2 independent IPNS writers).
+  const candidateManifest = body.candidateManifest && typeof body.candidateManifest === 'object'
+    ? (body.candidateManifest as { readonly transportRoutes?: unknown })
+    : undefined;
+  const candidateRoutesRaw =
+    (Array.isArray(body.transportRoutes)
+      ? body.transportRoutes
+      : candidateManifest && Array.isArray(candidateManifest.transportRoutes)
+        ? candidateManifest.transportRoutes
+        : null) as readonly SignedTransportRoute[] | null;
+  if (candidateRoutesRaw) {
+    const minWriters =
+      typeof body.minIndependentWriters === 'number' && Number.isFinite(body.minIndependentWriters)
+        ? body.minIndependentWriters
+        : 2;
+    const qualification = qualifyReleaseIpnsWriters(candidateRoutesRaw, {
+      minIndependentWriters: minWriters,
+    });
+    if (!qualification.ok) {
+      return {
+        ok: false,
+        code: 'ERR_SINGLE_HOST_DEPENDENCY',
+        reason: qualification.reason ?? 'refused ERR_SINGLE_HOST_DEPENDENCY',
+      };
+    }
+  }
+
+  return { ok: true };
 }
 
 export type McpLogLevel =
@@ -285,7 +915,7 @@ const MCP_LOG_SEVERITY: Readonly<Record<McpLogLevel, number>> = {
   emergency: 7,
 };
 
-const DEFAULT_DELEGATED_ROUTING_URL = 'https://delegated-ipfs.dev';
+const DEFAULT_DELEGATED_ROUTING_URL = DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL;
 /**
  * Hosts read IPNS records under their own `?via=verdant-mcp` cache entry and also send the browser origin, so no
  * copy they cause the routing CDN to store can lack `Access-Control-Allow-Origin` for VerdantUI tabs.
@@ -861,7 +1491,16 @@ export class VerdantMcpRuntime {
     lastPollId?: string;
   } | null = null;
   private readonly delegatedRoutingUrl: string;
+  private readonly configuredWriteRoutes: readonly SignedTransportRoute[];
   private readonly fetchImpl: typeof fetch;
+  private readonly nowMsFn: () => number;
+  private readonly putMaxAttempts?: number;
+  private readonly directPeerDeliver: NonNullable<VerdantMcpRuntimeOptions['directPeerDeliver']>;
+  private readonly directClaimStore: DirectRecipientClaimStore;
+  private readonly requireSignedDirectReceipts: boolean;
+  private readonly activeOutboxClaims = new Set<string>();
+  private readonly reservationStore: NativeFileMailboxReservationStore;
+  private readonly writerId: string;
   private readonly owners: ReadonlyArray<{ readonly role?: string; readonly prismId?: string; readonly publicKeyXY: readonly [string, string] }>;
   private readonly followedMailboxes: Set<string>;
   /** Per-mailbox ingress budget (RFC 4732); a full first sync of a long chain fits within the burst. */
@@ -882,6 +1521,8 @@ export class VerdantMcpRuntime {
   constructor(options: VerdantMcpRuntimeOptions = {}) {
     this.cwd = resolve(options.cwd ?? process.cwd());
     this.dataDir = resolve(this.cwd, options.dataDir ?? '.verdant/mcp');
+    this.reservationStore = new NativeFileMailboxReservationStore(this.dataDir);
+    this.writerId = `mcp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
     this.custodyDir = resolve(this.cwd, options.custodyDir ?? '.verdant/custody');
     this.threadsDir = join(this.dataDir, 'threads');
     this.telemetryPath = join(this.dataDir, 'telemetry.jsonl');
@@ -889,8 +1530,115 @@ export class VerdantMcpRuntime {
     this.streamStatePath = join(this.dataDir, 'github-stream.json');
     this.kernelCatalogPath = join(this.dataDir, 'kernel-catalog.json');
     this.processedForgeProposalsPath = join(this.cwd, '.verdant', 'forge', 'processed-proposals.json');
-    this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, '');
+    const firstConfiguredUrl = (() => {
+      const rawRoutes = options.writeRoutes ?? options.delegatedRoutingUrls;
+      const first = rawRoutes?.[0];
+      if (!first) return undefined;
+      return typeof first === 'string' ? first : first.url;
+    })();
+    this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? firstConfiguredUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, '');
+    this.configuredWriteRoutes = (() => {
+      const rawRoutes = options.writeRoutes ?? options.delegatedRoutingUrls;
+      if (rawRoutes && rawRoutes.length > 0) {
+        return rawRoutes.map((r, idx) =>
+          typeof r === 'string'
+            ? {
+                id: `mcp-writer-${idx}`,
+                url: normalizeTransportRouteUrl(r),
+                kind: 'delegated-routing' as const,
+                operations: ['ipns:read' as const, 'ipns:write' as const],
+                failureDomain: (() => {
+                  try {
+                    return `host:${new URL(r).hostname.toLowerCase()}`;
+                  } catch {
+                    return normalizeTransportRouteUrl(r);
+                  }
+                })(),
+                throttleScope: (() => {
+                  try {
+                    return `scope:${new URL(r).origin.toLowerCase()}`;
+                  } catch {
+                    return `scope:${normalizeTransportRouteUrl(r).toLowerCase()}`;
+                  }
+                })(),
+                evidencedWrite: true,
+                authorized: true,
+                policyAllowed: true,
+              }
+            : { ...r, url: normalizeTransportRouteUrl(r.url) },
+        );
+      }
+      if (options.delegatedRoutingUrl) {
+        return [
+          {
+            id: 'mcp-explicit-writer',
+            url: this.delegatedRoutingUrl,
+            kind: 'delegated-routing' as const,
+            operations: ['ipns:read' as const, 'ipns:write' as const],
+            failureDomain: (() => {
+              try {
+                return `host:${new URL(this.delegatedRoutingUrl).hostname.toLowerCase()}`;
+              } catch {
+                return this.delegatedRoutingUrl;
+              }
+            })(),
+            throttleScope: (() => {
+              try {
+                return `scope:${new URL(this.delegatedRoutingUrl).origin.toLowerCase()}`;
+              } catch {
+                return `scope:${this.delegatedRoutingUrl.toLowerCase()}`;
+              }
+            })(),
+            evidencedWrite: true,
+            authorized: true,
+            policyAllowed: true,
+          },
+        ];
+      }
+      return resolveBootstrapIpnsWriteRoutes([this.delegatedRoutingUrl]);
+    })();
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.nowMsFn = options.nowMsFn ?? (() => Date.now());
+    this.putMaxAttempts = options.putMaxAttempts;
+    this.directClaimStore = options.directClaimStore ?? new NativeFileDirectRecipientClaimStore(this.dataDir);
+    this.requireSignedDirectReceipts = Boolean(options.requireSignedDirectReceipts);
+    this.directPeerDeliver =
+      options.directPeerDeliver ??
+      (async (req) => {
+        const bindingsPath = join(this.dataDir, 'push', 'bindings.json');
+        if (!existsSync(bindingsPath)) {
+          return { delivered: false, transportAccepted: false, via: 'verdant-push' };
+        }
+        try {
+          const bindings = JSON.parse(readFileSync(bindingsPath, 'utf8')) as Record<string, unknown>;
+          if (!bindings || !bindings[req.recipientPrismId]) {
+            return { delivered: false, transportAccepted: false, via: 'verdant-push' };
+          }
+          const blockBytes = new TextEncoder().encode(
+            canonicalJson({
+              schema: DIRECT_PUSH_BLOCK_SCHEMA,
+              eventId: req.idempotencyKey,
+              threadId: req.threadId,
+              originalAudience: req.originalAudience,
+              sealedEnvelope: req.sealedEnvelope,
+            }),
+          );
+          const sendRes = (await this.getStudioAdapter().sendPushFile({
+            peer: req.recipientPrismId,
+            bytes: blockBytes,
+            urgency: 'high',
+          })) as { transport?: string; accepted?: number; blocks?: number; status?: number };
+          const accepted = sendRes.transport === 'accepted' || (typeof sendRes.accepted === 'number' && sendRes.accepted > 0);
+          return {
+            delivered: false,
+            transportAccepted: accepted,
+            ...(typeof sendRes.status === 'number' ? { status: sendRes.status } : {}),
+            via: 'verdant-push',
+          };
+        } catch {
+          return { delivered: false, transportAccepted: false, via: 'verdant-push' };
+        }
+      });
     this.owners =
       options.owners ??
       RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
@@ -1026,14 +1774,22 @@ export class VerdantMcpRuntime {
       .map((f) => JSON.parse(readFileSync(join(this.threadsDir, f), 'utf8')) as UniversalThreadRecord);
   }
 
+  private threadJsonPath(threadId: string): string {
+    return join(this.threadsDir, `${assertSafeThreadId(threadId)}.json`);
+  }
+
+  private threadEventsPath(threadId: string): string {
+    return join(this.threadsDir, `${assertSafeThreadId(threadId)}.jsonl`);
+  }
+
   private readThread(threadId: string): UniversalThreadRecord | null {
-    const p = join(this.threadsDir, `${threadId}.json`);
+    const p = this.threadJsonPath(threadId);
     if (!existsSync(p)) return null;
     return JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord;
   }
 
   private readThreadEvents(threadId: string): UniversalThreadEvent[] {
-    const p = join(this.threadsDir, `${threadId}.jsonl`);
+    const p = this.threadEventsPath(threadId);
     if (!existsSync(p)) return [];
     return readFileSync(p, 'utf8')
       .split('\n')
@@ -1061,18 +1817,18 @@ export class VerdantMcpRuntime {
       participants: [...participants],
       updatedAt: new Date().toISOString(),
     };
-    writeFileSync(join(this.threadsDir, `${threadId}.json`), `${JSON.stringify(updated, null, 2)}\n`);
+    writeFileSync(this.threadJsonPath(threadId), `${JSON.stringify(updated, null, 2)}\n`);
     return updated;
   }
 
   private appendThreadEvent(threadId: string, ev: UniversalThreadEvent): void {
     const existing = this.readThreadEvents(threadId);
     if (existing.some((e) => e.id === ev.id)) return;
-    appendFileSync(join(this.threadsDir, `${threadId}.jsonl`), `${JSON.stringify(ev)}\n`);
+    appendFileSync(this.threadEventsPath(threadId), `${JSON.stringify(ev)}\n`);
     const t = this.readThread(threadId);
     if (t) {
       writeFileSync(
-        join(this.threadsDir, `${threadId}.json`),
+        this.threadJsonPath(threadId),
         `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}\n`,
       );
     }
@@ -1203,19 +1959,34 @@ export class VerdantMcpRuntime {
       this.emitLogAlert('warning', 'verdant.security', { uri: `verdant://mailbox/${clean}`, reason });
       throw new Error(reason);
     }
+    const cooldownMs = getGatewayCooldownRemainingMs(this.delegatedRoutingUrl);
+    if (cooldownMs > 0) {
+      throw new Error(
+        `refused: IPNS lookup skipped during HTTP 429 cooldown (${Math.ceil(cooldownMs / 1000)}s remaining) for ${clean}`,
+      );
+    }
     const url = ipnsHeadReadUrl(this.delegatedRoutingUrl, clean, IPNS_READ_VIA_HOST);
     let resp = await this.fetchImpl(url, {
       headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache', Origin: VERDANT_UI_ORIGIN },
     });
+    if (resp.status === 429) {
+      markGatewayRateLimited(this.delegatedRoutingUrl, resp.headers?.get?.('Retry-After') ?? null);
+      throw new Error(`refused: IPNS lookup failed for ${clean} (HTTP 429)`);
+    }
     const age = resp.headers?.get?.('age');
-    if (resp.ok && age && Number(age) > 60) {
+    if (resp.ok && age && Number(age) > 60 && !isGatewayRateLimited(this.delegatedRoutingUrl)) {
       resp = await this.fetchImpl(url, {
         headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache', Origin: VERDANT_UI_ORIGIN },
       });
+      if (resp.status === 429) {
+        markGatewayRateLimited(this.delegatedRoutingUrl, resp.headers?.get?.('Retry-After') ?? null);
+        throw new Error(`refused: IPNS lookup failed for ${clean} (HTTP 429)`);
+      }
     }
     if (!resp.ok) {
       throw new Error(`refused: IPNS lookup failed for ${clean} (HTTP ${resp.status})`);
     }
+    clearGatewayCooldown(this.delegatedRoutingUrl);
     const bytes = new Uint8Array(await resp.arrayBuffer());
     let decoded;
     try {
@@ -1277,6 +2048,7 @@ export class VerdantMcpRuntime {
       }
     }
     for (const ipnsName of targets) {
+      if (isGatewayRateLimited(this.delegatedRoutingUrl)) break;
       try {
         const res = await this.readVerifiedMailboxResource(ipnsName);
         const prevSeq = this.mailboxSeqCache.get(ipnsName);
@@ -1461,7 +2233,7 @@ export class VerdantMcpRuntime {
       createdAt: now,
       updatedAt: now,
     };
-    writeFileSync(join(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}\n`);
+    writeFileSync(this.threadJsonPath(threadId), `${JSON.stringify(record, null, 2)}\n`);
     this.emitResourcesListChanged(`thread-created:${threadId}`);
     await this.publishThreadPayloadSealed(id, threadId, {
       type: 'verdant/thread-created/1',
@@ -1472,6 +2244,7 @@ export class VerdantMcpRuntime {
       try {
         await this.relay.publish(this.streamState.doc.syncTopic, {
           type: 'verdant/thread-created/1',
+          senderPrismId: id.prismId,
           thread: record,
         });
       } catch {
@@ -1481,199 +2254,1186 @@ export class VerdantMcpRuntime {
     return record;
   }
 
+  getWriteRoutes(): readonly SignedTransportRoute[] {
+    return this.configuredWriteRoutes;
+  }
+
+  private get outboxPath(): string {
+    return join(this.dataDir, DURABLE_OUTBOX_FILE);
+  }
+
+  private readDurableOutbox(): McpDurableOutboxEntry[] {
+    if (!existsSync(this.outboxPath)) return [];
+    try {
+      const parsed = JSON.parse(readFileSync(this.outboxPath, 'utf8')) as McpDurableOutboxEntry[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeDurableOutbox(entries: readonly McpDurableOutboxEntry[]): void {
+    mkdirSync(this.dataDir, { recursive: true });
+    writeJsonAtomic(this.outboxPath, entries);
+  }
+
+  getOutboxEntries(): readonly McpDurableOutboxEntry[] {
+    return this.readDurableOutbox();
+  }
+
+  recordRecipientReceipt(params: {
+    readonly idempotencyKeyOrOutboxId: string;
+    readonly recipientPrismId: string;
+    readonly via: string;
+    readonly at?: string;
+  }): boolean {
+    const entries = this.readDurableOutbox();
+    const at = params.at ?? new Date().toISOString();
+    let changed = false;
+    const next: McpDurableOutboxEntry[] = [];
+    for (const e of entries) {
+      if (e.idempotencyKey === params.idempotencyKeyOrOutboxId || e.outboxId === params.idempotencyKeyOrOutboxId) {
+        if (e.intendedRecipients.includes(params.recipientPrismId) && !e.receipts[params.recipientPrismId]) {
+          const receipts = { ...e.receipts, [params.recipientPrismId]: { at, via: params.via } };
+          const pendingRecipients = e.intendedRecipients.filter((pid) => !receipts[pid]);
+          changed = true;
+          if (pendingRecipients.length === 0 && e.publicationState === 'committed' && e.waitingForKeys.length === 0) {
+            continue;
+          }
+          next.push({ ...e, receipts, pendingRecipients });
+          continue;
+        }
+      }
+      next.push(e);
+    }
+    if (changed) this.writeDurableOutbox(next);
+    return changed;
+  }
+
+  getMailboxReservationStore(): NativeFileMailboxReservationStore {
+    return this.reservationStore;
+  }
+
+  getDirectClaimStore(): DirectRecipientClaimStore {
+    return this.directClaimStore;
+  }
+
+  async settleDirectDeliveryReceipt(params: {
+    readonly idempotencyKeyOrOutboxId: string;
+    readonly recipientPrismId: string;
+    readonly receipt: SignedDirectDeliveryReceipt;
+    readonly via?: string;
+    readonly expectedPublicKeyJwk?: JsonWebKey;
+  }): Promise<'recorded' | 'duplicate' | 'refused'> {
+    const entries = this.readDurableOutbox();
+    const target = entries.find(
+      (e) =>
+        e.idempotencyKey === params.idempotencyKeyOrOutboxId ||
+        e.outboxId === params.idempotencyKeyOrOutboxId,
+    );
+    if (!target || !target.sealedChat) return 'refused';
+    const sealedEnvelope = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: target.sealedChat };
+    const sealedHash = await sha256HexBytes(new TextEncoder().encode(canonicalJson(sealedEnvelope)));
+    const expectedPubJwk =
+      params.expectedPublicKeyJwk ??
+      this.getStudioAdapter().readPeerProfiles()[params.recipientPrismId]?.publicKeyJwk;
+    const outcome = await this.directClaimStore.settleVerifiedReceipt({
+      eventId: target.idempotencyKey,
+      recipientPrismId: params.recipientPrismId,
+      threadId: target.threadId,
+      originalAudience: target.originalAudience,
+      sealedHash,
+      receipt: params.receipt,
+      expectedPublicKeyJwk: expectedPubJwk,
+    });
+    if (outcome === 'refused') return 'refused';
+    this.recordRecipientReceipt({
+      idempotencyKeyOrOutboxId: target.idempotencyKey,
+      recipientPrismId: params.recipientPrismId,
+      via: params.via ?? 'direct-receipt',
+      at: params.receipt.issuedAt,
+    });
+    return outcome;
+  }
+
+  private async dispatchMcpDirectRecipientsParallel(
+    entry: McpDurableOutboxEntry,
+    opts?: {
+      readonly owner?: string;
+      readonly scopeDenied?: boolean;
+      readonly isRouteReachable?: (recipientPrismId: string) => boolean;
+      readonly isCooldownElapsed?: (recipientPrismId: string) => boolean;
+    },
+  ): Promise<Record<string, McpOutboxReceipt>> {
+    const nextReceipts: Record<string, McpOutboxReceipt> = { ...entry.receipts };
+    if (!entry.sealedChat) return nextReceipts;
+    const pending = entry.intendedRecipients.filter((pid) => !nextReceipts[pid]);
+    if (pending.length === 0) return nextReceipts;
+
+    const sealedEnvelope = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: entry.sealedChat };
+    const sealedHash = await sha256HexBytes(new TextEncoder().encode(canonicalJson(sealedEnvelope)));
+    const revoked = this.getRevokedHelperPrismIds();
+    const thread = this.readThread(entry.threadId);
+    const currentAudience = thread ? [...new Set(thread.participants.map((p) => p.prismId))].sort() : entry.originalAudience;
+    const audienceChanged =
+      entry.needsReview ||
+      entry.originalAudience.length !== currentAudience.length ||
+      !entry.originalAudience.every((p, idx) => p === currentAudience[idx]);
+    const owner = opts?.owner ?? this.writerId;
+    const nowMs = this.nowMsFn();
+
+    await Promise.all(
+      pending.map(async (pid) => {
+        const facts: DirectClaimEvaluationFacts = {
+          scopeDenied: Boolean(opts?.scopeDenied || revoked.has(pid)),
+          audienceChanged,
+          routeAuthorized: !revoked.has(pid),
+          routeCapable: true,
+          routeReachable: opts?.isRouteReachable ? opts.isRouteReachable(pid) : true,
+          cooldownElapsed: opts?.isCooldownElapsed ? opts.isCooldownElapsed(pid) : true,
+        };
+        const claim = await this.directClaimStore.claimRecipient({
+          eventId: entry.idempotencyKey,
+          recipientPrismId: pid,
+          threadId: entry.threadId,
+          originalAudience: entry.originalAudience,
+          sealedHash,
+          owner,
+          nowMs,
+          facts,
+        });
+        if (claim.action !== 'claimDirectRecipient' || claim.token === undefined) {
+          return;
+        }
+        try {
+          const dRes = await this.directClaimStore.dispatchWithClaim({
+            eventId: entry.idempotencyKey,
+            recipientPrismId: pid,
+            owner,
+            token: claim.token,
+            nowMs: this.nowMsFn(),
+            facts,
+            sendFn: async () => {
+              const res = await this.directPeerDeliver({
+                recipientPrismId: pid,
+                threadId: entry.threadId,
+                idempotencyKey: entry.idempotencyKey,
+                sealedEnvelope,
+                originalAudience: entry.originalAudience,
+              });
+              const legacyAccepted =
+                !this.requireSignedDirectReceipts && res.delivered === true && !res.transportAccepted;
+              return {
+                delivered: Boolean(res.signedReceipt || legacyAccepted),
+                transportAccepted: Boolean(res.transportAccepted),
+                receipt: res.signedReceipt,
+                result: res,
+              };
+            },
+          });
+          if (dRes.action === 'settled' && dRes.result?.delivered) {
+            nextReceipts[pid] = {
+              at: dRes.result.receiptAt ?? dRes.result.signedReceipt?.issuedAt ?? new Date().toISOString(),
+              via: dRes.result.via ?? 'direct',
+            };
+          }
+        } catch {
+          // Keep pending recipient durable across restart
+        }
+      }),
+    );
+    return nextReceipts;
+  }
+
+  async reconcileMcpHead(params: {
+    readonly ipnsName: string;
+    readonly envelopeId: string;
+    readonly envelopeDigest: string;
+    readonly candidateSeq?: number;
+    readonly maxPrevHops?: number;
+  }): Promise<{
+    readonly status: 'committed' | 'absent' | 'indeterminate';
+    readonly headSeq: number;
+    readonly headEnvelopeId?: string;
+    readonly headEnvelopeDigest?: string;
+    readonly headEnvelopeJson?: string;
+    readonly matchedAtSeq?: number;
+    readonly completeHistoryVerified: boolean;
+    readonly reservedRecordSuperseded: boolean;
+    readonly hasGatewayCoverageGap: boolean;
+    readonly conflictAtHighestSequence: boolean;
+  }> {
+    const readRoutes = this.configuredWriteRoutes.filter((r) => r.operations.includes('ipns:read'));
+    const bases = readRoutes.length > 0 ? readRoutes : [{ url: this.delegatedRoutingUrl, throttleScope: undefined }];
+    const candidates: Array<{ sequence: number; value: string; envelope: VerdantEnvelopeV2; gatewayUrl: string }> = [];
+    let sawNotFound = false;
+    let notFoundCount = 0;
+    let hasGatewayCoverageGap = false;
+    for (const gw of bases) {
+      if (isGatewayRateLimited(gw.url, this.nowMsFn())) {
+        hasGatewayCoverageGap = true;
+        continue;
+      }
+      try {
+        const res = await this.fetchImpl(ipnsHeadReadUrl(gw.url, params.ipnsName, IPNS_READ_VIA_HOST), {
+          headers: { Accept: 'application/vnd.ipfs.ipns-record', 'Cache-Control': 'no-cache', Origin: VERDANT_UI_ORIGIN },
+        });
+        if (res.status === 429) {
+          markGatewayRateLimited(gw.url, res.headers?.get?.('Retry-After') ?? null, this.nowMsFn());
+          hasGatewayCoverageGap = true;
+          continue;
+        }
+        if (res.status === 404) {
+          sawNotFound = true;
+          notFoundCount += 1;
+          continue;
+        }
+        if (!res.ok) {
+          hasGatewayCoverageGap = true;
+          continue;
+        }
+        clearGatewayCooldown(gw.url);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        const dec = await verifyAndDecodeIpnsV2Record(params.ipnsName, bytes);
+        if (!dec.ok || !dec.value || !dec.embeddedBytes || typeof dec.sequence !== 'number' || !Number.isFinite(dec.sequence)) {
+          hasGatewayCoverageGap = true;
+          continue;
+        }
+        const env = JSON.parse(new TextDecoder().decode(dec.embeddedBytes)) as VerdantEnvelopeV2;
+        const ev = await verifyEnvelopeV2(env);
+        if (!ev.ok) {
+          hasGatewayCoverageGap = true;
+          continue;
+        }
+        candidates.push({ sequence: dec.sequence, value: dec.value, envelope: env, gatewayUrl: gw.url });
+      } catch {
+        hasGatewayCoverageGap = true;
+      }
+    }
+    if (candidates.length === 0) {
+      const allNotFound = bases.length > 0 && notFoundCount === bases.length && !hasGatewayCoverageGap;
+      return {
+        status: sawNotFound ? 'absent' : 'indeterminate',
+        headSeq: 0,
+        completeHistoryVerified: allNotFound,
+        reservedRecordSuperseded: false,
+        hasGatewayCoverageGap,
+        conflictAtHighestSequence: false,
+      };
+    }
+    const maxSeq = candidates.reduce((m, c) => Math.max(m, c.sequence), -1);
+    const atMax = candidates.filter((c) => c.sequence === maxSeq);
+    if (new Set(atMax.map((c) => c.value)).size > 1) {
+      return {
+        status: 'indeterminate',
+        headSeq: maxSeq,
+        completeHistoryVerified: false,
+        reservedRecordSuperseded: false,
+        hasGatewayCoverageGap,
+        conflictAtHighestSequence: true,
+      };
+    }
+    const best = atMax[0]!;
+    const bestEnvJson = JSON.stringify(best.envelope);
+    const adoptCheckpoint = async () => {
+      await this.reservationStore.saveCheckpoint({
+        schema: 'verdant/mailbox-checkpoint/1',
+        mailboxId: params.ipnsName,
+        sequence: best.sequence,
+        fenceToken: 0,
+        envelopeId: best.envelope.id,
+        digest: best.envelope.digest,
+        envelopeJson: bestEnvJson,
+        updatedAt: new Date().toISOString(),
+      });
+    };
+    if (best.envelope.id === params.envelopeId || best.envelope.digest === params.envelopeDigest) {
+      await adoptCheckpoint();
+      return {
+        status: 'committed',
+        headSeq: best.sequence,
+        headEnvelopeId: best.envelope.id,
+        headEnvelopeDigest: best.envelope.digest,
+        headEnvelopeJson: bestEnvJson,
+        matchedAtSeq: best.sequence,
+        completeHistoryVerified: !hasGatewayCoverageGap,
+        reservedRecordSuperseded: false,
+        hasGatewayCoverageGap,
+        conflictAtHighestSequence: false,
+      };
+    }
+    const hostPartFetch: typeof fetch = (input, init) =>
+      this.fetchImpl(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), Origin: VERDANT_UI_ORIGIN } });
+    let cursorPrev = (best.envelope.payload as { prev?: { seq: number; id: string; digest: string; sha256: string; parts: readonly { ipns: string; bytes: number; sha256: string }[] } } | undefined)?.prev;
+    const hops = Math.max(1, params.maxPrevHops ?? 16);
+    let earliestVerifiedSeq = best.sequence;
+    let reachedPrevExhaustion = !cursorPrev;
+    for (let i = 0; i < hops && cursorPrev; i++) {
+      if (cursorPrev.id === params.envelopeId || cursorPrev.digest === params.envelopeDigest) {
+        await adoptCheckpoint();
+        return {
+          status: 'committed',
+          headSeq: best.sequence,
+          headEnvelopeId: best.envelope.id,
+          headEnvelopeDigest: best.envelope.digest,
+          headEnvelopeJson: bestEnvJson,
+          matchedAtSeq: cursorPrev.seq,
+          completeHistoryVerified: !hasGatewayCoverageGap,
+          reservedRecordSuperseded: false,
+          hasGatewayCoverageGap,
+          conflictAtHighestSequence: false,
+        };
+      }
+      const prevBytes = await readVerifiedParts(best.gatewayUrl, cursorPrev, hostPartFetch, IPNS_READ_VIA_HOST);
+      if (!prevBytes) {
+        return {
+          status: 'indeterminate',
+          headSeq: best.sequence,
+          headEnvelopeId: best.envelope.id,
+          headEnvelopeDigest: best.envelope.digest,
+          headEnvelopeJson: bestEnvJson,
+          completeHistoryVerified: false,
+          reservedRecordSuperseded: false,
+          hasGatewayCoverageGap: true,
+          conflictAtHighestSequence: false,
+        };
+      }
+      try {
+        const prevEnv = JSON.parse(new TextDecoder().decode(prevBytes)) as VerdantEnvelopeV2;
+        const pv = await verifyEnvelopeV2(prevEnv);
+        if (!pv.ok) {
+          return {
+            status: 'indeterminate',
+            headSeq: best.sequence,
+            headEnvelopeId: best.envelope.id,
+            headEnvelopeDigest: best.envelope.digest,
+            headEnvelopeJson: bestEnvJson,
+            completeHistoryVerified: false,
+            reservedRecordSuperseded: false,
+            hasGatewayCoverageGap: true,
+            conflictAtHighestSequence: false,
+          };
+        }
+        earliestVerifiedSeq = Math.min(earliestVerifiedSeq, cursorPrev.seq);
+        if (prevEnv.id === params.envelopeId || prevEnv.digest === params.envelopeDigest) {
+          await adoptCheckpoint();
+          return {
+            status: 'committed',
+            headSeq: best.sequence,
+            headEnvelopeId: best.envelope.id,
+            headEnvelopeDigest: best.envelope.digest,
+            headEnvelopeJson: bestEnvJson,
+            matchedAtSeq: cursorPrev.seq,
+            completeHistoryVerified: !hasGatewayCoverageGap,
+            reservedRecordSuperseded: false,
+            hasGatewayCoverageGap,
+            conflictAtHighestSequence: false,
+          };
+        }
+        cursorPrev = (prevEnv.payload as { prev?: typeof cursorPrev } | undefined)?.prev;
+        if (!cursorPrev) reachedPrevExhaustion = true;
+      } catch {
+        return {
+          status: 'indeterminate',
+          headSeq: best.sequence,
+          headEnvelopeId: best.envelope.id,
+          headEnvelopeDigest: best.envelope.digest,
+          headEnvelopeJson: bestEnvJson,
+          completeHistoryVerified: false,
+          reservedRecordSuperseded: false,
+          hasGatewayCoverageGap: true,
+          conflictAtHighestSequence: false,
+        };
+      }
+    }
+    const completeHistoryVerified =
+      !hasGatewayCoverageGap &&
+      (reachedPrevExhaustion ||
+        (typeof params.candidateSeq === 'number' && earliestVerifiedSeq < params.candidateSeq) ||
+        !(best.envelope.payload as { prev?: unknown } | undefined)?.prev);
+    const reservedRecordSuperseded =
+      completeHistoryVerified &&
+      typeof params.candidateSeq === 'number' &&
+      best.sequence >= params.candidateSeq &&
+      (earliestVerifiedSeq < params.candidateSeq || reachedPrevExhaustion);
+
+    await adoptCheckpoint();
+    return {
+      status: 'absent',
+      headSeq: best.sequence,
+      headEnvelopeId: best.envelope.id,
+      headEnvelopeDigest: best.envelope.digest,
+      headEnvelopeJson: bestEnvJson,
+      completeHistoryVerified,
+      reservedRecordSuperseded,
+      hasGatewayCoverageGap,
+      conflictAtHighestSequence: false,
+    };
+  }
+
   private async publishRelayPayloadToPublicIpns(
     id: PrismInstanceIdentity,
     destinationKeyId: string,
     relayPayload: Readonly<Record<string, unknown>>,
-    opts?: { readonly unlinkPrev?: boolean; readonly payloadKind?: 'thread-event' | 'mls-ciphertext' | 'catalog-pin' },
-  ): Promise<void> {
+    opts?: {
+      readonly unlinkPrev?: boolean;
+      readonly payloadKind?: 'thread-event' | 'mls-ciphertext' | 'catalog-pin';
+      readonly idempotencyKey?: string;
+      readonly threadId?: string;
+      readonly originalAudience?: readonly string[];
+      readonly waitIfBusy?: boolean;
+      readonly writerId?: string;
+    },
+  ): Promise<{
+    readonly ok: boolean;
+    readonly skippedNoKey?: boolean;
+    readonly decision?: GatewayMailboxDecision;
+    readonly committedWriterUrl?: string;
+    readonly sequence?: number;
+    readonly envelopeId?: string;
+    readonly envelopeDigest?: string;
+    readonly unknownOutcome?: boolean;
+    readonly reservedByEventId?: string;
+    readonly reservation?: MailboxHeadReservation;
+    readonly failure?: TransportFailureDetail;
+  }> {
     const keyPath = join(this.dataDir, 'ipns-mailbox-key.json');
-    if (!existsSync(keyPath)) return;
+    if (!existsSync(keyPath)) return { ok: true, skippedNoKey: true };
+    const nowMs = this.nowMsFn();
+    const writerId = opts?.writerId ?? this.writerId;
+    const eventId =
+      opts?.idempotencyKey ??
+      `mcp-evt-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`;
     try {
       const mbKey = JSON.parse(readFileSync(keyPath, 'utf8')) as {
         readonly ipnsName: string;
         readonly privateKeyJwk: JsonWebKey;
       };
-      const headPath = join(this.dataDir, 'ipns-mailbox-head.json');
-      let prevState: {
-        readonly sequence: number;
-        readonly envelopeId: string;
-        readonly digest: string;
-        readonly envelopeJson: string;
-      } | null = null;
-      if (existsSync(headPath)) {
-        try {
-          prevState = JSON.parse(readFileSync(headPath, 'utf8'));
-        } catch {
-          prevState = null;
-        }
-      }
-      // Another writer holding this mailbox key may have advanced the head: adopt the live
-      // head so the next record's sequence is higher and its prev link names the real head.
-      try {
-        const wasFollowed = this.followedMailboxes.has(mbKey.ipnsName);
-        const live = await this.readVerifiedMailboxResource(mbKey.ipnsName);
-        if (!wasFollowed) this.followedMailboxes.delete(mbKey.ipnsName);
-        if (live.sequence > (prevState?.sequence ?? 0)) {
-          prevState = {
-            sequence: live.sequence,
-            envelopeId: live.envelope.id,
-            digest: live.envelope.digest,
-            envelopeJson: JSON.stringify(live.envelope),
+      const mailboxId = mbKey.ipnsName;
+      const store = this.reservationStore;
+
+      for (let attempt = 0; attempt < 32; attempt++) {
+        const acq = await store.acquireReservation({
+          mailboxId,
+          eventId,
+          writerId,
+          threadId: opts?.threadId,
+          originalAudience: opts?.originalAudience,
+          destinationKeyId,
+        });
+
+        if (acq.status === 'other-reserved') {
+          if (opts?.waitIfBusy !== false) {
+            const waited = await store.waitForActiveTurn(mailboxId);
+            if (waited) continue;
+          }
+          const waitDecision = evaluateGatewayMailboxDecision({ otherEventReserved: true });
+          return {
+            ok: false,
+            decision: waitDecision,
+            reservedByEventId: acq.reservation.eventId,
+            reservation: acq.reservation,
           };
         }
-      } catch {
-        // No readable live head (new mailbox or offline): keep the local head.
-      }
-      let prevField: Record<string, unknown> | undefined;
-      if (!opts?.unlinkPrev && prevState?.envelopeJson && prevState.sequence > 0) {
-        const prevRaw = te.encode(prevState.envelopeJson);
-        const kpPrev = await createEd25519IpnsKeypair();
-        const prevRec = await createSignedIpnsV2Record({
-          privateKeyJwk: kpPrev.privateKeyJwk,
-          value: `/ipfs/${encodeIdentityCidV1(prevRaw)}`,
-          sequence: 1,
-          ttlMs: 60_000,
-          v2Only: true,
-        });
-        await this.fetchImpl(`${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(kpPrev.ipnsName)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
-          body: new Uint8Array(prevRec),
-        });
-        const prevSha = await sha256Hex(prevRaw);
-        prevField = {
-          seq: prevState.sequence,
-          id: prevState.envelopeId,
-          digest: prevState.digest,
-          sha256: prevSha,
-          parts: [{ ipns: kpPrev.ipnsName, bytes: prevRaw.byteLength, sha256: prevSha }],
-        };
-      }
-      const nextSeq = (prevState?.sequence ?? 0) + 1;
-      // SECURITY: Never write private syncTopic into a public IPNS record — always use threadId or mailbox key id!
-      const signEnv = (body: Record<string, unknown>) =>
-        createSignedEnvelopeV2(id, {
-          destinationKeyId,
-          deliveryClass: 'persistent',
-          payloadKind: opts?.payloadKind ?? 'thread-event',
-          payload: {
-            ipnsMailbox: mbKey.ipnsName,
-            ...(prevField ? { prev: prevField } : {}),
-            ...body,
-          },
-        });
-      let env = await signEnv({ relayPayload });
-      let envJson = JSON.stringify(env);
-      if (te.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES) {
-        // Too large for a head record: address the payload by sha256 in immutable parts.
-        const payloadBytes = te.encode(JSON.stringify(relayPayload));
-        const stored = await publishV2OnlyParts(this.delegatedRoutingUrl, payloadBytes, this.fetchImpl);
-        env = await signEnv({
-          relayPayloadRef: { sha256: stored.sha256, bytes: payloadBytes.byteLength, parts: stored.parts },
-        });
-        envJson = JSON.stringify(env);
-      }
-      const rec = await createSignedIpnsV2Record({
-        privateKeyJwk: mbKey.privateKeyJwk,
-        value: `/ipfs/${encodeIdentityCidV1(te.encode(envJson))}`,
-        sequence: nextSeq,
-        ttlMs: 60_000,
-        v2Only: true,
-      });
-      const putRes = await this.fetchImpl(
-        `${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(mbKey.ipnsName)}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
-          body: new Uint8Array(rec),
-        },
-      );
-      if (!putRes.ok) {
-        this.emitLogAlert('warning', 'verdant.mailbox', {
-          uri: `verdant://mailbox/${mbKey.ipnsName}`,
-          reason: `head publish refused (HTTP ${putRes.status}, ${te.encode(envJson).byteLength} B envelope)`,
-        });
-      }
-      if (putRes.ok) {
-        writeFileSync(
-          headPath,
-          `${JSON.stringify(
-            {
-              ipnsName: mbKey.ipnsName,
+
+        let res = acq.reservation;
+        let myFenceToken = res.fenceToken;
+        const endTurn = store.beginActiveTurn(mailboxId);
+        try {
+          if (res.outcomeUnknown) {
+            const rec = await this.reconcileMcpHead({
+              ipnsName: mailboxId,
+              envelopeId: res.envelopeId ?? '',
+              envelopeDigest: res.envelopeDigest ?? '',
+              candidateSeq: res.nextSequence,
+            });
+            if (rec.status === 'committed' && rec.headEnvelopeId && rec.headEnvelopeDigest && rec.headEnvelopeJson) {
+              const commitDecision = evaluateGatewayMailboxDecision({ verifiedCommittedRecord: true });
+              await store.commitCheckpointAndRelease({
+                mailboxId,
+                reservationId: res.reservationId,
+                fenceToken: myFenceToken,
+                sequence: rec.headSeq,
+                envelopeId: rec.headEnvelopeId,
+                digest: rec.headEnvelopeDigest,
+                envelopeJson: rec.headEnvelopeJson,
+              });
+              return {
+                ok: true,
+                decision: commitDecision,
+                sequence: res.nextSequence,
+                envelopeId: res.envelopeId ?? rec.headEnvelopeId,
+                envelopeDigest: res.envelopeDigest ?? rec.headEnvelopeDigest,
+              };
+            }
+
+            const verifiedSafeParentForReprepare = Boolean(
+              rec.completeHistoryVerified &&
+                rec.headSeq >= res.verifiedParentSeq &&
+                rec.headEnvelopeId &&
+                rec.headEnvelopeDigest &&
+                rec.headEnvelopeJson,
+            );
+            if (rec.reservedRecordSuperseded && verifiedSafeParentForReprepare) {
+              res = await store.fenceReservation({
+                mailboxId,
+                eventId,
+                writerId,
+                expectedFenceToken: myFenceToken,
+              });
+              myFenceToken = res.fenceToken;
+              evaluateGatewayMailboxDecision({
+                verifiedSafeCurrentParent: true,
+                priorAttemptFenced: true,
+                reservedRecordSuperseded: true,
+              });
+              await store.saveCheckpoint({
+                schema: 'verdant/mailbox-checkpoint/1',
+                mailboxId,
+                sequence: rec.headSeq,
+                fenceToken: myFenceToken,
+                envelopeId: rec.headEnvelopeId!,
+                digest: rec.headEnvelopeDigest!,
+                envelopeJson: rec.headEnvelopeJson!,
+                updatedAt: new Date().toISOString(),
+              });
+              res = await store.runLocked(mailboxId, () =>
+                store.saveReservation(
+                  {
+                    ...res,
+                    verifiedParentSeq: rec.headSeq,
+                    verifiedParentEnvelopeId: rec.headEnvelopeId,
+                    verifiedParentEnvelopeDigest: rec.headEnvelopeDigest,
+                    verifiedParentEnvelopeJson: rec.headEnvelopeJson,
+                    nextSequence: rec.headSeq + 1,
+                  },
+                  { expectedFenceToken: myFenceToken },
+                ),
+              );
+            } else {
+              const verifiedSafeParentForRetry = Boolean(
+                !rec.conflictAtHighestSequence &&
+                  ((res.verifiedParentSeq === 0 &&
+                    (rec.headSeq === 0 || (rec.status === 'absent' && !rec.headEnvelopeDigest))) ||
+                    (rec.headSeq === res.verifiedParentSeq &&
+                      (!res.verifiedParentEnvelopeDigest ||
+                        rec.headEnvelopeDigest === res.verifiedParentEnvelopeDigest))),
+              );
+              const sameReservedRecord = Boolean(
+                res.candidateRecordBase64 &&
+                  res.envelopeId &&
+                  res.envelopeDigest &&
+                  res.envelopeJson,
+              );
+              const reconcileDecision = evaluateGatewayMailboxDecision({
+                outcomeUnknown: true,
+                verifiedSafeCurrentParent: verifiedSafeParentForRetry,
+                sameReservedRecord,
+              });
+              if (reconcileDecision === 'keepReservationAndReconcile') {
+                return {
+                  ok: false,
+                  decision: reconcileDecision,
+                  unknownOutcome: true,
+                  envelopeId: res.envelopeId,
+                  envelopeDigest: res.envelopeDigest,
+                  reservation: res,
+                };
+              }
+            }
+          }
+
+          if (
+            evaluateGatewayMailboxDecision({
+              reservationOwned: true,
+              preparedBytesPersisted: Boolean(res.candidateRecordBase64 && res.envelopeJson),
+            }) === 'prepareReservedRecord'
+          ) {
+            let prevState: {
+              readonly sequence: number;
+              readonly envelopeId: string;
+              readonly digest: string;
+              readonly envelopeJson: string;
+            } | null = null;
+            const cp = await store.loadCheckpoint(mailboxId);
+            if (cp && cp.sequence > 0 && cp.envelopeJson) {
+              prevState = {
+                sequence: cp.sequence,
+                envelopeId: cp.envelopeId,
+                digest: cp.digest,
+                envelopeJson: cp.envelopeJson,
+              };
+            }
+            // Adopt any higher live head committed by another writer holding this mailbox key.
+            try {
+              const wasFollowed = this.followedMailboxes.has(mailboxId);
+              const live = await this.readVerifiedMailboxResource(mailboxId);
+              if (!wasFollowed) this.followedMailboxes.delete(mailboxId);
+              if (live.sequence > (prevState?.sequence ?? 0)) {
+                prevState = {
+                  sequence: live.sequence,
+                  envelopeId: live.envelope.id,
+                  digest: live.envelope.digest,
+                  envelopeJson: JSON.stringify(live.envelope),
+                };
+              }
+            } catch {
+              // Offline or fresh mailbox: keep verified checkpoint parent.
+            }
+
+            const signedDeps: SerializedSignedDependency[] = [];
+            let prevField: Record<string, unknown> | undefined;
+            if (!opts?.unlinkPrev && prevState?.envelopeJson && prevState.sequence > 0) {
+              const prevPrepared = await prepareV2OnlyPartsSigned(te.encode(prevState.envelopeJson), 'prev');
+              for (const sd of prevPrepared.signedRecords) {
+                signedDeps.push({
+                  ipnsName: sd.ipnsName,
+                  recordBase64: Buffer.from(sd.recordBytes).toString('base64'),
+                  role: sd.role,
+                  partRef: sd.partRef,
+                });
+              }
+              prevField = {
+                seq: prevState.sequence,
+                id: prevState.envelopeId,
+                digest: prevState.digest,
+                sha256: prevPrepared.sha256,
+                parts: prevPrepared.parts,
+              };
+            }
+            const nextSeq = (prevState?.sequence ?? 0) + 1;
+            const signEnv = (body: Record<string, unknown>) =>
+              createSignedEnvelopeV2(id, {
+                destinationKeyId,
+                deliveryClass: 'persistent',
+                payloadKind: opts?.payloadKind ?? 'thread-event',
+                payload: {
+                  ipnsMailbox: mailboxId,
+                  ...(prevField ? { prev: prevField } : {}),
+                  ...body,
+                },
+              });
+            let env = await signEnv({ relayPayload });
+            let envJson = JSON.stringify(env);
+            if (te.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES || keyOrderConflict(env) !== null) {
+              const payloadBytes = te.encode(JSON.stringify(relayPayload));
+              const stored = await prepareV2OnlyPartsSigned(payloadBytes, 'part');
+              for (const sd of stored.signedRecords) {
+                signedDeps.push({
+                  ipnsName: sd.ipnsName,
+                  recordBase64: Buffer.from(sd.recordBytes).toString('base64'),
+                  role: sd.role,
+                  partRef: sd.partRef,
+                });
+              }
+              env = await signEnv({
+                relayPayloadRef: { sha256: stored.sha256, bytes: payloadBytes.byteLength, parts: stored.parts },
+              });
+              envJson = JSON.stringify(env);
+            }
+            const rec = await createSignedIpnsV2Record({
+              privateKeyJwk: mbKey.privateKeyJwk,
+              value: `/ipfs/${encodeIdentityCidV1(te.encode(envJson))}`,
               sequence: nextSeq,
-              envelopeId: env.id,
-              digest: env.digest,
-              envelopeJson: envJson,
-            },
-            null,
-            2,
-          )}\n`,
-        );
+              ttlMs: 60_000,
+              v2Only: true,
+            });
+            res = await store.runLocked(mailboxId, () =>
+              store.saveReservation(
+                {
+                  ...res,
+                  verifiedParentSeq: prevState?.sequence ?? 0,
+                  ...(prevState
+                    ? {
+                        verifiedParentEnvelopeId: prevState.envelopeId,
+                        verifiedParentEnvelopeDigest: prevState.digest,
+                        verifiedParentEnvelopeJson: prevState.envelopeJson,
+                      }
+                    : {}),
+                  nextSequence: nextSeq,
+                  envelopeId: env.id,
+                  envelopeDigest: env.digest,
+                  envelopeJson: envJson,
+                  candidateRecordBase64: Buffer.from(rec).toString('base64'),
+                  signedDependencies: signedDeps,
+                  state: 'prepared',
+                  outcomeUnknown: false,
+                },
+                { expectedFenceToken: myFenceToken },
+              ),
+            );
+          }
+
+          const selection = selectEligibleIpnsWriters(this.getWriteRoutes(), {
+            nowMs,
+            operation: 'ipns:write',
+          });
+          if (selection.eligible.length === 0) {
+            const reason =
+              selection.skipped.map((s) => `${s.route.url}: ${s.reason}`).join('; ') || 'all IPNS writers cooled/denied';
+            this.emitLogAlert('warning', 'verdant.mailbox', {
+              uri: `verdant://mailbox/${mailboxId}`,
+              reason,
+            });
+            return {
+              ok: false,
+              decision: evaluateGatewayMailboxDecision({ reservationOwned: true, preparedBytesPersisted: true }),
+              envelopeId: res.envelopeId,
+              envelopeDigest: res.envelopeDigest,
+              reservation: res,
+              failure: {
+                stage: 'preflight-or-network',
+                operation: 'ipns:write',
+                host: this.delegatedRoutingUrl,
+                status: selection.scopeDenied ? 403 : 429,
+                exposedRetryAfterSec:
+                  selection.skipped[0]?.cooldownRemainingMs > 0
+                    ? Math.ceil(selection.skipped[0].cooldownRemainingMs / 1000)
+                    : null,
+                opaqueNetworkError: false,
+                scopeDenied: selection.scopeDenied,
+                indeterminateOutcome: false,
+              },
+            };
+          }
+
+          // Check fence atomically right before network PUT.
+          await store.runLocked(mailboxId, async () => {
+            const latest = await store.loadReservation(mailboxId);
+            if (!latest || latest.reservationId !== res.reservationId || latest.fenceToken !== myFenceToken) {
+              throw new Error(`refused ERR_STALE_FENCE_TOKEN: reservation fenced before publish`);
+            }
+            await store.saveReservation(
+              { ...latest, state: 'publishing' },
+              { expectedFenceToken: myFenceToken },
+            );
+          });
+
+          const recBytes = new Uint8Array(Buffer.from(res.candidateRecordBase64!, 'base64'));
+          const depRecords = (res.signedDependencies ?? []).map((d) => ({
+            ipnsName: d.ipnsName,
+            recordBytes: new Uint8Array(Buffer.from(d.recordBase64, 'base64')),
+          }));
+          const attemptsPerWriter = this.putMaxAttempts ?? (selection.eligible.length > 1 ? 1 : 2);
+          let lastFailure: TransportFailureDetail | undefined;
+
+          for (const writer of selection.eligible) {
+            try {
+              for (const dep of depRecords) {
+                await publishIpnsRecordDelegated(writer.url, dep.ipnsName, dep.recordBytes, this.fetchImpl, {
+                  stage: 'dependency-put',
+                  throttleScope: writer.throttleScope,
+                  maxAttempts: attemptsPerWriter,
+                  nowMs,
+                });
+              }
+              await publishIpnsRecordDelegated(writer.url, mailboxId, recBytes, this.fetchImpl, {
+                stage: 'head-put',
+                throttleScope: writer.throttleScope,
+                maxAttempts: attemptsPerWriter,
+                nowMs,
+              });
+              await store.commitCheckpointAndRelease({
+                mailboxId,
+                reservationId: res.reservationId,
+                fenceToken: myFenceToken,
+                sequence: res.nextSequence,
+                envelopeId: res.envelopeId!,
+                digest: res.envelopeDigest!,
+                envelopeJson: res.envelopeJson!,
+              });
+              return {
+                ok: true,
+                decision: evaluateGatewayMailboxDecision({ verifiedCommittedRecord: true }),
+                committedWriterUrl: writer.url,
+                sequence: res.nextSequence,
+                envelopeId: res.envelopeId,
+                envelopeDigest: res.envelopeDigest,
+              };
+            } catch (pubErr) {
+              const detail: TransportFailureDetail =
+                pubErr instanceof TransportFailureError
+                  ? pubErr.detail
+                  : {
+                      stage: 'head-put',
+                      operation: 'ipns:write',
+                      host: writer.url,
+                      status: null,
+                      browserError: pubErr instanceof Error ? pubErr.message : String(pubErr),
+                      exposedRetryAfterSec: null,
+                      opaqueNetworkError: false,
+                      scopeDenied: false,
+                      indeterminateOutcome: /timeout|timed out|abort/i.test(String(pubErr)),
+                    };
+              lastFailure = detail;
+              this.emitLogAlert('warning', 'verdant.mailbox', {
+                uri: `verdant://mailbox/${mailboxId}`,
+                reason: pubErr instanceof Error ? pubErr.message : `publish refused on ${writer.url}`,
+              });
+              if (detail.indeterminateOutcome && detail.stage === 'head-put') {
+                await store.runLocked(mailboxId, async () => {
+                  const latest = await store.loadReservation(mailboxId);
+                  if (!latest || latest.reservationId !== res.reservationId || latest.fenceToken !== myFenceToken) {
+                    throw new Error(`refused ERR_STALE_FENCE_TOKEN: reservation fenced during indeterminate publish`);
+                  }
+                  await store.saveReservation(
+                    { ...latest, state: 'unknown', outcomeUnknown: true },
+                    { expectedFenceToken: myFenceToken },
+                  );
+                });
+                return {
+                  ok: false,
+                  decision: evaluateGatewayMailboxDecision({ outcomeUnknown: true }),
+                  unknownOutcome: true,
+                  envelopeId: res.envelopeId,
+                  envelopeDigest: res.envelopeDigest,
+                  reservation: (await store.loadReservation(mailboxId)) ?? res,
+                  failure: detail,
+                };
+              }
+            }
+          }
+
+          await store.runLocked(mailboxId, async () => {
+            const latest = await store.loadReservation(mailboxId);
+            if (latest && latest.reservationId === res.reservationId && latest.fenceToken === myFenceToken) {
+              await store.saveReservation(
+                { ...latest, state: 'prepared', outcomeUnknown: false },
+                { expectedFenceToken: myFenceToken },
+              );
+            }
+          });
+          return {
+            ok: false,
+            decision: evaluateGatewayMailboxDecision({ reservationOwned: true, preparedBytesPersisted: true }),
+            envelopeId: res.envelopeId,
+            envelopeDigest: res.envelopeDigest,
+            reservation: (await store.loadReservation(mailboxId)) ?? res,
+            failure: lastFailure,
+          };
+        } finally {
+          endTurn();
+        }
       }
-    } catch {
-      // Offline tolerance
+      return {
+        ok: false,
+        decision: evaluateGatewayMailboxDecision({ otherEventReserved: true }),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        failure: {
+          stage: 'preflight-or-network',
+          operation: 'ipns:write',
+          host: this.delegatedRoutingUrl,
+          status: null,
+          browserError: err instanceof Error ? err.message : String(err),
+          exposedRetryAfterSec: null,
+          opaqueNetworkError: false,
+          scopeDenied: false,
+          indeterminateOutcome: false,
+        },
+      };
     }
   }
 
+  private upsertOutboxEntry(entry: McpDurableOutboxEntry): void {
+    const existing = this.readDurableOutbox().filter((e) => e.idempotencyKey !== entry.idempotencyKey);
+    existing.push(entry);
+    this.writeDurableOutbox(existing);
+  }
+
+  private removeOutboxEntry(idempotencyKey: string): void {
+    const remaining = this.readDurableOutbox().filter((e) => e.idempotencyKey !== idempotencyKey);
+    this.writeDurableOutbox(remaining);
+  }
+
   /**
-   * Thread traffic leaves this node only sealed to every participant. When a participant's key is
-   * not held, the payload is kept here as a draft instead of being published in the clear, and is
-   * sent once their signed profile arrives.
+   * Thread traffic leaves this node only sealed to every participant. Persists the signed event,
+   * sealed payload, frozen audience, and receipts BEFORE transport, and NEVER drops failed sends.
    */
   private async publishThreadPayloadSealed(
     id: PrismInstanceIdentity,
     threadId: string,
     inner: Readonly<Record<string, unknown>>,
-  ): Promise<{ readonly state: 'sealed' } | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }> {
+    existing?: McpDurableOutboxEntry,
+  ): Promise<
+    | { readonly state: 'sealed'; readonly committedWriterUrl?: string; readonly committedSeq?: number }
+    | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }
+    | { readonly state: 'queued'; readonly waitingForKeys: readonly string[]; readonly pendingRecipients?: readonly string[]; readonly failure?: TransportFailureDetail }
+  > {
     const thread = this.readThread(threadId);
     const participants = thread ? thread.participants.map((p) => p.prismId) : [];
-    const missing = thread
-      ? this.getStudioAdapter().missingRecipientKeys(participants, id.prismId)
-      : ['(thread record not held)'];
-    const sealed = missing.length
-      ? null
-      : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
-    if (!sealed) {
-      const waitingForKeys = missing.length ? missing : participants.filter((p) => p !== id.prismId);
-      appendFileSync(
-        join(this.dataDir, HELD_SENDS_FILE),
-        `${JSON.stringify({ threadId, inner, waitingForKeys, at: new Date().toISOString() })}\n`,
-      );
-      return { state: 'held', waitingForKeys };
+    const currentAudience = [...new Set(participants)].sort();
+    const idempotencyKey =
+      existing?.idempotencyKey ??
+      blake3Digest(canonicalJson({ threadId, inner }));
+    const outboxId = existing?.outboxId ?? `outbox-${idempotencyKey.slice(7, 19)}`;
+
+    if (existing && thread && !existing.needsReview) {
+      const same =
+        existing.originalAudience.length === currentAudience.length &&
+        existing.originalAudience.every((p, idx) => p === currentAudience[idx]);
+      if (!same) {
+        this.upsertOutboxEntry({ ...existing, needsReview: true });
+        return { state: 'held', waitingForKeys: [] };
+      }
     }
-    await this.publishRelayPayloadToPublicIpns(
-      id,
-      threadId,
-      { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
-      { payloadKind: 'mls-ciphertext' },
-    );
-    return { state: 'sealed' };
+    if (existing?.needsReview) {
+      return { state: 'held', waitingForKeys: [] };
+    }
+
+    const claimKey = idempotencyKey;
+    if (this.activeOutboxClaims.has(claimKey)) {
+      return { state: 'queued', waitingForKeys: existing?.waitingForKeys ?? [] };
+    }
+    this.activeOutboxClaims.add(claimKey);
+    try {
+      const missing = thread
+        ? this.getStudioAdapter().missingRecipientKeys(participants, id.prismId)
+        : ['(thread record not held)'];
+
+      const sealed = existing?.sealedChat && missing.length === existing.waitingForKeys.length
+        ? (existing.sealedChat as Awaited<ReturnType<ReturnType<VerdantMcpRuntime['getStudioAdapter']>['sealChatForParticipants']>>)
+        : missing.length
+          ? null
+          : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
+
+      const intendedRecipients = (existing?.originalAudience ?? currentAudience).filter((p) => p !== id.prismId);
+      const existingReceipts = existing?.receipts ?? {};
+
+      if (!sealed) {
+        const waitingForKeys = missing.length ? missing : participants.filter((p) => p !== id.prismId);
+        const heldEntry: McpDurableOutboxEntry = {
+          outboxId,
+          idempotencyKey,
+          threadId,
+          senderPrismId: id.prismId,
+          inner,
+          originalAudience: existing?.originalAudience ?? currentAudience,
+          intendedRecipients,
+          sealedChat: null,
+          waitingForKeys,
+          receipts: existingReceipts,
+          pendingRecipients: intendedRecipients.filter((p) => !existingReceipts[p]),
+          publicationState: existing?.publicationState ?? 'pending',
+          needsReview: false,
+          at: existing?.at ?? new Date().toISOString(),
+        };
+        this.upsertOutboxEntry(heldEntry);
+        return { state: 'held', waitingForKeys };
+      }
+
+      // Persist signed + sealed entry BEFORE transport!
+      let workingEntry: McpDurableOutboxEntry = {
+        outboxId,
+        idempotencyKey,
+        threadId,
+        senderPrismId: id.prismId,
+        inner,
+        originalAudience: existing?.originalAudience ?? currentAudience,
+        intendedRecipients,
+        sealedChat: sealed,
+        waitingForKeys: [],
+        receipts: { ...existingReceipts },
+        pendingRecipients: intendedRecipients.filter((p) => !existingReceipts[p]),
+        publicationState: existing?.publicationState ?? 'pending',
+        ...(existing?.committedSeq !== undefined ? { committedSeq: existing.committedSeq } : {}),
+        ...(existing?.committedWriterUrl ? { committedWriterUrl: existing.committedWriterUrl } : {}),
+        ...(existing?.envelopeId ? { envelopeId: existing.envelopeId } : {}),
+        ...(existing?.envelopeDigest ? { envelopeDigest: existing.envelopeDigest } : {}),
+        ...(existing?.preparedDependencies ? { preparedDependencies: existing.preparedDependencies } : {}),
+        ...(existing?.preparedRecordBase64 ? { preparedRecordBase64: existing.preparedRecordBase64 } : {}),
+        ...(existing?.preparedEnvelopeJson ? { preparedEnvelopeJson: existing.preparedEnvelopeJson } : {}),
+        needsReview: false,
+        at: existing?.at ?? new Date().toISOString(),
+      };
+      this.upsertOutboxEntry(workingEntry);
+
+      // Parallel independent evaluation: mailbox publication/reconciliation + directRecipient dispatch!
+      let pubRes: Awaited<ReturnType<VerdantMcpRuntime['publishRelayPayloadToPublicIpns']>> | null = null;
+      const sendDecision =
+        workingEntry.publicationState !== 'committed'
+          ? evaluateGatewaySendDecision({
+              audienceChanged: workingEntry.needsReview,
+              allRecipientReceipts: false,
+              headOutcomeUnknown: workingEntry.publicationState === 'unknown',
+              writerReady: true,
+            })
+          : 'complete';
+
+      const mailboxPromise =
+        sendDecision === 'requestMailboxPublication' || sendDecision === 'reconcileHead'
+          ? this.publishRelayPayloadToPublicIpns(
+              id,
+              threadId,
+              { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
+              {
+                payloadKind: 'mls-ciphertext',
+                idempotencyKey: workingEntry.idempotencyKey,
+                threadId,
+                originalAudience: workingEntry.originalAudience,
+                waitIfBusy: true,
+              },
+            )
+          : Promise.resolve(null);
+
+      const directPromise =
+        workingEntry.pendingRecipients.length > 0
+          ? this.dispatchMcpDirectRecipientsParallel(workingEntry)
+          : Promise.resolve({ ...workingEntry.receipts });
+
+      const [mbResult, nextReceipts] = await Promise.all([mailboxPromise, directPromise]);
+      pubRes = mbResult;
+
+      const remaining = workingEntry.intendedRecipients.filter((p) => !nextReceipts[p]);
+      workingEntry = { ...workingEntry, receipts: nextReceipts, pendingRecipients: remaining };
+
+      if (pubRes?.ok) {
+        workingEntry = {
+          ...workingEntry,
+          publicationState: 'committed',
+          committedSeq: pubRes.sequence ?? workingEntry.committedSeq,
+          committedWriterUrl: pubRes.committedWriterUrl,
+          envelopeId: pubRes.envelopeId ?? workingEntry.envelopeId,
+          envelopeDigest: pubRes.envelopeDigest ?? workingEntry.envelopeDigest,
+          preparedDependencies: undefined,
+          preparedRecordBase64: undefined,
+          preparedEnvelopeJson: undefined,
+          lastFailure: undefined,
+        };
+        if (workingEntry.pendingRecipients.length === 0) {
+          this.removeOutboxEntry(workingEntry.idempotencyKey);
+        } else {
+          this.upsertOutboxEntry(workingEntry);
+        }
+        return {
+          state: 'sealed',
+          ...(pubRes.committedWriterUrl ? { committedWriterUrl: pubRes.committedWriterUrl } : {}),
+          ...(pubRes.sequence !== undefined ? { committedSeq: pubRes.sequence } : {}),
+        };
+      }
+
+      if (pubRes) {
+        workingEntry = {
+          ...workingEntry,
+          publicationState: pubRes.unknownOutcome ? 'unknown' : 'pending',
+          ...(pubRes.decision !== 'waitForMailbox' && pubRes.reservation?.nextSequence !== undefined
+            ? { committedSeq: pubRes.reservation.nextSequence }
+            : {}),
+          ...(pubRes.decision !== 'waitForMailbox' && (pubRes.envelopeId || pubRes.reservation?.envelopeId)
+            ? { envelopeId: pubRes.envelopeId ?? pubRes.reservation?.envelopeId }
+            : {}),
+          ...(pubRes.decision !== 'waitForMailbox' && (pubRes.envelopeDigest || pubRes.reservation?.envelopeDigest)
+            ? { envelopeDigest: pubRes.envelopeDigest ?? pubRes.reservation?.envelopeDigest }
+            : {}),
+          lastFailure: pubRes.failure,
+        };
+      }
+
+      const mbId = this.getLocalMailboxIpnsName();
+      const activeRes = mbId ? await this.reservationStore.loadReservation(mbId) : null;
+      const mailboxReservedForEvent =
+        workingEntry.publicationState === 'unknown' ||
+        Boolean(activeRes && activeRes.eventId === workingEntry.idempotencyKey);
+      if (remaining.length === 0 && !mailboxReservedForEvent) {
+        this.removeOutboxEntry(workingEntry.idempotencyKey);
+        return { state: 'sealed' };
+      }
+
+      this.upsertOutboxEntry(workingEntry);
+      return {
+        state: 'queued',
+        waitingForKeys: [],
+        pendingRecipients: workingEntry.pendingRecipients,
+        ...(workingEntry.lastFailure ? { failure: workingEntry.lastFailure } : {}),
+      };
+    } finally {
+      this.activeOutboxClaims.delete(claimKey);
+    }
   }
 
-  /** Sends every held draft whose recipients' keys are now held; the rest stay held. */
+  /**
+   * Sends every durable queued / held draft whose writers or recipient keys are ready (`NS-3`/`NS-6`).
+   * Never drops queued items on 429, timeout, or partial part failures.
+   */
   async retryHeldSends(): Promise<{ readonly sent: number; readonly held: number }> {
-    const path = join(this.dataDir, HELD_SENDS_FILE);
-    if (!existsSync(path)) return { sent: 0, held: 0 };
     const id = await this.ensureInitialized();
-    const lines = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim());
-    writeFileSync(path, '');
+    const legacyPath = join(this.dataDir, HELD_SENDS_FILE);
+    const outbox = this.readDurableOutbox();
+    const byKey = new Map(outbox.map((e) => [e.idempotencyKey, e]));
+
+    // Migrate any legacy lines from HELD_SENDS_FILE into durable outbox before processing
+    if (existsSync(legacyPath)) {
+      const legacyLines = readFileSync(legacyPath, 'utf8').split('\n').filter((l) => l.trim());
+      for (const line of legacyLines) {
+        try {
+          const parsed = JSON.parse(line) as { threadId: string; inner: Record<string, unknown>; waitingForKeys?: string[]; at?: string };
+          const key = blake3Digest(canonicalJson({ threadId: parsed.threadId, inner: parsed.inner }));
+          if (!byKey.has(key)) {
+            const thr = this.readThread(parsed.threadId);
+            const aud = thr ? Array.from(new Set(thr.participants.map((p) => p.prismId))).sort() : [];
+            const intended = aud.filter((p) => p !== id.prismId);
+            byKey.set(key, {
+              outboxId: `outbox-${key.slice(7, 19)}`,
+              idempotencyKey: key,
+              threadId: parsed.threadId,
+              senderPrismId: id.prismId,
+              inner: parsed.inner,
+              originalAudience: aud,
+              intendedRecipients: intended,
+              sealedChat: null,
+              waitingForKeys: parsed.waitingForKeys ?? [],
+              receipts: {},
+              pendingRecipients: intended,
+              publicationState: 'pending',
+              needsReview: false,
+              at: parsed.at ?? new Date().toISOString(),
+            });
+          }
+        } catch {
+          // skip corrupt line
+        }
+      }
+      this.writeDurableOutbox(Array.from(byKey.values()));
+      writeFileSync(legacyPath, '');
+    }
+
+    const entriesRaw = Array.from(byKey.values());
+    if (entriesRaw.length === 0) return { sent: 0, held: 0 };
+    const mbId = this.getLocalMailboxIpnsName();
+    const activeRes = mbId ? await this.reservationStore.loadReservation(mbId) : null;
+    const entries = activeRes
+      ? [
+          ...entriesRaw.filter((e) => e.idempotencyKey === activeRes.eventId),
+          ...entriesRaw.filter((e) => e.idempotencyKey !== activeRes.eventId),
+        ]
+      : entriesRaw;
     let sent = 0;
-    for (const line of lines) {
-      let held: { threadId: string; inner: Record<string, unknown> };
-      try {
-        held = JSON.parse(line) as typeof held;
-      } catch {
+    let remaining = 0;
+    for (const entry of entries) {
+      if (entry.publicationState === 'committed' && entry.waitingForKeys.length === 0 && !entry.needsReview) {
+        // Already committed head; only retry direct delivery if recipients still lack receipts
+        if (entry.pendingRecipients.length > 0 && entry.sealedChat) {
+          await this.publishThreadPayloadSealed(id, entry.threadId, entry.inner, entry);
+        }
         continue;
       }
-      const res = await this.publishThreadPayloadSealed(id, held.threadId, held.inner);
-      if (res.state === 'sealed') sent += 1;
+      const res = await this.publishThreadPayloadSealed(id, entry.threadId, entry.inner, entry);
+      if (res.state === 'sealed') {
+        sent += 1;
+      } else {
+        remaining += 1;
+      }
     }
-    return { sent, held: lines.length - sent };
+    return { sent, held: remaining };
   }
 
-  private lastDelivery: { readonly state: 'sealed' } | { readonly state: 'held'; readonly waitingForKeys: readonly string[] } | null =
-    null;
+  private lastDelivery:
+    | { readonly state: 'sealed'; readonly committedWriterUrl?: string; readonly committedSeq?: number }
+    | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }
+    | { readonly state: 'queued'; readonly waitingForKeys: readonly string[]; readonly pendingRecipients?: readonly string[]; readonly failure?: TransportFailureDetail }
+    | null = null;
 
   private async publishThreadEventToPublicIpns(
     id: PrismInstanceIdentity,
@@ -1867,6 +3627,12 @@ export class VerdantMcpRuntime {
         };
         text = `Revision ${latest.number + 1} of ${proposalId}`;
       } else if (action === 'agree' || action === 'promote' || action === 'sign') {
+        const suppliedDigest = typeof args.revisionDigest === 'string' ? args.revisionDigest.trim() : '';
+        if (suppliedDigest && suppliedDigest !== latest.digest) {
+          throw new Error(
+            `refused ERR_REVISION_DIGEST_MISMATCH: supplied revisionDigest does not match latest revision (${latest.digest})`,
+          );
+        }
         const schema = action === 'agree' ? SPACE_AGREEMENT_SCHEMA : action === 'promote' ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
         data = { schema, proposalId, revisionDigest: latest.digest };
         text = `${action === 'agree' ? 'Agree to' : action === 'promote' ? 'Promote' : 'Steward signature on'} ${proposalId} revision ${latest.number}`;
@@ -1953,6 +3719,7 @@ export class VerdantMcpRuntime {
         ? Math.max(0, Math.floor(options.maxPrevDepth))
         : Number.POSITIVE_INFINITY;
     const refused: Array<{ readonly eventId: string; readonly reason: string }> = [];
+    const pinnedKeys = new Map<string, string>();
     let ingested = 0;
 
     // Always prioritize Alex's verified browser mailbox first, plus our own local mailbox, pending join owner mailbox, and all followed mailboxes
@@ -1975,31 +3742,56 @@ export class VerdantMcpRuntime {
     for (const mb of this.memberMailboxes(id.prismId)) if (!mailboxes.includes(mb)) mailboxes.push(mb);
     const ordered = mailboxes;
 
+    const readRoutes = this.configuredWriteRoutes
+      .filter((r) => r.operations.includes('ipns:read'))
+      .map((r) => r.url);
+    const readUrls = Array.from(
+      new Set([this.delegatedRoutingUrl, ...readRoutes].map((u) => u.replace(/\/+$/, '')).filter(Boolean)),
+    );
+    const allReadRoutesRateLimited = () =>
+      readUrls.length > 0 && readUrls.every((u) => isGatewayRateLimited(u, this.nowMsFn()));
+    let activeReadUrl = readUrls[0] ?? this.delegatedRoutingUrl;
+
     // Part reads use the host cache key and send the VerdantUI Origin, so a host read never leaves a shared-cache
     // copy of a browser read URL without Access-Control-Allow-Origin (the v0.18.18 lockout, evt-e47f323c1ebb).
     const hostPartFetch: typeof fetch = (input, init) =>
       this.fetchImpl(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), Origin: VERDANT_UI_ORIGIN } });
     const fetchVerifiedRecord = async (ipnsName: string, head = false) => {
-      const url = head
-        ? ipnsHeadReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST)
-        : ipnsRecordReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST);
-      const res = await this.fetchImpl(url, {
-        headers: { Accept: 'application/vnd.ipfs.ipns-record', Origin: VERDANT_UI_ORIGIN },
-        cache: 'no-store',
-      });
-      if (!res.ok) return null;
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      // RFC 4732: charge the mailbox's ingress budget on size before any signature or decrypt work.
-      if (ipnsName !== localIpns) {
-        const admitted = this.ingressBudget.admit(ipnsName, bytes.byteLength, Date.now());
-        if (!admitted.ok) {
-          refused.push({ eventId: `mailbox:${ipnsName}`, reason: `refused ERR_INGRESS_${admitted.reason.toUpperCase().replace('-', '_')}: ${ipnsName}` });
-          return null;
+      for (const candidateUrl of [activeReadUrl, ...readUrls.filter((u) => u !== activeReadUrl)]) {
+        if (isGatewayRateLimited(candidateUrl, this.nowMsFn())) continue;
+        const url = head
+          ? ipnsHeadReadUrl(candidateUrl, ipnsName, IPNS_READ_VIA_HOST)
+          : ipnsRecordReadUrl(candidateUrl, ipnsName, IPNS_READ_VIA_HOST);
+        let res: Response;
+        try {
+          res = await this.fetchImpl(url, {
+            headers: { Accept: 'application/vnd.ipfs.ipns-record', Origin: VERDANT_UI_ORIGIN },
+            cache: 'no-store',
+          });
+        } catch {
+          continue;
         }
+        if (res.status === 429) {
+          markGatewayRateLimited(candidateUrl, res.headers?.get?.('Retry-After') ?? null, this.nowMsFn());
+          continue;
+        }
+        if (!res.ok) continue;
+        clearGatewayCooldown(candidateUrl);
+        activeReadUrl = candidateUrl;
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        // RFC 4732: charge the mailbox's ingress budget on size before any signature or decrypt work.
+        if (ipnsName !== localIpns) {
+          const admitted = this.ingressBudget.admit(ipnsName, bytes.byteLength, Date.now());
+          if (!admitted.ok) {
+            refused.push({ eventId: `mailbox:${ipnsName}`, reason: `refused ERR_INGRESS_${admitted.reason.toUpperCase().replace('-', '_')}: ${ipnsName}` });
+            return null;
+          }
+        }
+        const dec = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
+        if (!dec.ok || !dec.embeddedBytes) continue;
+        return dec;
       }
-      const dec = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
-      if (!dec.ok || !dec.embeddedBytes) return null;
-      return dec;
+      return null;
     };
 
     const ingestRelayPayload = async (
@@ -2065,6 +3857,30 @@ export class VerdantMcpRuntime {
           });
           return;
         }
+        const thumb = p256KeyThumbprint(msg.profile.publicKeyJwk);
+        const existingPin = pinnedKeys.get(msg.profile.prismId);
+        if (existingPin && (!thumb || existingPin !== thumb)) {
+          refused.push({
+            eventId: `profile:${msg.profile.prismId}`,
+            reason: `refused: substrate profile key missing or mismatch for ${msg.profile.prismId}`,
+          });
+          return;
+        }
+        if (
+          thumb &&
+          !existingPin &&
+          /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.test(msg.profile.prismId) &&
+          !prismIdMatchesP256KeySync(msg.profile.prismId, msg.profile.publicKeyJwk!)
+        ) {
+          refused.push({
+            eventId: `profile:${msg.profile.prismId}`,
+            reason: `refused ERR_KEY_BINDING: substrate profile publicKeyJwk does not derive ${msg.profile.prismId}`,
+          });
+          return;
+        }
+        if (thumb && !existingPin) {
+          pinnedKeys.set(msg.profile.prismId, thumb);
+        }
         this.getStudioAdapter().storePeerProfile(msg.profile);
         return;
       }
@@ -2074,7 +3890,14 @@ export class VerdantMcpRuntime {
           msg?.type === 'verdant/thread-snapshot/1') &&
         msg.thread?.id
       ) {
-        const p = join(this.threadsDir, `${msg.thread.id}.json`);
+        if (!isSafeThreadId(msg.thread.id)) {
+          refused.push({
+            eventId: `thread:${String(msg.thread.id)}`,
+            reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.thread.id)}"`,
+          });
+          return;
+        }
+        const p = this.threadJsonPath(msg.thread.id);
         // Membership changes only from an authorized owner/member, and never involving a revoked helper
         // (LexLean: non_owner_cannot_mutate_roster, revoked_target_never_readmitted).
         const held = existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord) : undefined;
@@ -2122,7 +3945,14 @@ export class VerdantMcpRuntime {
           });
           return;
         }
-        const thrPath = join(this.threadsDir, `${msg.event.threadId}.json`);
+        if (!isSafeThreadId(msg.event.threadId)) {
+          refused.push({
+            eventId: msg.event.id ?? 'event',
+            reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.event.threadId)}"`,
+          });
+          return;
+        }
+        const thrPath = this.threadJsonPath(msg.event.threadId);
         let threadRec = existsSync(thrPath)
           ? (JSON.parse(readFileSync(thrPath, 'utf8')) as UniversalThreadRecord)
           : undefined;
@@ -2178,6 +4008,7 @@ export class VerdantMcpRuntime {
     };
 
     for (const mb of ordered) {
+      if (allReadRoutesRateLimited()) break;
       try {
         const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
@@ -2255,7 +4086,7 @@ export class VerdantMcpRuntime {
             type?: string;
             thread?: UniversalThreadRecord;
             event?: UniversalThreadEvent;
-          }>(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
+          }>(env, activeReadUrl, hostPartFetch, IPNS_READ_VIA_HOST);
           if (relayPayload && typeof relayPayload === 'object') {
             await ingestRelayPayload(relayPayload, env.senderPrismId);
           } else if ((env.payload as { relayPayloadRef?: unknown } | undefined)?.relayPayloadRef) {
@@ -2268,12 +4099,13 @@ export class VerdantMcpRuntime {
       }
     }
     for (const [digest, env] of [...this.unresolvedIpnsEnvelopes]) {
+      if (allReadRoutesRateLimited()) break;
       try {
         const relayPayload = await resolveRelayPayload<{
           type?: string;
           thread?: UniversalThreadRecord;
           event?: UniversalThreadEvent;
-        }>(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
+        }>(env, activeReadUrl, hostPartFetch, IPNS_READ_VIA_HOST);
         if (relayPayload && typeof relayPayload === 'object') {
           this.unresolvedIpnsEnvelopes.delete(digest);
           await ingestRelayPayload(relayPayload, env.senderPrismId);
@@ -2306,7 +4138,12 @@ export class VerdantMcpRuntime {
       throw new Error(`refused: unknown thread "${params.threadId}"`);
     }
     const senderPrismId = params.senderOverride?.prismId ?? id.prismId;
-    const senderKind = params.senderOverride?.kind ?? 'agent';
+    if (!params.senderOverride && !thread.participants.some((p) => p.prismId === senderPrismId)) {
+      throw new Error(`refused: sender ${senderPrismId} is not a member of thread ${thread.id}`);
+    }
+    const participantKind = thread.participants.find((p) => p.prismId === senderPrismId)?.kind;
+    const senderKind =
+      params.senderOverride?.kind ?? (participantKind === 'human' ? 'human' : 'agent');
     const at = new Date().toISOString();
     const unsigned = {
       schema: 'verdant/thread-event/1' as const,
@@ -2653,7 +4490,7 @@ export class VerdantMcpRuntime {
               });
               if (changed) {
                 writeFileSync(
-                  join(this.threadsDir, `${thr.id}.json`),
+                  this.threadJsonPath(thr.id),
                   `${JSON.stringify({ ...thr, participants: nextParts }, null, 2)}\n`,
                 );
               }
@@ -2666,7 +4503,34 @@ export class VerdantMcpRuntime {
             msg?.type === 'verdant/thread-snapshot/1') &&
           msg.thread?.id
         ) {
-          const p = join(this.threadsDir, `${msg.thread.id}.json`);
+          if (!isSafeThreadId(msg.thread.id)) {
+            pollRefused.push({
+              eventId: `thread:${String(msg.thread.id)}`,
+              reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.thread.id)}"`,
+            });
+            continue;
+          }
+          const p = this.threadJsonPath(msg.thread.id);
+          const held = existsSync(p)
+            ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord)
+            : undefined;
+          const relaySender =
+            typeof (msg as { senderPrismId?: unknown }).senderPrismId === 'string'
+              ? (msg as { senderPrismId: string }).senderPrismId
+              : '';
+          const refusal = threadRecordRefusal(
+            held,
+            msg.thread,
+            relaySender,
+            this.getRevokedHelperPrismIds(),
+          );
+          if (refusal) {
+            pollRefused.push({
+              eventId: `thread:${msg.thread.id}`,
+              reason: refusal,
+            });
+            continue;
+          }
           if (!existsSync(p)) {
             writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
             this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
@@ -2696,7 +4560,14 @@ export class VerdantMcpRuntime {
             pollRefused,
           );
         } else if (msg?.type === 'verdant/thread-event/1' && msg.event?.threadId) {
-          const thrPath = join(this.threadsDir, `${msg.event.threadId}.json`);
+          if (!isSafeThreadId(msg.event.threadId)) {
+            pollRefused.push({
+              eventId: msg.event.id || 'unknown',
+              reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.event.threadId)}"`,
+            });
+            continue;
+          }
+          const thrPath = this.threadJsonPath(msg.event.threadId);
           const threadRec = existsSync(thrPath)
             ? (JSON.parse(readFileSync(thrPath, 'utf8')) as UniversalThreadRecord)
             : undefined;
@@ -2808,6 +4679,11 @@ export class VerdantMcpRuntime {
         fetchImpl: this.fetchImpl,
         getIdentity: () => this.ensureInitialized(),
         getLocalIpnsName: async () => this.getLocalMailboxIpnsName(),
+        isAuthorizedPeerKey: async (peer, signedBy) => {
+          if (!signedBy || typeof signedBy !== 'string') return false;
+          if (this.getRevokedHelperPrismIds().has(peer)) return false;
+          return signedBy === peer;
+        },
         publishProfileToIpns: async (profile, opts) => {
           const id = await this.ensureInitialized();
           await this.publishRelayPayloadToPublicIpns(
@@ -2840,15 +4716,29 @@ export class VerdantMcpRuntime {
             (msg.type === 'verdant/thread-created/1' ||
               msg.type === 'verdant/thread-updated/1' ||
               msg.type === 'verdant/thread-snapshot/1') &&
-            msg.thread?.id
+            msg.thread?.id &&
+            isSafeThreadId(msg.thread.id)
           ) {
-            writeFileSync(
-              join(this.threadsDir, `${msg.thread.id}.json`),
-              `${JSON.stringify(msg.thread, null, 2)}\n`,
+            const p = this.threadJsonPath(msg.thread.id);
+            const held = existsSync(p)
+              ? (JSON.parse(readFileSync(p, 'utf8')) as UniversalThreadRecord)
+              : undefined;
+            const candidateSender =
+              held?.participants.find((part) => part.kind === 'human')?.prismId ??
+              msg.thread.participants[0]?.prismId ??
+              '';
+            const refusal = threadRecordRefusal(
+              held,
+              msg.thread,
+              candidateSender,
+              this.getRevokedHelperPrismIds(),
             );
-            this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
-            await this.ingestGovernanceEvents(msg.thread, msg.governanceEvents, new Map(), []);
-          } else if (msg.type === 'verdant/thread-event/1' && msg.event?.threadId) {
+            if (!refusal) {
+              writeFileSync(p, `${JSON.stringify(msg.thread, null, 2)}\n`);
+              this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
+              await this.ingestGovernanceEvents(msg.thread, msg.governanceEvents, new Map(), []);
+            }
+          } else if (msg.type === 'verdant/thread-event/1' && msg.event?.threadId && isSafeThreadId(msg.event.threadId)) {
             const threadRec = this.readThread(msg.event.threadId) ?? undefined;
             const verdict = await verifyStitchThreadEvent({
               event: msg.event,

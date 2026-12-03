@@ -18,8 +18,15 @@ import { execSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
+import { type SignedTransportRoute } from '../src/engine/verdantGatewayRegistry';
 import { parseLiveBundleManifest } from '../src/engine/verdantLiveUpdater';
-import { verifyCidV1RawBytes } from '../src/engine/verdantOpenTransport';
+import {
+  getRouteCooldownRemainingMs,
+  markRouteOpaqueNetworkError,
+  markRouteRateLimited,
+  unpackAndVerifyCarV1,
+  verifyCidV1RawBytes,
+} from '../src/engine/verdantOpenTransport';
 import {
   createReleasePin,
   summarizeReleaseDeployment,
@@ -62,6 +69,264 @@ export const RELEASE_GENERATED_PATHS: readonly string[] = ['app/session.json'];
 
 /** Public discovery URL of the mirror's Pages site (user discovery only, never a work path). */
 export const MIRROR_PAGES_URL = 'https://afflom.github.io/VerdantUI/';
+
+export interface IpfsGatewayRouteOutcome {
+  readonly routeId: string;
+  readonly url: string;
+  readonly failureDomain: string;
+  readonly mode: 'raw' | 'car' | 'none';
+  readonly outcome: 'verified' | 'cooldown' | 'http-error' | 'digest-mismatch' | 'car-invalid' | 'network-error';
+  readonly status?: number;
+  readonly cooldownRemainingMs?: number;
+  readonly error?: string;
+}
+
+export interface IpfsGatewayProbeResult {
+  readonly state: 'verified' | 'degraded' | 'failed';
+  readonly verifiedCount: number;
+  readonly minVerifiedRoutes: number;
+  readonly routeOutcomes: readonly IpfsGatewayRouteOutcome[];
+  readonly reason: string;
+}
+
+function canonicalProbeFailureDomain(
+  route: SignedTransportRoute,
+  byId: ReadonlyMap<string, SignedTransportRoute>,
+): string {
+  let target = route;
+  const visited = new Set<string>();
+  while (target.aliasOf && !visited.has(target.id)) {
+    visited.add(target.id);
+    const next = byId.get(target.aliasOf);
+    if (!next) break;
+    target = next;
+  }
+  if (typeof target.failureDomain === 'string' && target.failureDomain.trim()) {
+    return target.failureDomain.trim().toLowerCase();
+  }
+  if (typeof target.operator === 'string' && target.operator.trim()) {
+    return `operator:${target.operator.trim().toLowerCase()}`;
+  }
+  try {
+    return `host:${new URL(target.url).hostname.toLowerCase()}`;
+  } catch {
+    return `raw:${target.url.trim().replace(/\/+$/, '').toLowerCase()}`;
+  }
+}
+
+/**
+ * Multi-host trustless-gateway smoke-boot probe (`sp-ipfs-gateway-multi-host-probe` r2 + `NS-PROBE-CAR-ONLY`):
+ *  - Loads authorized, policy-allowed `trustless-gateway` routes and `ipfsGatewayVerificationPolicy.minVerifiedRoutes`
+ *    strictly from the signed `model/verdant-bootstrap.json` manifest (zero hardcoded host literals or quorum overrides).
+ *  - Probes `block:read` routes via `?format=raw` (`verifyCidV1RawBytes`) and `car:read`-only routes via
+ *    `?format=car` (`unpackAndVerifyCarV1` + explicit `rootCid` presence check).
+ *  - Respects per-host `throttleScope` cooldowns (`Retry-After` on 429/503; bounded exponential backoff on opaque errors).
+ *  - Returns `'verified'` iff distinct verified failure domains >= `minVerifiedRoutes`, `'degraded'` iff >= 1,
+ *    and `'failed'` iff 0 (or if manifest policy / route cardinality violates quorum).
+ */
+export async function probeIpfsGatewayRoutes(params: {
+  readonly rootCid: string;
+  readonly cwd?: string;
+  readonly manifest?: {
+    readonly transportRoutes?: readonly SignedTransportRoute[];
+    readonly ipfsGatewayVerificationPolicy?: { readonly minVerifiedRoutes?: unknown };
+  };
+  readonly filterGatewayUrl?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly nowMs?: number;
+  readonly timeoutMs?: number;
+}): Promise<IpfsGatewayProbeResult> {
+  const cwd = resolve(params.cwd ?? process.cwd());
+  let manifest = params.manifest;
+  if (!manifest) {
+    const manifestPath = join(cwd, 'model', 'verdant-bootstrap.json');
+    if (!existsSync(manifestPath)) {
+      return {
+        state: 'failed',
+        verifiedCount: 0,
+        minVerifiedRoutes: 0,
+        routeOutcomes: [],
+        reason: `refused: missing signed bootstrap manifest at ${manifestPath}`,
+      };
+    }
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      readonly transportRoutes?: readonly SignedTransportRoute[];
+      readonly ipfsGatewayVerificationPolicy?: { readonly minVerifiedRoutes?: unknown };
+    };
+  }
+
+  const minRaw = manifest.ipfsGatewayVerificationPolicy?.minVerifiedRoutes;
+  if (typeof minRaw !== 'number' || !Number.isInteger(minRaw) || minRaw < 2) {
+    return {
+      state: 'failed',
+      verifiedCount: 0,
+      minVerifiedRoutes: typeof minRaw === 'number' ? minRaw : 0,
+      routeOutcomes: [],
+      reason: 'refused: signed manifest missing valid ipfsGatewayVerificationPolicy.minVerifiedRoutes (>= 2)',
+    };
+  }
+  const minVerifiedRoutes = minRaw;
+
+  const allRoutes = Array.isArray(manifest.transportRoutes) ? manifest.transportRoutes : [];
+  const byId = new Map(allRoutes.map((r) => [r.id, r]));
+  const normalizedFilter = params.filterGatewayUrl?.trim().replace(/\/+$/, '');
+  const candidateRoutes = allRoutes.filter((r) => {
+    if (r.kind !== 'trustless-gateway' || r.authorized !== true || r.policyAllowed !== true) return false;
+    if (!Array.isArray(r.operations) || (!r.operations.includes('block:read') && !r.operations.includes('car:read'))) {
+      return false;
+    }
+    if (normalizedFilter && r.url.trim().replace(/\/+$/, '') !== normalizedFilter) return false;
+    return true;
+  });
+
+  const candidateDomains = new Set(candidateRoutes.map((r) => canonicalProbeFailureDomain(r, byId)));
+  if (candidateDomains.size < minVerifiedRoutes) {
+    return {
+      state: 'failed',
+      verifiedCount: 0,
+      minVerifiedRoutes,
+      routeOutcomes: [],
+      reason: `refused: ipfs-gateway quorum requires >= ${minVerifiedRoutes} distinct authorized trustless-gateway failure domains (found ${candidateDomains.size})`,
+    };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const fetchFn = params.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const timeoutMs = params.timeoutMs ?? 8_000;
+  const routeOutcomes: IpfsGatewayRouteOutcome[] = [];
+  const verifiedDomains = new Set<string>();
+
+  for (const route of candidateRoutes) {
+    const failureDomain = canonicalProbeFailureDomain(route, byId);
+    const remainingCooldown = getRouteCooldownRemainingMs(route.url, route.throttleScope, nowMs);
+    if (remainingCooldown > 0) {
+      routeOutcomes.push({
+        routeId: route.id,
+        url: route.url,
+        failureDomain,
+        mode: 'none',
+        outcome: 'cooldown',
+        cooldownRemainingMs: remainingCooldown,
+      });
+      continue;
+    }
+
+    const base = route.url.trim().replace(/\/+$/, '');
+    const mode: 'raw' | 'car' = route.operations.includes('block:read') ? 'raw' : 'car';
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const targetUrl =
+        mode === 'raw'
+          ? `${base}/ipfs/${encodeURIComponent(params.rootCid)}?format=raw`
+          : `${base}/ipfs/${encodeURIComponent(params.rootCid)}?format=car`;
+      const resp = await fetchFn(targetUrl, {
+        headers: { Accept: mode === 'raw' ? 'application/vnd.ipld.raw' : 'application/vnd.ipld.car' },
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) {
+        if (resp.status === 429 || resp.status === 503) {
+          markRouteRateLimited(route.url, resp.headers.get('retry-after'), nowMs, {
+            throttleScope: route.throttleScope,
+          });
+        }
+        routeOutcomes.push({
+          routeId: route.id,
+          url: route.url,
+          failureDomain,
+          mode,
+          outcome: 'http-error',
+          status: resp.status,
+          error: `HTTP ${resp.status}`,
+        });
+        continue;
+      }
+
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      if (mode === 'raw') {
+        const valid = await verifyCidV1RawBytes(params.rootCid, bytes);
+        if (valid) {
+          verifiedDomains.add(failureDomain);
+          routeOutcomes.push({
+            routeId: route.id,
+            url: route.url,
+            failureDomain,
+            mode,
+            outcome: 'verified',
+            status: resp.status,
+          });
+        } else {
+          routeOutcomes.push({
+            routeId: route.id,
+            url: route.url,
+            failureDomain,
+            mode,
+            outcome: 'digest-mismatch',
+            status: resp.status,
+            error: 'CIDv1 digest verification failed',
+          });
+        }
+      } else {
+        try {
+          const blocks = await unpackAndVerifyCarV1(bytes);
+          const rootBlock = blocks.find((b) => b.cid === params.rootCid);
+          if (!rootBlock || !(await verifyCidV1RawBytes(params.rootCid, rootBlock.bytes))) {
+            routeOutcomes.push({
+              routeId: route.id,
+              url: route.url,
+              failureDomain,
+              mode,
+              outcome: 'car-invalid',
+              status: resp.status,
+              error: `CAR archive missing verified root block ${params.rootCid}`,
+            });
+          } else {
+            verifiedDomains.add(failureDomain);
+            routeOutcomes.push({
+              routeId: route.id,
+              url: route.url,
+              failureDomain,
+              mode,
+              outcome: 'verified',
+              status: resp.status,
+            });
+          }
+        } catch (carErr) {
+          routeOutcomes.push({
+            routeId: route.id,
+            url: route.url,
+            failureDomain,
+            mode,
+            outcome: 'car-invalid',
+            status: resp.status,
+            error: carErr instanceof Error ? carErr.message : String(carErr),
+          });
+        }
+      }
+    } catch (err) {
+      markRouteOpaqueNetworkError(route.url, { throttleScope: route.throttleScope, nowMs });
+      routeOutcomes.push({
+        routeId: route.id,
+        url: route.url,
+        failureDomain,
+        mode,
+        outcome: 'network-error',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const verifiedCount = verifiedDomains.size;
+  const state: IpfsGatewayProbeResult['state'] =
+    verifiedCount >= minVerifiedRoutes ? 'verified' : verifiedCount >= 1 ? 'degraded' : 'failed';
+  const summaryParts = routeOutcomes.map(
+    (r) => `${r.routeId}:${r.mode}:${r.outcome}${r.status ? `(${r.status})` : ''}`,
+  );
+  const reason = `ipfs-gateway quorum ${verifiedCount}/${minVerifiedRoutes} [${summaryParts.join(', ')}]`;
+  return { state, verifiedCount, minVerifiedRoutes, routeOutcomes, reason };
+}
 
 export function dirtyPaths(cwd: string): string[] {
   return execSync('git status --porcelain', { cwd, encoding: 'utf8' })
@@ -377,47 +642,17 @@ async function runCli(): Promise<void> {
       if (!blankFrameCar?.rootCid) {
         pushReceipt(target, 1, 'failed', 'dist/verdant-frame-cid.json missing');
       } else {
-        // Real Deploy smoke-boot gate: NEVER report verified until a live Trustless Gateway
-        // GET /ipfs/<rootCid>?format=raw returns 200 and passes CIDv1 cryptographic verification!
-        const gwBase = (argVal('--ipfs-gateway') ?? 'https://trustless-gateway.link').replace(/\/+$/, '');
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 8_000);
-          try {
-            const resp = await fetch(
-              `${gwBase}/ipfs/${encodeURIComponent(blankFrameCar.rootCid)}?format=raw`,
-              {
-                headers: { Accept: 'application/vnd.ipld.raw' },
-                signal: ctrl.signal,
-              },
-            );
-            if (!resp.ok) {
-              pushReceipt(
-                target,
-                1,
-                'failed',
-                `smoke-boot probe ${gwBase}/ipfs/${blankFrameCar.rootCid} returned HTTP ${resp.status}`,
-              );
-            } else {
-              const bytes = new Uint8Array(await resp.arrayBuffer());
-              const valid = await verifyCidV1RawBytes(blankFrameCar.rootCid, bytes);
-              if (valid) {
-                pushReceipt(target, 1, 'verified');
-              } else {
-                pushReceipt(target, 1, 'failed', 'smoke-boot CIDv1 digest verification failed');
-              }
-            }
-          } finally {
-            clearTimeout(timer);
-          }
-        } catch (err) {
-          pushReceipt(
-            target,
-            1,
-            'failed',
-            `smoke-boot probe ${gwBase} failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
+        const probe = await probeIpfsGatewayRoutes({
+          rootCid: blankFrameCar.rootCid,
+          cwd,
+          ...(argVal('--ipfs-gateway') ? { filterGatewayUrl: argVal('--ipfs-gateway') } : {}),
+        });
+        pushReceipt(
+          target,
+          1,
+          probe.state,
+          probe.state === 'verified' ? undefined : probe.reason,
+        );
       }
     } else {
       // live-browser-peers, live-mcp-peers, archive-tier: verified local custody release pin staged

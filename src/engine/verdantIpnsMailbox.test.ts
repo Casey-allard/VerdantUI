@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createPrismIdentity } from './stitchKernelCustody';
-import { VerdantIpnsMailboxClient } from './verdantIpnsMailbox';
+import {
+  VerdantIpnsMailboxClient,
+  fetchPartRecord,
+} from './verdantIpnsMailbox';
+import { resetGatewayCooldowns } from './verdantOpenTransport';
 
 describe('VerdantIpnsMailboxClient (browser + MCP public-IPFS IPNS V2 + prev catch-up)', () => {
   it('publishes seq 1 -> seq 2 with automatic V2-only prev archiving, and lets an offline reader recover both messages chronologically', async () => {
@@ -82,8 +86,8 @@ import assertCdn from 'node:assert/strict';
 import { ipnsRecordReadUrl, IPNS_READ_VIA_BROWSER, IPNS_READ_VIA_HOST } from './verdantGatewayRegistry';
 
 describeCdn('IPNS record reads keep browser and host CDN cache entries apart', () => {
-  itCdn('browsers read under ?via=verdantui and hosts under ?via=verdant-mcp, never the bare path', () => {
-    const name = 'k51qzi5uqu5dmag1xnnr4gpjd1088o4ykdbah59o3pk8jxzz5j6tznokuzkiun';
+  itCdn('browsers read under ?via=verdantui and hosts under ?via=verdant-mcp, never the bare path', async () => {
+    const { ipnsName: name } = await guardKeypair();
     assertCdn.equal(
       ipnsRecordReadUrl('https://delegated-ipfs.dev/', name),
       `https://delegated-ipfs.dev/routing/v1/ipns/${name}?via=${IPNS_READ_VIA_BROWSER}`,
@@ -127,8 +131,9 @@ describeCdn('lastSeqByPeer guard: an unfinished prev walk is resumed, never skip
       fetchImpl: mockFetch,
       initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: kp, sequence: 0 },
     });
+    const threadId = `thr-${kp.ipnsName.slice(4, 16)}`;
     for (let i = 1; i <= 6; i += 1) {
-      await publisher.publishEnvelope(sender, { destinationKeyId: 'thr-ea625339b348', payload: { i } });
+      await publisher.publishEnvelope(sender, { destinationKeyId: threadId, payload: { i } });
     }
     const reader = new GuardClient({ routingUrl: 'https://mock-ipns.test', fetchImpl: mockFetch });
     // Envelopes 6 and 5 are read, then the part holding envelope 4 fails once.
@@ -235,5 +240,42 @@ describeCdn('lastSeqByPeer guard: an unfinished prev walk is resumed, never skip
     const prev = (p2.envelope.payload as { prev?: { seq?: number; id?: string } }).prev;
     assert.equal(prev?.seq, p1.seq);
     assert.equal(prev?.id, p1.envelope.id);
+  });
+
+  it('SH-2: fetchPartRecord aborts without &r= retry on HTTP 429 and skips subsequent fetches during cooldown', async () => {
+    resetGatewayCooldowns();
+    try {
+      let requests = 0;
+      const mockFetch = (async () => {
+        requests += 1;
+        return new Response('Too Many Requests', {
+          status: 429,
+          headers: { 'Retry-After': '120' },
+        });
+      }) as unknown as typeof fetch;
+
+      const t0 = 1_700_000_000_000;
+      const res1 = await fetchPartRecord(
+        'https://cooldown-part.example',
+        'k51qzi5uqu5examplepart',
+        mockFetch,
+        IPNS_READ_VIA_BROWSER,
+        t0,
+      );
+      assert.equal(res1, null);
+      assert.equal(requests, 1, 'HTTP 429 must immediately stop without issuing the &r= cache-bust retry');
+
+      const res2 = await fetchPartRecord(
+        'https://cooldown-part.example',
+        'k51qzi5uqu5examplepart',
+        mockFetch,
+        IPNS_READ_VIA_BROWSER,
+        t0 + 30_000,
+      );
+      assert.equal(res2, null);
+      assert.equal(requests, 1, 'subsequent fetch within Retry-After window must issue 0 requests');
+    } finally {
+      resetGatewayCooldowns();
+    }
   });
 });

@@ -19,15 +19,61 @@
  *     prove that a referenced release root CID is publicly retrievable or boots (verified separately).
  */
 
+import bundledBootstrapManifest from '../../model/verdant-bootstrap.json';
 import {
   parseLiveBundleManifest,
   type LiveBundleManifest,
 } from './verdantLiveUpdater';
 import {
+  clearGatewayCooldown,
+  computeModeledBackoffWithJitterMs,
+  DEFAULT_GATEWAY_429_COOLDOWN_MS,
+  DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS,
   deriveEd25519IpnsName,
+  getGatewayCooldownRemainingMs,
+  getRouteCooldownRemainingMs,
+  getScopePolicyDenialReason,
+  isGatewayRateLimited,
+  isScopePolicyDenied,
+  markGatewayRateLimited,
+  markRouteOpaqueNetworkError,
+  markRouteRateLimited,
+  markScopePolicyDenied,
+  MAX_GATEWAY_COOLDOWN_MS,
+  MAX_OPAQUE_NETWORK_COOLDOWN_MS,
+  parseGatewayRetryAfterMs,
+  resetGatewayCooldowns,
+  TransportFailureError,
   verifyAndDecodeIpnsV2Record,
+  type TransportFailureDetail,
+  type TransportFailureStage,
+  type TransportOperationName,
   type VerifiedIpnsV2Record,
 } from './verdantOpenTransport';
+
+export {
+  clearGatewayCooldown,
+  computeModeledBackoffWithJitterMs,
+  DEFAULT_GATEWAY_429_COOLDOWN_MS,
+  DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS,
+  getGatewayCooldownRemainingMs,
+  getRouteCooldownRemainingMs,
+  getScopePolicyDenialReason,
+  isGatewayRateLimited,
+  isScopePolicyDenied,
+  markGatewayRateLimited,
+  markRouteOpaqueNetworkError,
+  markRouteRateLimited,
+  markScopePolicyDenied,
+  MAX_GATEWAY_COOLDOWN_MS,
+  MAX_OPAQUE_NETWORK_COOLDOWN_MS,
+  parseGatewayRetryAfterMs,
+  resetGatewayCooldowns,
+  TransportFailureError,
+  type TransportFailureDetail,
+  type TransportFailureStage,
+  type TransportOperationName,
+};
 
 /** RFC 8032 section 7.1, TEST 1 public key: a published test vector, owned by no participant. */
 const RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
@@ -35,6 +81,347 @@ const RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
 );
 
 export type GatewayKind = 'app-site' | 'trustless-gateway' | 'delegated-routing';
+export type TransportRouteKind = GatewayKind | 'open-mailbox' | 'direct-peer';
+export type TransportCapability =
+  | 'ipns:write'
+  | 'ipns:read'
+  | 'car:read'
+  | 'block:read'
+  | 'providers:read'
+  | 'mailbox:post'
+  | 'direct:deliver';
+
+export interface SignedTransportRoute {
+  readonly id: string;
+  readonly label?: string;
+  readonly url: string;
+  readonly kind: TransportRouteKind;
+  readonly operations: readonly TransportCapability[];
+  readonly failureDomain?: string;
+  readonly throttleScope?: string;
+  readonly operator?: string;
+  readonly evidencedWrite?: boolean;
+  readonly authorized?: boolean;
+  readonly policyAllowed?: boolean;
+  readonly aliasOf?: string;
+}
+
+export const GATEWAY_SEND_DECISION_SCHEMA = 'verdant/contribution/gateway-send-decision/2' as const;
+export const DEFAULT_MIN_INDEPENDENT_WRITERS = 2;
+
+export type GatewayReleaseDecision = 'eligible' | 'refuseSingleWriter';
+export type GatewayRouteDecision = 'deny' | 'eligible' | 'skip';
+export type GatewaySendDecision =
+  | 'deny'
+  | 'holdForAudience'
+  | 'complete'
+  | 'waitForClaim'
+  | 'awaitRecipientReceipts'
+  | 'reconcileHead'
+  | 'retryDependencies'
+  | 'requestMailboxPublication'
+  | 'keepQueued';
+
+export type GatewayDirectRecipientDecision =
+  | 'deny'
+  | 'holdForAudience'
+  | 'settled'
+  | 'waitForDirectClaim'
+  | 'awaitVerifiedReceipt'
+  | 'claimDirectRecipient'
+  | 'keepPending';
+
+export type GatewayMailboxDecision =
+  | 'waitForMailbox'
+  | 'commitCheckpointAndRelease'
+  | 'reprepareSameEventUnderReservation'
+  | 'retryIdenticalRecordUnderReservation'
+  | 'keepReservationAndReconcile'
+  | 'publishReservedRecord'
+  | 'prepareReservedRecord'
+  | 'reserveAndReadVerifiedParent';
+
+export interface GatewaySendFacts {
+  readonly scopeDenied?: boolean;
+  readonly audienceChanged?: boolean;
+  readonly allRecipientReceipts?: boolean;
+  readonly claimHeldElsewhere?: boolean;
+  readonly matchingHeadVerified?: boolean;
+  readonly headOutcomeUnknown?: boolean;
+  readonly writerReady?: boolean;
+  readonly dependencyMissing?: boolean;
+}
+
+export interface GatewayDirectRecipientFacts {
+  readonly scopeDenied?: boolean;
+  readonly audienceChanged?: boolean;
+  readonly outsideOriginalAudience?: boolean;
+  readonly verifiedReceipt?: boolean;
+  readonly directClaimHeldElsewhere?: boolean;
+  readonly transportAccepted?: boolean;
+  readonly receiptWaitActive?: boolean;
+  readonly routeAuthorized?: boolean;
+  readonly routeCapable?: boolean;
+  readonly routeReachable?: boolean;
+  readonly cooldownElapsed?: boolean;
+}
+
+export interface GatewayMailboxFacts {
+  readonly otherEventReserved?: boolean;
+  readonly verifiedCommittedRecord?: boolean;
+  readonly verifiedSafeCurrentParent?: boolean;
+  readonly priorAttemptFenced?: boolean;
+  readonly reservedRecordSuperseded?: boolean;
+  readonly outcomeUnknown?: boolean;
+  readonly sameReservedRecord?: boolean;
+  readonly reservationOwned?: boolean;
+  readonly preparedBytesPersisted?: boolean;
+}
+
+/** First-match decision evaluator for `verdant/contribution/gateway-send-decision/2` (`release`). */
+export function evaluateGatewayReleaseDecision(facts: {
+  readonly independentWritersSufficient: boolean;
+}): GatewayReleaseDecision {
+  return facts.independentWritersSufficient ? 'eligible' : 'refuseSingleWriter';
+}
+
+/** First-match decision evaluator for `verdant/contribution/gateway-send-decision/2` (`route`). */
+export function evaluateGatewayRouteDecision(facts: {
+  readonly scopeDenied: boolean;
+  readonly routeAuthorized: boolean;
+  readonly operationSupported: boolean;
+  readonly cooldownElapsed: boolean;
+}): GatewayRouteDecision {
+  if (facts.scopeDenied) return 'deny';
+  if (facts.routeAuthorized && facts.operationSupported && facts.cooldownElapsed) return 'eligible';
+  return 'skip';
+}
+
+/** First-match decision evaluator for `verdant/contribution/gateway-send-decision/2` (`send`). */
+export function evaluateGatewaySendDecision(facts: GatewaySendFacts): GatewaySendDecision {
+  if (facts.scopeDenied) return 'deny';
+  if (facts.audienceChanged) return 'holdForAudience';
+  if (facts.allRecipientReceipts) return 'complete';
+  if (facts.claimHeldElsewhere) return 'waitForClaim';
+  if (facts.matchingHeadVerified) return 'awaitRecipientReceipts';
+  if (facts.headOutcomeUnknown) return 'reconcileHead';
+  if (facts.writerReady && facts.dependencyMissing) return 'retryDependencies';
+  if (facts.writerReady) return 'requestMailboxPublication';
+  return 'keepQueued';
+}
+
+/** First-match decision evaluator for `verdant/contribution/gateway-send-decision/2` (`directRecipient`). */
+export function evaluateGatewayDirectRecipientDecision(
+  facts: GatewayDirectRecipientFacts,
+): GatewayDirectRecipientDecision {
+  if (facts.scopeDenied) return 'deny';
+  if (facts.audienceChanged) return 'holdForAudience';
+  if (facts.outsideOriginalAudience) return 'deny';
+  if (facts.verifiedReceipt) return 'settled';
+  if (facts.directClaimHeldElsewhere) return 'waitForDirectClaim';
+  if (facts.transportAccepted && facts.receiptWaitActive) return 'awaitVerifiedReceipt';
+  if (
+    facts.routeAuthorized &&
+    facts.routeCapable &&
+    facts.routeReachable &&
+    facts.cooldownElapsed
+  ) {
+    return 'claimDirectRecipient';
+  }
+  return 'keepPending';
+}
+
+/** First-match decision evaluator for `verdant/contribution/gateway-send-decision/2` (`mailbox`). */
+export function evaluateGatewayMailboxDecision(facts: GatewayMailboxFacts): GatewayMailboxDecision {
+  if (facts.otherEventReserved) return 'waitForMailbox';
+  if (facts.verifiedCommittedRecord) return 'commitCheckpointAndRelease';
+  if (
+    facts.verifiedSafeCurrentParent &&
+    facts.priorAttemptFenced &&
+    facts.reservedRecordSuperseded
+  ) {
+    return 'reprepareSameEventUnderReservation';
+  }
+  if (
+    facts.outcomeUnknown &&
+    facts.verifiedSafeCurrentParent &&
+    facts.sameReservedRecord
+  ) {
+    return 'retryIdenticalRecordUnderReservation';
+  }
+  if (facts.outcomeUnknown) return 'keepReservationAndReconcile';
+  if (facts.reservationOwned && facts.preparedBytesPersisted) return 'publishReservedRecord';
+  if (facts.reservationOwned) return 'prepareReservedRecord';
+  return 'reserveAndReadVerifiedParent';
+}
+
+export function normalizeTransportRouteUrl(rawUrl: string): string {
+  return rawUrl.trim().replace(/\/+$/, '');
+}
+
+function canonicalFailureDomainForRoute(
+  route: SignedTransportRoute,
+  byId: Map<string, SignedTransportRoute>,
+): string {
+  let target = route;
+  const visited = new Set<string>();
+  while (target.aliasOf && !visited.has(target.id)) {
+    visited.add(target.id);
+    const next = byId.get(target.aliasOf);
+    if (!next) break;
+    target = next;
+  }
+  if (typeof target.failureDomain === 'string' && target.failureDomain.trim()) {
+    return target.failureDomain.trim().toLowerCase();
+  }
+  if (typeof target.operator === 'string' && target.operator.trim()) {
+    return `operator:${target.operator.trim().toLowerCase()}`;
+  }
+  try {
+    return `host:${new URL(target.url).hostname.toLowerCase()}`;
+  } catch {
+    return `raw:${normalizeTransportRouteUrl(target.url).toLowerCase()}`;
+  }
+}
+
+export interface ReleaseWriterQualificationResult {
+  readonly ok: boolean;
+  readonly decision: GatewayReleaseDecision;
+  readonly code?: 'ERR_SINGLE_HOST_DEPENDENCY';
+  readonly reason?: string;
+  readonly minIndependentWriters: number;
+  readonly distinctFailureDomains: readonly string[];
+  readonly qualifiedWriters: readonly SignedTransportRoute[];
+  readonly readOnlyOrUncapableCount: number;
+  readonly aliasCollapsedCount: number;
+}
+
+/**
+ * NS-1 release/config qualification: counts distinct evidenced failure domains among
+ * authorized IPNS record writers. Read-only gateways, un-evidenced GET mirrors, and
+ * same-domain aliases contribute 0 extra writers; `< min` refuses with `ERR_SINGLE_HOST_DEPENDENCY`.
+ */
+export function qualifyReleaseIpnsWriters(
+  routes: readonly SignedTransportRoute[],
+  opts?: { readonly minIndependentWriters?: number },
+): ReleaseWriterQualificationResult {
+  const minIndependentWriters = Math.max(2, opts?.minIndependentWriters ?? DEFAULT_MIN_INDEPENDENT_WRITERS);
+  const byId = new Map(routes.map((r) => [r.id, r]));
+  const distinctDomains = new Set<string>();
+  const qualifiedWriters: SignedTransportRoute[] = [];
+  let readOnlyOrUncapableCount = 0;
+  let aliasCollapsedCount = 0;
+
+  for (const r of routes) {
+    const canWriteIpns =
+      r.authorized !== false &&
+      r.policyAllowed !== false &&
+      (r.kind === 'delegated-routing' || r.kind === 'open-mailbox') &&
+      Array.isArray(r.operations) &&
+      r.operations.includes('ipns:write') &&
+      r.evidencedWrite === true;
+    if (!canWriteIpns) {
+      readOnlyOrUncapableCount += 1;
+      continue;
+    }
+    const domain = canonicalFailureDomainForRoute(r, byId);
+    if (distinctDomains.has(domain)) {
+      aliasCollapsedCount += 1;
+      continue;
+    }
+    distinctDomains.add(domain);
+    qualifiedWriters.push(r);
+  }
+
+  const distinctFailureDomains = Array.from(distinctDomains);
+  const decision = evaluateGatewayReleaseDecision({
+    independentWritersSufficient: distinctFailureDomains.length >= minIndependentWriters,
+  });
+  if (decision === 'refuseSingleWriter') {
+    return {
+      ok: false,
+      decision,
+      code: 'ERR_SINGLE_HOST_DEPENDENCY',
+      reason:
+        `refused ERR_SINGLE_HOST_DEPENDENCY: found ${distinctFailureDomains.length} independent authorized IPNS writer domain(s) ` +
+        `(need >= ${minIndependentWriters}; read-only/un-evidenced=${readOnlyOrUncapableCount}, same-domain aliases=${aliasCollapsedCount})`,
+      minIndependentWriters,
+      distinctFailureDomains,
+      qualifiedWriters,
+      readOnlyOrUncapableCount,
+      aliasCollapsedCount,
+    };
+  }
+  return {
+    ok: true,
+    decision,
+    minIndependentWriters,
+    distinctFailureDomains,
+    qualifiedWriters,
+    readOnlyOrUncapableCount,
+    aliasCollapsedCount,
+  };
+}
+
+export function selectEligibleIpnsWriters(
+  routes: readonly SignedTransportRoute[],
+  opts?: { readonly nowMs?: number; readonly operation?: TransportCapability },
+): {
+  readonly eligible: readonly SignedTransportRoute[];
+  readonly skipped: ReadonlyArray<{
+    readonly route: SignedTransportRoute;
+    readonly decision: 'deny' | 'skip';
+    readonly cooldownRemainingMs: number;
+    readonly reason: string;
+  }>;
+  readonly scopeDenied: boolean;
+} {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const op = opts?.operation ?? 'ipns:write';
+  const eligible: SignedTransportRoute[] = [];
+  const skipped: Array<{
+    readonly route: SignedTransportRoute;
+    readonly decision: 'deny' | 'skip';
+    readonly cooldownRemainingMs: number;
+    readonly reason: string;
+  }> = [];
+  let anyScopeDenied = false;
+
+  for (const route of routes) {
+    const scopeReason =
+      route.policyAllowed === false
+        ? 'policy-disabled'
+        : getScopePolicyDenialReason(route.url, route.throttleScope);
+    const scopeDenied = scopeReason !== null;
+    if (scopeDenied) anyScopeDenied = true;
+    const cooldownMs = getRouteCooldownRemainingMs(route.url, route.throttleScope, nowMs);
+    const decision = evaluateGatewayRouteDecision({
+      scopeDenied,
+      routeAuthorized: route.authorized !== false,
+      operationSupported:
+        Array.isArray(route.operations) &&
+        route.operations.includes(op) &&
+        (op !== 'ipns:write' || route.evidencedWrite !== false),
+      cooldownElapsed: cooldownMs <= 0,
+    });
+    if (decision === 'eligible') {
+      eligible.push(route);
+    } else {
+      skipped.push({
+        route,
+        decision,
+        cooldownRemainingMs: cooldownMs,
+        reason: scopeDenied
+          ? `scope denied (${scopeReason})`
+          : cooldownMs > 0
+            ? `cooldown active (${Math.ceil(cooldownMs / 1000)}s remaining)`
+            : 'unauthorized or unsupported operation',
+      });
+    }
+  }
+
+  return { eligible, skipped, scopeDenied: anyScopeDenied && eligible.length === 0 };
+}
 
 export interface VerdantGatewayEntry {
   readonly id: string;
@@ -112,43 +499,175 @@ export function ipnsHeadReadUrl(
   return `${ipnsRecordReadUrl(routingBase, ipnsName, via)}&w=${Math.floor(nowMs / IPNS_HEAD_WINDOW_MS)}`;
 }
 
-export const DEFAULT_VERDANT_GATEWAYS: readonly VerdantGatewayEntry[] = Object.freeze([
-  {
-    id: 'github-mirror',
-    label: 'Public Static Mirror',
-    url: 'https://afflom.github.io/VerdantUI/',
-    kind: 'app-site',
+function parseModelTransportRoutes(): readonly SignedTransportRoute[] {
+  const rawList = (bundledBootstrapManifest as { transportRoutes?: readonly SignedTransportRoute[] }).transportRoutes;
+  if (!Array.isArray(rawList)) return [];
+  return rawList.filter((r) => Boolean(r && typeof r.url === 'string' && r.url.trim()));
+}
+
+export const MODEL_TRANSPORT_ROUTES: readonly SignedTransportRoute[] = Object.freeze(parseModelTransportRoutes());
+
+export const DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL: string = (() => {
+  const firstWriter = MODEL_TRANSPORT_ROUTES.find(
+    (r) => r.kind === 'delegated-routing' && r.operations.includes('ipns:write'),
+  );
+  return normalizeTransportRouteUrl(firstWriter?.url ?? '');
+})();
+
+export const DEFAULT_BOOTSTRAP_TRUSTLESS_GATEWAY_URL: string = (() => {
+  const firstRead = MODEL_TRANSPORT_ROUTES.find((r) => r.kind === 'trustless-gateway');
+  return normalizeTransportRouteUrl(firstRead?.url ?? '');
+})();
+
+export const DEFAULT_VERDANT_GATEWAYS: readonly VerdantGatewayEntry[] = Object.freeze(
+  MODEL_TRANSPORT_ROUTES.filter(
+    (r): r is SignedTransportRoute & { readonly kind: GatewayKind } =>
+      r.kind === 'app-site' || r.kind === 'trustless-gateway' || r.kind === 'delegated-routing',
+  ).map((r) => ({
+    id: r.id,
+    label: r.label ?? r.id,
+    url: normalizeTransportRouteUrl(r.url),
+    kind: r.kind,
     builtIn: true,
-  },
-  {
-    id: 'delegated-ipfs',
-    label: 'Public Directory (delegated-ipfs.dev)',
-    url: 'https://delegated-ipfs.dev',
-    kind: 'delegated-routing',
-    builtIn: true,
-  },
-  {
-    id: 'dweb-link',
-    label: 'Public Gateway (dweb.link)',
-    url: 'https://dweb.link',
-    kind: 'trustless-gateway',
-    builtIn: true,
-  },
-  {
-    id: 'trustless-gateway',
-    label: 'Public Gateway (trustless-gateway.link)',
-    url: 'https://trustless-gateway.link',
-    kind: 'trustless-gateway',
-    builtIn: true,
-  },
-  {
-    id: 'inbrowser-link',
-    label: 'Public Gateway (inbrowser.link)',
-    url: 'https://inbrowser.link',
-    kind: 'trustless-gateway',
-    builtIn: true,
-  },
-]);
+  })),
+);
+
+export function resolveBootstrapIpnsWriteRoutes(customRoutes?: readonly (string | SignedTransportRoute)[]): readonly SignedTransportRoute[] {
+  const out: SignedTransportRoute[] = [];
+  const seen = new Set<string>();
+  const pushRoute = (r: SignedTransportRoute) => {
+    const key = normalizeTransportRouteUrl(r.url);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ ...r, url: key });
+  };
+  for (const item of customRoutes ?? []) {
+    if (typeof item === 'string') {
+      const clean = normalizeTransportRouteUrl(item);
+      if (!clean) continue;
+      let domain = clean;
+      try {
+        domain = `host:${new URL(clean).hostname.toLowerCase()}`;
+      } catch {
+        // keep clean string
+      }
+      pushRoute({
+        id: `custom-${out.length}`,
+        url: clean,
+        kind: 'delegated-routing',
+        operations: ['ipns:read', 'ipns:write'],
+        failureDomain: domain,
+        throttleScope: `scope:${domain}`,
+        evidencedWrite: true,
+        authorized: true,
+        policyAllowed: true,
+      });
+    } else if (item && typeof item.url === 'string') {
+      pushRoute(item);
+    }
+  }
+  for (const r of MODEL_TRANSPORT_ROUTES) {
+    if ((r.kind === 'delegated-routing' || r.kind === 'open-mailbox') && r.operations.includes('ipns:write')) {
+      pushRoute(r);
+    }
+  }
+  return out;
+}
+
+export interface ReleaseAppManifest {
+  readonly live?: string;
+  readonly mirrors?: readonly string[];
+  readonly repository?: string;
+  readonly distribution?: {
+    readonly liveUrl?: string;
+    readonly mirrors?: readonly string[];
+  };
+}
+
+let cachedReleaseModelMirrors: readonly VerdantGatewayEntry[] = [];
+
+/**
+ * Extracts app-site mirror gateway entries from a generated release manifest (`./app.json`),
+ * supporting both top-level `live`/`mirrors` (`verdant-ui/pages-app/2`) and `distribution`,
+ * while excluding non-app-site source `repository` URLs.
+ */
+export function resolveAppSiteMirrorsFromManifest(
+  manifest: ReleaseAppManifest | null | undefined,
+): readonly VerdantGatewayEntry[] {
+  if (!manifest) return [];
+  const repoKey =
+    typeof manifest.repository === 'string' && manifest.repository.trim()
+      ? manifest.repository.trim().replace(/\/+$/, '')
+      : null;
+  const rawUrls: string[] = [];
+  if (typeof manifest.live === 'string' && manifest.live.trim()) {
+    rawUrls.push(manifest.live.trim());
+  }
+  if (Array.isArray(manifest.mirrors)) {
+    for (const u of manifest.mirrors) {
+      if (typeof u === 'string' && u.trim()) rawUrls.push(u.trim());
+    }
+  }
+  if (typeof manifest.distribution?.liveUrl === 'string' && manifest.distribution.liveUrl.trim()) {
+    rawUrls.push(manifest.distribution.liveUrl.trim());
+  }
+  if (Array.isArray(manifest.distribution?.mirrors)) {
+    for (const u of manifest.distribution.mirrors) {
+      if (typeof u === 'string' && u.trim()) rawUrls.push(u.trim());
+    }
+  }
+  const seen = new Set<string>();
+  const entries: VerdantGatewayEntry[] = [];
+  for (const raw of rawUrls) {
+    try {
+      const normalized = normalizeGatewayUrl(raw);
+      const key = normalized.replace(/\/+$/, '');
+      if (repoKey && key === repoKey) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({
+        id: `release-mirror-${entries.length}`,
+        label: entries.length === 0 ? 'Public Static Mirror' : `Public Static Mirror (${entries.length + 1})`,
+        url: normalized,
+        kind: 'app-site',
+        builtIn: true,
+      });
+    } catch {
+      // Skip invalid URLs in manifest
+    }
+  }
+  return entries;
+}
+
+/**
+ * Normal gateway discovery entry point that loads `./app.json` (including offline-cached copies)
+ * and merges its declared app-site mirrors with the current page and built-in public gateways.
+ */
+export async function discoverGatewayEntriesFromAppManifest(options?: {
+  readonly fetchImpl?: typeof fetch;
+  readonly appManifestUrl?: string;
+  readonly pageHref?: string;
+}): Promise<readonly VerdantGatewayEntry[]> {
+  const fetchImpl = options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  const pageHref =
+    options?.pageHref ??
+    (typeof window !== 'undefined' && window.location?.href ? window.location.href : undefined);
+  const manifestUrl =
+    options?.appManifestUrl ?? (pageHref ? new URL('./app.json', pageHref).href : './app.json');
+  let manifest: ReleaseAppManifest | null = null;
+  if (fetchImpl) {
+    try {
+      const res = await fetchImpl(manifestUrl);
+      if (res.ok) {
+        manifest = (await res.json()) as ReleaseAppManifest;
+        cachedReleaseModelMirrors = resolveAppSiteMirrorsFromManifest(manifest);
+      }
+    } catch {
+      // Offline or unavailable manifest — preserve previously cached mirrors if any
+    }
+  }
+  return loadGatewayEntries({ releaseManifest: manifest, pageHref });
+}
 
 export function normalizeGatewayUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -160,22 +679,38 @@ export function normalizeGatewayUrl(raw: string): string {
   return parsed.href;
 }
 
-export function loadGatewayEntries(): readonly VerdantGatewayEntry[] {
-  const base: VerdantGatewayEntry[] = [...DEFAULT_VERDANT_GATEWAYS];
-  if (typeof window !== 'undefined' && window.location?.origin?.startsWith('http')) {
-    const host = window.location.hostname;
-    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
-    if (!isLoopback) {
-      const curUrl = new URL('./', window.location.href).href;
-      if (!base.some((g) => g.url.replace(/\/+$/, '') === curUrl.replace(/\/+$/, ''))) {
-        base.unshift({
-          id: 'current-site',
-          label: 'Current Site',
-          url: curUrl,
-          kind: 'app-site',
-          builtIn: true,
-        });
+export function loadGatewayEntries(options?: {
+  readonly releaseManifest?: ReleaseAppManifest | null;
+  readonly pageHref?: string;
+}): readonly VerdantGatewayEntry[] {
+  const releaseMirrors = options?.releaseManifest
+    ? resolveAppSiteMirrorsFromManifest(options.releaseManifest)
+    : cachedReleaseModelMirrors;
+  const base: VerdantGatewayEntry[] = [...releaseMirrors, ...DEFAULT_VERDANT_GATEWAYS];
+  const effectiveHref =
+    options?.pageHref ??
+    (typeof window !== 'undefined' && window.location?.href?.startsWith('http')
+      ? window.location.href
+      : undefined);
+  if (effectiveHref && effectiveHref.startsWith('http')) {
+    try {
+      const parsed = new URL(effectiveHref);
+      const host = parsed.hostname;
+      const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+      if (!isLoopback) {
+        const curUrl = new URL('./', parsed.href).href;
+        if (!base.some((g) => g.url.replace(/\/+$/, '') === curUrl.replace(/\/+$/, ''))) {
+          base.unshift({
+            id: 'current-site',
+            label: 'Current Site',
+            url: curUrl,
+            kind: 'app-site',
+            builtIn: true,
+          });
+        }
       }
+    } catch {
+      // Ignore malformed pageHref
     }
   }
   if (typeof localStorage === 'undefined') return base;
@@ -404,10 +939,18 @@ export async function raceGatewaysForNewestIpnsRecord(
     }
   }
 
-  // 2. Query all gateways concurrently (CORS-safe: Accept only, zero Cache-Control header)
+  // 2. Query all non-cooled-down gateways concurrently (CORS-safe: Accept only, zero Cache-Control header)
   await Promise.all(
     gateways.map(async (gw) => {
       const base = gw.url.replace(/\/+$/, '');
+      const cooldownMs = getGatewayCooldownRemainingMs(base);
+      if (cooldownMs > 0) {
+        refusedGateways.push({
+          url: base,
+          reason: `HTTP 429 cooldown active (${Math.ceil(cooldownMs / 1000)}s remaining)`,
+        });
+        return;
+      }
       const endpoint =
         gw.kind === 'trustless-gateway'
           ? `${base}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`
@@ -422,10 +965,19 @@ export async function raceGatewaysForNewestIpnsRecord(
           ...(ctrl ? { signal: ctrl.signal } : {}),
         });
         const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        if (res.status === 429) {
+          const recordedMs = markGatewayRateLimited(base, res.headers?.get?.('Retry-After') ?? null);
+          refusedGateways.push({
+            url: base,
+            reason: `HTTP 429 (cooldown ${Math.ceil(recordedMs / 1000)}s)`,
+          });
+          return;
+        }
         if (!res.ok) {
           refusedGateways.push({ url: base, reason: `HTTP ${res.status}` });
           return;
         }
+        clearGatewayCooldown(base);
         const bytes = new Uint8Array(await res.arrayBuffer());
         const decoded = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
         if (!decoded.ok || !decoded.value || !Number.isFinite(decoded.sequence)) {

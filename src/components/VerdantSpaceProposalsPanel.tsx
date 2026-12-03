@@ -49,9 +49,14 @@ const STATUS_LABEL: Record<SpaceProposal['status'], string> = {
 };
 
 /** A proposal's own discussion: comments and signed steps in order, with a reply box. */
-const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: string | undefined; readonly revisions: readonly { readonly number: number; readonly digest: string }[] }> = ({ proposalId, threadId, revisions }) => {
-  const client = getVerdantStitchSyncClient();
-  const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot());
+type ProposalsPanelStitchClient = Pick<
+  ReturnType<typeof getVerdantStitchSyncClient>,
+  'subscribe' | 'getSnapshot' | 'sendEvent'
+>;
+
+const ProposalDiscussion: FC<{ readonly proposalId: string; readonly threadId: string | undefined; readonly revisions: readonly { readonly number: number; readonly digest: string }[]; readonly stitchClient?: ProposalsPanelStitchClient }> = ({ proposalId, threadId, revisions, stitchClient }) => {
+  const client = stitchClient ?? getVerdantStitchSyncClient();
+  const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot(), () => client.getSnapshot());
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   // The revision the author is reading, fixed when the draft starts so a newer revision never
@@ -140,14 +145,18 @@ export interface InCardSignFeedback {
 export interface VerdantSpaceProposalsPanelProps {
   readonly selectedProposalId?: string | null;
   readonly onSelectProposal?: (proposalId: string | null) => void;
+  readonly stitchClient?: ProposalsPanelStitchClient;
+  readonly rootGrantKeys?: ReadonlyArray<{ readonly publicKeyXY: readonly [string, string] }>;
 }
 
 export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = ({
   selectedProposalId,
   onSelectProposal,
+  stitchClient,
+  rootGrantKeys,
 }) => {
-  const client = getVerdantStitchSyncClient();
-  const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot());
+  const client = stitchClient ?? getVerdantStitchSyncClient();
+  const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot(), () => client.getSnapshot());
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
@@ -170,7 +179,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
         return e;
       }),
     );
-    const isRootKey = signedByKeys(releaseGrantKeys());
+    const isRootKey = signedByKeys(rootGrantKeys ?? releaseGrantKeys());
     const stewardship = foldStewardship(events, isRootKey);
     // Prism IDs seen signing with a release steward key (the viewer included, once it has signed).
     const roots = new Set(events.filter((e) => isRootKey(e)).map((e) => e.senderPrismId));
@@ -246,7 +255,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
       return;
     }
     const postEvents = res.event ? [...allEvents, res.event] : allEvents;
-    const isRootKey = signedByKeys(releaseGrantKeys());
+    const isRootKey = signedByKeys(rootGrantKeys ?? releaseGrantKeys());
     const postStewardship = foldStewardship(postEvents, isRootKey);
     const [after] = foldSpaceProposals(
       postEvents.filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === p.id),
@@ -308,6 +317,8 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
               const isSelected = activeSelectedId === p.id;
               const feedback = signFeedback[p.id];
               const passedGates = signState.gateStatuses.filter((g) => g.state === 'passed').length;
+              const signedByList = p.signedBy ?? [];
+              const signedByMe = Boolean(me && signedByList.includes(me));
               return (
                 <li
                   key={p.id}
@@ -341,9 +352,19 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                         )}
                       </p>
                     </div>
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                      {STATUS_LABEL[p.status]}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {signedByMe && (
+                        <span
+                          data-testid={`proposal-signed-by-you-${p.id}`}
+                          className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                        >
+                          <ShieldCheck className="h-3 w-3" /> Signed by you
+                        </span>
+                      )}
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                        {STATUS_LABEL[p.status]}
+                      </span>
+                    </div>
                   </div>
                   <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Agreement on the latest revision">
                     {p.refiners.map((r) => (
@@ -452,7 +473,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                         <CheckCircle2 className="h-3.5 w-3.5" /> Agree to revision {latest.number}
                       </button>
                     )}
-                    {isSteward && !(p.signedBy ?? []).includes(me!) && p.status !== 'withdrawn' && (
+                    {isSteward && !signedByMe && p.status !== 'withdrawn' && (
                       <button
                         type="button"
                         data-testid={`proposal-sign-${p.id}`}
@@ -464,8 +485,21 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                         <PenLine className="h-3.5 w-3.5" /> Sign as steward of {p.context}
                       </button>
                     )}
+                    {signedByMe && (
+                      <span
+                        data-testid={`proposal-signer-summary-${p.id}`}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                        Signed by you ({signedByList.length}: {signedByList.join(', ')})
+                      </span>
+                    )}
                     {p.status === 'promoted' && stewardship.thresholds[p.context] === undefined && (
-                      <span className="text-[11px] text-amber-700 dark:text-amber-300">No signing threshold is recorded for {p.context} yet.</span>
+                      <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                        {signedByMe
+                          ? `Go to Stewards → Record threshold for ${p.context} to finalize.`
+                          : `No signing threshold is recorded for ${p.context} yet.`}
+                      </span>
                     )}
                   </div>
                   {feedback && (
@@ -485,7 +519,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                     </p>
                   )}
                   <div onClick={(e) => e.stopPropagation()}>
-                    <ProposalDiscussion proposalId={p.id} threadId={threadId} revisions={p.revisions} />
+                    <ProposalDiscussion proposalId={p.id} threadId={threadId} revisions={p.revisions} stitchClient={stitchClient} />
                   </div>
                 </li>
               );

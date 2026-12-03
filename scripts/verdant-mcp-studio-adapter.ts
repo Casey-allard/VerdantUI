@@ -166,7 +166,7 @@ export interface EnqueuedForgeJob {
   readonly stage: string;
 }
 
-function writeJsonAtomic(filePath: string, value: unknown, mode?: number): void {
+export function writeJsonAtomic(filePath: string, value: unknown, mode?: number): void {
   const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, mode ? { mode } : undefined);
   renameSync(tmp, filePath);

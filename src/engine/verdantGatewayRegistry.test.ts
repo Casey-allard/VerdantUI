@@ -5,8 +5,11 @@ import { createPrismIdentity } from './stitchKernelCustody';
 import { createSignedEnvelopeV2 } from './verdantEnvelopeV2';
 import {
   DEFAULT_VERDANT_GATEWAYS,
+  discoverGatewayEntriesFromAppManifest,
+  resolveAppSiteMirrorsFromManifest,
   raceGatewaysForLatestBundle,
   raceGatewaysForNewestIpnsRecord,
+  resetGatewayCooldowns,
   type VerdantGatewayEntry,
 } from './verdantGatewayRegistry';
 import { VerdantIpnsMailboxClient } from './verdantIpnsMailbox';
@@ -43,7 +46,71 @@ describe('verdantGatewayRegistry — multi-gateway parallel discovery & Codex ad
       assert.notEqual(host, '127.0.0.1');
       assert.notEqual(host, 'localhost');
       assert.notEqual(host, '::1');
+      assert.ok(!gw.url.toLowerCase().includes('github.io'), 'no account-bound mirror URL in compiled defaults');
     }
+    const mirrors = resolveAppSiteMirrorsFromManifest({
+      distribution: {
+        liveUrl: 'https://mirror.example.org/app/',
+        mirrors: ['https://mirror.example.org/app/', 'https://backup.example.org/app/'],
+      },
+    });
+    assert.equal(mirrors.length, 2);
+    assert.equal(mirrors[0].kind, 'app-site');
+    assert.equal(mirrors[0].url, 'https://mirror.example.org/app/');
+    assert.equal(mirrors[1].url, 'https://backup.example.org/app/');
+  });
+
+  it('normal gateway discovery preserves declared mirrors on another origin/path and reads top-level live+mirrors from offline cached app.json', async () => {
+    // Case (1): page opened on another origin/path from its declared mirror
+    const case1Manifest = {
+      schema: 'verdant-ui/pages-app/2',
+      live: 'https://declared-mirror.example.net/VerdantUI/',
+      mirrors: [
+        'https://git-mirror.example.net/org/VerdantUI',
+        'https://declared-mirror.example.net/VerdantUI/',
+      ],
+      repository: 'https://git-mirror.example.net/org/VerdantUI',
+    };
+    const case1Fetch = (async (input: RequestInfo | URL) => {
+      assert.equal(String(input), 'https://alt-origin.example.org/preview/app.json');
+      return new Response(JSON.stringify(case1Manifest), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+    const case1Gateways = await discoverGatewayEntriesFromAppManifest({
+      fetchImpl: case1Fetch,
+      pageHref: 'https://alt-origin.example.org/preview/index.html',
+    });
+    const case1AppUrls = case1Gateways.filter((g) => g.kind === 'app-site').map((g) => g.url);
+    assert.deepEqual(case1AppUrls, [
+      'https://alt-origin.example.org/preview/',
+      'https://declared-mirror.example.net/VerdantUI/',
+    ]);
+
+    // Case (2): offline cached v0.18.29 app.json using top-level live (1) and mirrors (2)
+    const case2Manifest = {
+      schema: 'verdant-ui/pages-app/2',
+      version: '0.18.29',
+      repository: 'https://source.example.org/ns/VerdantUI',
+      live: 'https://pages.example.org/VerdantUI/',
+      mirrors: [
+        'https://source.example.org/ns/VerdantUI',
+        'https://pages.example.org/VerdantUI/',
+      ],
+    };
+    const case2Fetch = (async () =>
+      new Response(JSON.stringify(case2Manifest), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const case2Gateways = await discoverGatewayEntriesFromAppManifest({
+      fetchImpl: case2Fetch,
+      appManifestUrl: 'https://offline-cache.local/app.json',
+      pageHref: 'http://127.0.0.1:4173/',
+    });
+    const case2AppUrls = case2Gateways.filter((g) => g.kind === 'app-site').map((g) => g.url);
+    assert.deepEqual(case2AppUrls, ['https://pages.example.org/VerdantUI/']);
   });
 
   it('assertion 1 & signature bit-flip: discards 1-bit-flipped SignatureV2 + wrong signer, and picks valid seq=11 regardless of response order', async () => {
@@ -373,5 +440,59 @@ describe('verdantGatewayRegistry — multi-gateway parallel discovery & Codex ad
     assert.equal(res.probes.length, 2);
     assert.equal(res.freshest?.gatewayId, 'mirror-b');
     assert.equal(res.freshest?.rev, 'rev-new');
+  });
+
+  it('SH-2: raceGatewaysForNewestIpnsRecord marks HTTP 429 cooldown and skips cooled gateway on the next race', async () => {
+    resetGatewayCooldowns();
+    try {
+      const kp = await createEd25519IpnsKeypair();
+      const rec = await createSignedIpnsV2Record({
+        privateKeyJwk: kp.privateKeyJwk,
+        value: `/ipfs/${encodeIdentityCidV1(new TextEncoder().encode('hello-sh2'))}`,
+        sequence: 7,
+        ttlMs: 60_000,
+        v2Only: true,
+      });
+
+      const gw429 = {
+        url: 'https://cooldown-race-429.example',
+        kind: 'delegated-routing' as const,
+      };
+      const gwHealthy = {
+        url: 'https://healthy-race.example',
+        kind: 'trustless-gateway' as const,
+      };
+
+      const calls = { limited: 0, healthy: 0 };
+      const mockFetch = (async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.startsWith('https://cooldown-race-429.example')) {
+          calls.limited += 1;
+          return new Response('Too Many Requests', { status: 429, headers: { 'Retry-After': '300' } });
+        }
+        calls.healthy += 1;
+        return new Response(new Uint8Array(rec), {
+          status: 200,
+          headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
+        });
+      }) as unknown as typeof fetch;
+
+      const race1 = await raceGatewaysForNewestIpnsRecord(kp.ipnsName, [gw429, gwHealthy], {
+        fetchImpl: mockFetch,
+      });
+      assert.equal(race1.winner?.gatewayUrl, 'https://healthy-race.example');
+      assert.equal(race1.winner?.sequence, 7);
+      assert.equal(calls.limited, 1);
+
+      const race2 = await raceGatewaysForNewestIpnsRecord(kp.ipnsName, [gw429, gwHealthy], {
+        fetchImpl: mockFetch,
+      });
+      assert.equal(race2.winner?.gatewayUrl, 'https://healthy-race.example');
+      assert.equal(calls.limited, 1, 'cooled 429 gateway must be skipped on subsequent race');
+      const skippedProbe = race2.refusedGateways.find((r) => r.url === 'https://cooldown-race-429.example');
+      assert.match(skippedProbe?.reason ?? '', /429 cooldown/i);
+    } finally {
+      resetGatewayCooldowns();
+    }
   });
 });

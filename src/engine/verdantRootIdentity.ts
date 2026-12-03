@@ -14,7 +14,7 @@
  *     a replacement `prism:device-*` identity.
  */
 
-import { ipnsHeadReadUrl } from './verdantGatewayRegistry';
+import { DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL, ipnsHeadReadUrl } from './verdantGatewayRegistry';
 import {
   bootIdentity,
   deriveKeys,
@@ -302,7 +302,7 @@ async function discoverLegacyChainSigner(
     const fetchFn = opts?.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
     if (fetchFn) {
       try {
-        const base = (opts?.routingUrl || 'https://delegated-ipfs.dev').replace(/\/+$/, '');
+        const base = (opts?.routingUrl || DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL).replace(/\/+$/, '');
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => controller.abort(), 3_500) : null;
         try {

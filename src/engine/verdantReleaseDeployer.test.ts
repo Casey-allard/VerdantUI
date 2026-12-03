@@ -129,6 +129,34 @@ describe('verdantReleaseDeployer — multi-target Verdant release & staged rollo
     });
     assert.equal(halted.overall, 'halted');
     assert.deepEqual(halted.haltedRequiredTargets, ['live-browser-peers']);
+
+    // Optional degraded target marks overall degraded without blocking live peers; required degraded halts
+    const optionalDegraded = summarizeReleaseDeployment({
+      releasePin: 'vrel-0123456789abcdef',
+      attempt: '1',
+      requiredTargets: ['live-browser-peers', 'live-mcp-peers'],
+      optionalTargets: ['ipfs-gateway', 'github-mirror'],
+      observations: [
+        { releasePin: 'vrel-0123456789abcdef', attempt: '1', target: 'live-browser-peers', ordinal: 1, state: 'deployed' },
+        { releasePin: 'vrel-0123456789abcdef', attempt: '1', target: 'live-mcp-peers', ordinal: 1, state: 'deployed' },
+        { releasePin: 'vrel-0123456789abcdef', attempt: '1', target: 'ipfs-gateway', ordinal: 1, state: 'degraded' },
+        { releasePin: 'vrel-0123456789abcdef', attempt: '1', target: 'github-mirror', ordinal: 1, state: 'verified' },
+      ],
+    });
+    assert.equal(optionalDegraded.overall, 'degraded');
+    assert.deepEqual(optionalDegraded.degradedOptionalTargets, ['ipfs-gateway']);
+    assert.equal(
+      summarizeReleaseDeployment({
+        releasePin: 'vrel-0123456789abcdef',
+        attempt: '1',
+        requiredTargets: ['live-browser-peers', 'ipfs-gateway'],
+        observations: [
+          { releasePin: 'vrel-0123456789abcdef', attempt: '1', target: 'live-browser-peers', ordinal: 1, state: 'deployed' },
+          { releasePin: 'vrel-0123456789abcdef', attempt: '1', target: 'ipfs-gateway', ordinal: 1, state: 'degraded' },
+        ],
+      }).overall,
+      'halted',
+    );
   });
 
   it('halts canary promotion if any peer rolled back even when a stale healthy receipt replays', () => {
