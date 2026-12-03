@@ -36,6 +36,13 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
+import {
+  localPushUrl,
+  openPairedEvent,
+  pairedThread,
+  postPairedChat,
+  type PairedPushRoute,
+} from '../src/engine/verdantPairedChatPush';
 import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 import {
   CATALOG_PIN_SPEC,
@@ -790,6 +797,92 @@ export const VERDANT_MCP_TOOLS = [
 ] as const;
 
 export class VerdantMcpRuntime {
+  private pairedPush: { route: PairedPushRoute; active(): boolean; close(): Promise<void> } | null =
+    null;
+
+  async startPairedChatPush(
+    threadId: string,
+    port: string,
+    browserOrigin = 'https://afflom.github.io',
+  ): Promise<void> {
+    if (this.pairedPush) return;
+    if (
+      browserOrigin !== 'https://afflom.github.io' &&
+      !/^http:\/\/127\.0\.0\.1:\d+$/.test(browserOrigin)
+    )
+      throw new Error('Expected the hosted origin or a loopback development origin');
+    const identity = await this.ensureInitialized();
+    const readGrant = () =>
+      JSON.parse(
+        readFileSync(join(this.dataDir, 'helper-authorization.json'), 'utf8'),
+      ) as SignedHelperAuthorization;
+    const pending = JSON.parse(readFileSync(join(this.dataDir, 'pending-helper-join.json'), 'utf8'));
+    const grant = readGrant();
+    const checked = await verifyHelperAuthorization({
+      authz: grant,
+      expectedOwnerKey: pending.ownerPublicKeyJwk,
+      expectedHelperPrismId: identity.prismId,
+      revokedPrismIds: this.getRevokedHelperPrismIds(),
+    });
+    if (
+      !checked.ok ||
+      !grant.scopes.includes('chat') ||
+      grant.inviteId !== pending.inviteId ||
+      grant.ownerPrismId !== pending.ownerPrismId ||
+      grant.helperPrismId !== pending.helperPrismId ||
+      p256KeyThumbprint(grant.helperPublicKeyJwk) !== p256KeyThumbprint(identity.publicKeyJwk)
+    )
+      throw new Error('A matching signed helper chat grant is required');
+    const route = { url: localPushUrl(port), threadId, grant };
+    const active = () => {
+      try {
+        return (
+          readGrant().digest === grant.digest &&
+          !this.getRevokedHelperPrismIds().has(grant.helperPrismId) &&
+          pairedThread(
+            this.readThreads().find((t) => t.id === threadId),
+            route,
+          )
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!active()) throw new Error('The selected thread is not this approved direct chat');
+    const { startPairedPushPeer } = await import('./verdant-paired-push-peer');
+    const peer = await startPairedPushPeer({
+      route,
+      identity,
+      directory: this.dataDir,
+      active,
+      browserOrigin,
+      displayed: (eventId, at) => {
+        this.emitResourceUpdated('verdant://thread/' + threadId, {
+          delivery: 'displayed',
+          eventId,
+          at,
+        });
+      },
+      acceptOwner: async (envelope) => {
+        const event = await openPairedEvent(
+          envelope,
+          route,
+          grant.ownerPrismId,
+          this.readThread(threadId),
+          (sealed) => this.getStudioAdapter().tryOpenEncryptedChat(sealed),
+        );
+        if (!active()) throw new Error('Chat authorization changed');
+        this.appendThreadEvent(threadId, event);
+      },
+    });
+    this.pairedPush = { route, active, close: peer.close };
+  }
+
+  async stopPairedChatPush(): Promise<void> {
+    const peer = this.pairedPush;
+    this.pairedPush = null;
+    await peer?.close();
+  }
   readonly cwd: string;
   readonly dataDir: string;
   readonly custodyDir: string;
@@ -1260,6 +1353,7 @@ export class VerdantMcpRuntime {
   }
 
   dispose(): void {
+    void this.stopPairedChatPush();
     if (this.subscriptionTimer) {
       clearInterval(this.subscriptionTimer);
       this.subscriptionTimer = null;
@@ -1575,7 +1669,10 @@ export class VerdantMcpRuntime {
     id: PrismInstanceIdentity,
     threadId: string,
     inner: Readonly<Record<string, unknown>>,
-  ): Promise<{ readonly state: 'sealed' } | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }> {
+  ): Promise<
+    | { readonly state: 'sealed'; readonly push?: 'stored' | 'unconfirmed' }
+    | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }
+  > {
     const thread = this.readThread(threadId);
     const participants = thread ? thread.participants.map((p) => p.prismId) : [];
     const missing = thread
@@ -1592,13 +1689,29 @@ export class VerdantMcpRuntime {
       );
       return { state: 'held', waitingForKeys };
     }
-    await this.publishRelayPayloadToPublicIpns(
+    const fast = this.pairedPush;
+    const event = inner.event as UniversalThreadEvent | undefined;
+    const localSend =
+      fast && fast.route.threadId === threadId && event?.kind === 'message' && fast.active()
+        ? postPairedChat(fast.route, id, sealed, event.id)
+        : null;
+    const durableSend = this.publishRelayPayloadToPublicIpns(
       id,
       threadId,
       { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
       { payloadKind: 'mls-ciphertext' },
     );
-    return { state: 'sealed' };
+    if (localSend) {
+      try {
+        await localSend;
+        void durableSend.catch(() => undefined);
+        return { state: 'sealed', push: 'stored' };
+      } catch {
+        /* Continue on the durable transport when the push peer is unavailable. */
+      }
+    }
+    await durableSend;
+    return localSend ? { state: 'sealed', push: 'unconfirmed' } : { state: 'sealed' };
   }
 
   /** Sends every held draft whose recipients' keys are now held; the rest stay held. */
@@ -1622,7 +1735,7 @@ export class VerdantMcpRuntime {
     return { sent, held: lines.length - sent };
   }
 
-  private lastDelivery: { readonly state: 'sealed' } | { readonly state: 'held'; readonly waitingForKeys: readonly string[] } | null =
+  private lastDelivery: { readonly state: 'sealed'; readonly push?: 'stored' | 'unconfirmed' } | { readonly state: 'held'; readonly waitingForKeys: readonly string[] } | null =
     null;
 
   private async publishThreadEventToPublicIpns(
@@ -2141,7 +2254,7 @@ export class VerdantMcpRuntime {
     this.appendThreadEvent(thread.id, event);
     // PRIMARY: Publish verified thread event to public-IPFS IPNS V2 mailbox (zero ntfy dependency)
     await this.publishThreadEventToPublicIpns(id, event);
-    if (this.streamState?.doc.syncTopic) {
+    if (this.streamState?.doc.syncTopic && this.pairedPush?.route.threadId !== thread.id) {
       const relayUrl = this.streamState.doc.stitchRelay ?? '';
       const isRetiredNtfy =
         !this.customRelayInjected &&
@@ -3662,6 +3775,11 @@ export class VerdantMcpRuntime {
     }
     if (method === 'initialize') {
       await this.ensureInitialized();
+      if (process.env.VERDANT_CHAT_PUSH_THREAD && process.env.VERDANT_CHAT_PUSH_PORT)
+        await this.startPairedChatPush(
+          process.env.VERDANT_CHAT_PUSH_THREAD,
+          process.env.VERDANT_CHAT_PUSH_PORT,
+        );
       const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']);
       const requestedVersion =
         typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion.trim() : '';
@@ -3674,6 +3792,13 @@ export class VerdantMcpRuntime {
         result: {
           protocolVersion,
           capabilities: {
+            ...(this.pairedPush
+              ? {
+                  experimental: {
+                    'verdant/paired-chat-push': { threadId: this.pairedPush.route.threadId },
+                  },
+                }
+              : {}),
             tools: { listChanged: false },
             resources: { subscribe: true, listChanged: true },
             logging: {},

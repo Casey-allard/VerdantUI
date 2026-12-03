@@ -75,6 +75,17 @@ import {
   type SignedHelperRevocation,
 } from './verdantHelperOnboarding';
 
+import {
+  acknowledgeVisible,
+  followPairedReplies,
+  localPushUrl,
+  openPairedEvent,
+  pairedThread,
+  postPairedChat,
+  type PairedPushRoute,
+} from './verdantPairedChatPush';
+
+const PAIR_PUSH_SETTING = 'verdant/paired-chat-push/1';
 export type StitchThreadCardinality = 'self' | 'dyadic' | 'multi-party';
 export type StitchEventKind = 'message' | 'decision' | 'proposal' | 'approval' | 'frame-update';
 
@@ -488,6 +499,121 @@ export function threadRecordRefusal(
 }
 
 export class VerdantStitchSyncClient {
+  private pairedPush: {
+    route: PairedPushRoute;
+    stop: AbortController;
+    online: boolean;
+    awaitingView: Map<string, string>;
+    sendingView: Set<string>;
+  } | null = null;
+
+  pairedChatState(threadId: string): 'connected' | 'connecting' | null {
+    const push = this.pairedPush;
+    if (!push || push.route.threadId !== threadId) return null;
+    return push.online ? 'connected' : 'connecting';
+  }
+
+  private readonly onPairedPushLink = () => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const thread = params.get('chat-push'),
+      port = params.get('port');
+    if (thread && port)
+      void this.connectPairedChatPush(thread, port).catch((err) => this.emit({ error: String(err) }));
+  };
+
+  private dropPairedChatPush(): void {
+    this.pairedPush?.stop.abort();
+    this.pairedPush = null;
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(PAIR_PUSH_SETTING);
+  }
+
+  async reportPairedVisible(threadId: string, eventId: string): Promise<void> {
+    const push = this.pairedPush,
+      identity = this.identity;
+    const envelopeId = push?.awaitingView.get(eventId);
+    if (
+      !push ||
+      push.route.threadId !== threadId ||
+      !envelopeId ||
+      !identity ||
+      push.sendingView.has(eventId)
+    )
+      return;
+    push.sendingView.add(eventId);
+    try {
+      await acknowledgeVisible(push.route, identity, eventId, envelopeId);
+      push.awaitingView.delete(eventId);
+    } catch {
+      /* Retry on the next visibility change or replay. */
+    } finally {
+      push.sendingView.delete(eventId);
+    }
+  }
+
+  async connectPairedChatPush(threadId: string, port: string): Promise<void> {
+    const identity = await this.ensureIdentity(this.activeConfig?.handle || '');
+    const url = localPushUrl(port);
+    const thread = this.threadsMap.get(threadId);
+    const helper = thread?.participants.find((p) => p.prismId !== identity.prismId);
+    const grant = helper && this.helperAuthorizationsMap.get(helper.prismId);
+    if (!grant || !grant.scopes.includes('chat') || grant.ownerPrismId !== identity.prismId)
+      throw new Error('An approved helper chat is required');
+    const verified = await verifyHelperAuthorization({
+      authz: grant,
+      expectedOwnerKey: identity.publicKeyJwk,
+      expectedHelperPrismId: helper.prismId,
+      revokedPrismIds: this.getRevokedPrismIds(),
+    });
+    const route = { url, threadId, grant };
+    if (!verified.ok || !pairedThread(thread, route)) throw new Error('Invalid pairing for chat push');
+    this.pairedPush?.stop.abort();
+    const stop = new AbortController();
+    const push = {
+      route,
+      stop,
+      online: false,
+      awaitingView: new Map<string, string>(),
+      sendingView: new Set<string>(),
+    };
+    this.pairedPush = push;
+    this.emit();
+    if (typeof localStorage !== 'undefined')
+      localStorage.setItem(PAIR_PUSH_SETTING, JSON.stringify({ threadId, port }));
+    void followPairedReplies(
+      route,
+      identity,
+      async (raw) => {
+        if (stop.signal.aborted || this.getRevokedPrismIds().has(helper.prismId)) return;
+        const hpke = this.bootedRoot?.keys.hpke;
+        if (!hpke?.d) throw new Error('Chat identity is not ready');
+        let event: StitchThreadEvent;
+        try {
+          event = await openPairedEvent(
+            raw,
+            route,
+            helper.prismId,
+            this.threadsMap.get(threadId),
+            (sealed) =>
+              openChatPayload({ sealed, recipientPrismIds: [identity.prismId], hpkePrivateJwk: hpke }),
+          );
+        } catch (err) {
+          this.emit({ refusedCount: this.snapshot.refusedCount + 1, lastRefusal: String(err) });
+          return;
+        }
+        if (stop.signal.aborted || this.getRevokedPrismIds().has(helper.prismId)) return;
+        push.awaitingView.set(event.id, (raw as { id: string }).id);
+        const result = await this.ingestRelayMessage({ type: 'verdant/thread-event/1', event });
+        if (result.accepted) await this.persistEncryptedArchive();
+        else push.awaitingView.delete(event.id);
+      },
+      stop.signal,
+      (online) => {
+        if (this.pairedPush !== push || push.online === online) return;
+        push.online = online;
+        this.emit();
+      },
+    );
+  }
   private listeners = new Set<() => void>();
   private kernelSignalListeners = new Set<(sig: StitchKernelSignal) => void>();
   private es: EventSource | null = null;
@@ -975,7 +1101,17 @@ export class VerdantStitchSyncClient {
         ...authorizedHelperMailboxes,
         ...rememberedContactMailboxes,
       ]),
-    ].filter((mb) => !revokedMailboxes.has(mb));
+    ].filter((mb) => {
+      if (revokedMailboxes.has(mb)) return false;
+      const push = this.pairedPush;
+      if (!push?.online || push.route.grant.helperIpnsMailbox !== mb) return true;
+      // Another conversation with the same helper may still use its durable mailbox.
+      return [...this.threadsMap.values()].some(
+        (t) =>
+          t.id !== push.route.threadId &&
+          t.participants.some((p) => p.prismId === push.route.grant.helperPrismId),
+      );
+    });
     // Always include our own local mailbox so the user's own sent history is recovered on refresh!
     const selfIpns = this.ipnsMailbox.getLocalIpnsName() ?? this.snapshot.localIpnsName;
     const peers =
@@ -1181,6 +1317,18 @@ export class VerdantStitchSyncClient {
 
     // 1. Check URL hash params (`#sync=prism-sync-...&handle=...&mailbox=https://...`) for 1-click pairing
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    window.addEventListener('hashchange', this.onPairedPushLink);
+    try {
+      const saved =
+        typeof localStorage === 'undefined'
+          ? null
+          : JSON.parse(localStorage.getItem(PAIR_PUSH_SETTING) || 'null');
+      const threadId = hashParams.get('chat-push') ?? saved?.threadId;
+      const port = hashParams.has('chat-push') ? hashParams.get('port') : saved?.port;
+      if (threadId && port) await this.connectPairedChatPush(threadId, port);
+    } catch (err) {
+      this.emit({ error: String(err) });
+    }
     const hashTopic = hashParams.get('sync');
     const hashHandle = hashParams.get('handle') || '';
     const hashMailbox = hashParams.get('mailbox') || undefined;
@@ -1566,6 +1714,17 @@ export class VerdantStitchSyncClient {
       }
     }
 
+    const route = this.pairedPush?.route;
+    const pushed =
+      route &&
+      payload.event?.kind === 'message' &&
+      payload.event.threadId === route.threadId &&
+      wirePayload.sealedChat &&
+      pairedThread(this.threadsMap.get(route.threadId), route) &&
+      this.helperAuthorizationsMap.get(route.grant.helperPrismId)?.grantId === route.grant.grantId &&
+      !this.getRevokedPrismIds().has(route.grant.helperPrismId)
+        ? postPairedChat(route, id, wirePayload.sealedChat, payload.event.id)
+        : null;
     // 1. PRIMARY: Public-IPFS IPNS V2 mailbox publish (ciphertext-only when HPKE keys are held!)
     const isThreadTraffic =
       payload.type === 'verdant/thread-event/1' ||
@@ -1640,6 +1799,20 @@ export class VerdantStitchSyncClient {
       );
     }
 
+    if (pushed) {
+      try {
+        await Promise.any([
+          pushed,
+          ...tasks.map(async (task) => {
+            const result = await task;
+            if (!result.ok) throw new Error(result.err || 'Transport unavailable');
+          }),
+        ]);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: String(err) };
+      }
+    }
     if (tasks.length === 0) return { ok: false, error: 'No transport configured.' };
     const results = await Promise.all(tasks);
     if (results.some((r) => r.ok)) return { ok: true };
@@ -1760,6 +1933,7 @@ export class VerdantStitchSyncClient {
   }
 
   disconnect(): void {
+    this.dropPairedChatPush();
     this.clearTimers();
     this.stopIpnsPolling();
     this.activeConfig = null;
@@ -1837,6 +2011,7 @@ export class VerdantStitchSyncClient {
       this.revokedHelpersMap.set(rev.targetPrismId, rev);
       saveHelperRevocations(Array.from(this.revokedHelpersMap.values()));
       this.helperAuthorizationsMap.delete(rev.targetPrismId);
+      if (this.pairedPush?.route.grant.helperPrismId === rev.targetPrismId) this.dropPairedChatPush();
       saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
       this.peerProfilesMap.delete(rev.targetPrismId);
       this.peersMap.delete(rev.targetPrismId);
@@ -2450,6 +2625,8 @@ export class VerdantStitchSyncClient {
     this.revokedHelpersMap.set(revocation.targetPrismId, revocation);
     saveHelperRevocations(Array.from(this.revokedHelpersMap.values()));
     this.helperAuthorizationsMap.delete(revocation.targetPrismId);
+    if (this.pairedPush?.route.grant.helperPrismId === revocation.targetPrismId)
+      this.dropPairedChatPush();
     saveHelperAuthorizations(Array.from(this.helperAuthorizationsMap.values()));
     this.peerProfilesMap.delete(revocation.targetPrismId);
     this.peersMap.delete(revocation.targetPrismId);

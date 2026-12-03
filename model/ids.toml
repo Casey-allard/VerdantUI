@@ -359,6 +359,14 @@ owner = "scripts/ratchet-gate.ts"
 evidence = "model/verdant-ratchet.toml"
 
 [[id]]
+id = "VUI-PAIRED-CHAT-PUSH-01"
+level = "open"
+suite = "verdant-ui"
+statement = "An approved direct thread can exchange sealed chat over the paired MCP process and acknowledge a visible reply with IPNS unavailable."
+owner = "src/engine/verdantPairedChatPush.ts"
+evidence = "src/engine/verdantPairedChatPush.test.ts"
+
+[[id]]
 id = "VUI-ENGINE-01"
 level = "open"
 suite = "verdant-ui"

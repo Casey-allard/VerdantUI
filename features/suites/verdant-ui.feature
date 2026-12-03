@@ -105,3 +105,11 @@ Feature: verdant-ui
     Given user-facing TSX components under src/
     When npm run ratchet executes
     Then zero internal Verdant terms leak into user-facing copy
+
+  @VUI-PAIRED-CHAT-PUSH-01 @open
+  Scenario: A paired browser and MCP host exchange sealed messages with IPNS offline
+    Given a signed chat grant, a two-participant thread and an open foreground chat
+    When the browser sends a signed message and the host answers its MCP thread notification
+    Then the matching reply appears in the browser and its signed displayed receipt names that event
+    And reconnecting replays a queued reply exactly once in the thread
+    And a foreign signing key, a changed grant or a modified envelope is refused

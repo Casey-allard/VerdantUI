@@ -47,6 +47,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
+import { observeVisibleChatReplies } from '../engine/verdantPairedChatPush';
 import {
   extractApprovalDetails,
   getVerdantMessagingStore,
@@ -254,6 +255,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [expandedHelperPrismId, setExpandedHelperPrismId] = useState<string | null>(null);
 
   const activeThread: MessagingThread | null = snap.activeThread;
+  const pairedChat = activeThread ? stitchClient.pairedChatState(activeThread.id) : null;
   // Controls close only after the roster update is committed (Codex evt-0777a4cc1307).
   const admitToActive = async (contact: MessagingContact, close: () => void) => {
     if (!activeThread || admitting) return;
@@ -368,6 +370,14 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
           ev.senderName.toLowerCase().includes(normalizedMessageQuery),
       )
     : filteredTimeline;
+
+  useEffect(() => {
+    const timeline = scrollRef.current;
+    if (!timeline || !activeThread || !pairedChat) return;
+    return observeVisibleChatReplies(timeline, (id) => {
+      void stitchClient.reportPairedVisible(activeThread.id, id);
+    });
+  }, [activeThread, visibleEvents, stitchClient, pairedChat]);
 
   const availableContactsToAdd = activeThread
     ? snap.contacts.filter((c) => !activeThread.participants.some((p) => p.prismId === c.prismId))
@@ -641,9 +651,13 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
                   {actorMatrixLabel(activeThread.actorMatrix)}
                 </span>
                 {activeThread.source === 'stitch' && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    Live Sync
+                  <span
+                    role="status"
+                    data-testid="thread-sync-status"
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${pairedChat === 'connecting' ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'}`}
+                  >
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
+                    {pairedChat === 'connected' ? 'Helper connected' : pairedChat === 'connecting' ? 'Connecting to helper…' : 'Live Sync'}
                   </span>
                 )}
                 {spaces.length > 0 && (
@@ -1134,6 +1148,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
               return (
                 <div
                   key={ev.id}
+                  data-paired-reply={ev.kind === 'message' && !isYou ? ev.id : undefined}
                   data-testid={`message-item-${ev.kind}`}
                   className={`group flex flex-col ${isYou ? 'items-end' : 'items-start'}`}
                 >

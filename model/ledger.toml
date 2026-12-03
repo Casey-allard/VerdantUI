@@ -25,3 +25,8 @@ statement = "On-device Qwen3 WASM SIMD TTFT, prefill tok/s, decode tok/s, and KV
 id = "MEAS-BROWSER-EVAL"
 level = "open"
 statement = "Automated held-out browser evaluation scorecard measured by scripts/eval-browser.ts over Chrome CDP + window.__VERDANT_OBSERVER__.otlpJson()"
+
+[[claim]]
+id = "MEAS-PAIRED-CHAT-VISIBLE"
+level = "open"
+statement = "Measure signed browser send to MCP thread notification and reply send to a signed visible-window receipt. Record model generation separately."

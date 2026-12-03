@@ -22,6 +22,7 @@ The three honesty levels (R2):
 | --- | --- | --- | --- |
 | `VUI-HOLO-01` | `build` | VerdantUI compiles as a verified zero-capability prism/holo/6 Core-Wasm guest whose command router refuses unknown routes explicitly | `App.unknown_route_refused`, refuses with `refused: unknown verdant command` |
 | `VUI-CLIENT-01` | `open` | 100% client-side runtime with zero external server or backend API dependencies |  |
+| `VUI-PAIRED-CHAT-PUSH-01` | `open` | An approved direct thread can exchange sealed chat over the paired MCP process and acknowledge a visible reply with IPNS unavailable. |  |
 | `VUI-ENGINE-01` | `open` | Exclusive afflom/verdant-engine vTensor WASM SIMD substrate (zero WebGPU/foreign processor APIs) |  |
 | `VUI-MT-01` | `open` | Multi-threaded SharedArrayBuffer WASM SIMD pool with COOP/COEP isolation, watchdog failover, and saturation-safe worker sizing |  |
 | `VUI-OPFS-01` | `open` | Lock-free read-only OPFS model reads, UKV3 integrity-checked non-blocking KV persistence, pagehide teardown, and BroadcastChannel lease handover |  |
@@ -148,6 +149,7 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `W3C-TRACE-CONTEXT-1` | W3C Trace Context 1.0 — 55-byte lowercase hex traceparent (version-trace-id-parent-id-flags), rejecting version ff and all-zero trace/parent IDs | `VUI-TELEMETRY-01`, `VUI-TELEMETRY-VER-REFUSE-01`, `VUI-TELEMETRY-ZERO-REFUSE-01` |
 | `OTEL-SEMCONV-1.37.0` | OpenTelemetry Semantic Conventions 1.37.0 + OTLP 1.11.1 + OTel 1.60.0 File Exporter — standard service.*, user.id, error.type, monotonic span timing, and newline-delimited OTLP/JSON export | `VUI-TELEMETRY-01`, `VUI-TELEMETRY-TIMING-REFUSE-01` |
 | `MCP-SCHEMA-2026-07-28` | MCP-SCHEMA-2026-07-28 — closed tool input schemas, _meta instance audience binding, and CallToolResult isError refusal semantics | `VUI-RELAY-01`, `VUI-RELAY-02`, `VUI-RELAY-03` |
+| `WHATWG-SSE-PAIRED-CHAT` | HTML server-sent events, event stream format | `VUI-PAIRED-CHAT-PUSH-01` |
 
 ## Claims that are not conformance IDs
 
@@ -157,3 +159,4 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `MEAS-BOOT-WARM` | `open` | Returning-visitor warm boot latency from page load to ready chat input measured via W3C OTEL app:init span |
 | `MEAS-INFERENCE-THROUGHPUT` | `open` | On-device Qwen3 WASM SIMD TTFT, prefill tok/s, decode tok/s, and KV prefix hit rate measured via W3C OTEL inference.turn spans |
 | `MEAS-BROWSER-EVAL` | `open` | Automated held-out browser evaluation scorecard measured by scripts/eval-browser.ts over Chrome CDP + window.__VERDANT_OBSERVER__.otlpJson() |
+| `MEAS-PAIRED-CHAT-VISIBLE` | `open` | Measure signed browser send to MCP thread notification and reply send to a signed visible-window receipt. Record model generation separately. |
