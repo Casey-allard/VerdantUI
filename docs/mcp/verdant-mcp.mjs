@@ -15,6 +15,651 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
+// src/engine/studioGeneratorCatalog.ts
+function rotr32(x, n) {
+  return (x >>> n | x << 32 - n) >>> 0;
+}
+function g(state, a, b, c, d, mx, my) {
+  state[a] = state[a] + state[b] + mx >>> 0;
+  state[d] = rotr32(state[d] ^ state[a], 16);
+  state[c] = state[c] + state[d] >>> 0;
+  state[b] = rotr32(state[b] ^ state[c], 12);
+  state[a] = state[a] + state[b] + my >>> 0;
+  state[d] = rotr32(state[d] ^ state[a], 8);
+  state[c] = state[c] + state[d] >>> 0;
+  state[b] = rotr32(state[b] ^ state[c], 7);
+}
+function round(state, m) {
+  g(state, 0, 4, 8, 12, m[0], m[1]);
+  g(state, 1, 5, 9, 13, m[2], m[3]);
+  g(state, 2, 6, 10, 14, m[4], m[5]);
+  g(state, 3, 7, 11, 15, m[6], m[7]);
+  g(state, 0, 5, 10, 15, m[8], m[9]);
+  g(state, 1, 6, 11, 12, m[10], m[11]);
+  g(state, 2, 7, 8, 13, m[12], m[13]);
+  g(state, 3, 4, 9, 14, m[14], m[15]);
+}
+function compress(cv, blockWords, counter, blockLen, flags) {
+  const state = new Uint32Array([
+    cv[0],
+    cv[1],
+    cv[2],
+    cv[3],
+    cv[4],
+    cv[5],
+    cv[6],
+    cv[7],
+    BLAKE3_IV[0],
+    BLAKE3_IV[1],
+    BLAKE3_IV[2],
+    BLAKE3_IV[3],
+    Number(counter & 0xffffffffn),
+    Number(counter >> 32n & 0xffffffffn),
+    blockLen >>> 0,
+    flags >>> 0
+  ]);
+  const m = new Uint32Array(blockWords);
+  const next = new Uint32Array(16);
+  for (let r = 0; r < 7; r++) {
+    round(state, m);
+    if (r < 6) {
+      for (let i = 0; i < 16; i++) next[i] = m[BLAKE3_MSG_PERM[i]];
+      m.set(next);
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    state[i] = (state[i] ^ state[i + 8]) >>> 0;
+    state[i + 8] = (state[i + 8] ^ cv[i]) >>> 0;
+  }
+  return state;
+}
+function bytesToWords(block2) {
+  const words2 = new Uint32Array(16);
+  const view = new DataView(block2.buffer, block2.byteOffset, block2.byteLength);
+  for (let i = 0; i < 16; i++) {
+    words2[i] = view.getUint32(i * 4, true);
+  }
+  return words2;
+}
+function blake3Hex(input) {
+  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  const cvStack = [];
+  let chunkCounter = 0n;
+  const parentCv = (left, right) => {
+    const words2 = new Uint32Array(16);
+    words2.set(left, 0);
+    words2.set(right, 8);
+    return compress(BLAKE3_IV, words2, 0n, 64, PARENT).subarray(0, 8);
+  };
+  let offset = 0;
+  let lastChunkCv = new Uint32Array(BLAKE3_IV);
+  let lastBlockWords = new Uint32Array(16);
+  let lastBlockLen = 0;
+  let lastFlags = CHUNK_START | CHUNK_END;
+  const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / 1024));
+  for (let c = 0; c < totalChunks; c++) {
+    const chunkEnd = Math.min(offset + 1024, bytes.byteLength);
+    const chunk = bytes.subarray(offset, chunkEnd);
+    offset = chunkEnd;
+    let cv = new Uint32Array(BLAKE3_IV);
+    const numBlocks = Math.max(1, Math.ceil(chunk.byteLength / 64));
+    for (let b = 0; b < numBlocks; b++) {
+      const start = b * 64;
+      const end = Math.min(start + 64, chunk.byteLength);
+      const padded = new Uint8Array(64);
+      padded.set(chunk.subarray(start, end));
+      const words2 = bytesToWords(padded);
+      let flags = 0;
+      if (b === 0) flags |= CHUNK_START;
+      if (b === numBlocks - 1) flags |= CHUNK_END;
+      if (c === totalChunks - 1 && b === numBlocks - 1) {
+        lastChunkCv = cv;
+        lastBlockWords = words2;
+        lastBlockLen = end - start;
+        lastFlags = flags;
+      } else {
+        cv = new Uint32Array(compress(cv, words2, chunkCounter, end - start, flags).subarray(0, 8));
+      }
+    }
+    if (c < totalChunks - 1) {
+      let newCv = cv;
+      let total = chunkCounter + 1n;
+      while ((total & 1n) === 0n) {
+        const left = cvStack.pop();
+        newCv = new Uint32Array(parentCv(left, newCv));
+        total >>= 1n;
+      }
+      cvStack.push(newCv);
+      chunkCounter += 1n;
+    }
+  }
+  let outWords;
+  if (cvStack.length === 0) {
+    outWords = compress(lastChunkCv, lastBlockWords, chunkCounter, lastBlockLen, lastFlags | ROOT).subarray(0, 8);
+  } else {
+    let right = new Uint32Array(
+      compress(lastChunkCv, lastBlockWords, chunkCounter, lastBlockLen, lastFlags).subarray(0, 8)
+    );
+    while (cvStack.length > 1) {
+      const left2 = cvStack.pop();
+      right = new Uint32Array(parentCv(left2, right));
+    }
+    const left = cvStack.pop();
+    const words2 = new Uint32Array(16);
+    words2.set(left, 0);
+    words2.set(right, 8);
+    outWords = compress(BLAKE3_IV, words2, 0n, 64, PARENT | ROOT).subarray(0, 8);
+  }
+  const outBytes = new Uint8Array(32);
+  const view = new DataView(outBytes.buffer);
+  for (let i = 0; i < 8; i++) view.setUint32(i * 4, outWords[i], true);
+  return Array.from(outBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function blake3Digest(input) {
+  return `blake3:${blake3Hex(input)}`;
+}
+function canonicalJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(",")}]`;
+  const entries = Object.entries(value).sort(
+    ([a], [b]) => a < b ? -1 : a > b ? 1 : 0
+  );
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+}
+var BLAKE3_IV, BLAKE3_MSG_PERM, CHUNK_START, CHUNK_END, PARENT, ROOT;
+var init_studioGeneratorCatalog = __esm({
+  "src/engine/studioGeneratorCatalog.ts"() {
+    BLAKE3_IV = new Uint32Array([
+      1779033703,
+      3144134277,
+      1013904242,
+      2773480762,
+      1359893119,
+      2600822924,
+      528734635,
+      1541459225
+    ]);
+    BLAKE3_MSG_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+    CHUNK_START = 1;
+    CHUNK_END = 2;
+    PARENT = 4;
+    ROOT = 8;
+  }
+});
+
+// src/engine/verdantAccessControl.ts
+var verdantAccessControl_exports = {};
+__export(verdantAccessControl_exports, {
+  CONTACT_INVITE_SCHEMA: () => CONTACT_INVITE_SCHEMA,
+  CONTACT_RETURN_ACK_SCHEMA: () => CONTACT_RETURN_ACK_SCHEMA,
+  PERMISSION_GRANT_SCHEMA: () => PERMISSION_GRANT_SCHEMA,
+  buildActivityStreamsAudience: () => buildActivityStreamsAudience,
+  createContactInviteCard: () => createContactInviteCard,
+  createContactReturnAck: () => createContactReturnAck,
+  createSignedPermissionGrant: () => createSignedPermissionGrant,
+  encodeContactInviteUrl: () => encodeContactInviteUrl,
+  evaluateHelperAccess: () => evaluateHelperAccess,
+  generateFreshDeviceSyncTopic: () => generateFreshDeviceSyncTopic,
+  isActorInAudience: () => isActorInAudience,
+  parseContactInviteFromHash: () => parseContactInviteFromHash,
+  prismIdBindsKey: () => prismIdBindsKey,
+  prismIdMatchesP256Key: () => prismIdMatchesP256Key,
+  prismIdMatchesP256KeySync: () => prismIdMatchesP256KeySync,
+  sha256HexSync: () => sha256HexSync,
+  verifyContactInviteCard: () => verifyContactInviteCard,
+  verifyContactReturnAck: () => verifyContactReturnAck
+});
+function bytesToHex(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+function hexToBytes(hex3) {
+  const clean = hex3.trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
+    throw new Error("invalid hex encoding");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+function toBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+function fromBase64Url(b64u2) {
+  const padded = b64u2.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64u2.length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+async function signPayload(identity, payload) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    throw new Error("refused: SubtleCrypto unavailable for signing");
+  }
+  const canonical = canonicalJson(payload);
+  const digest = blake3Digest(canonical);
+  const privateKey = await subtle2.importKey(
+    "jwk",
+    identity.privateKeyJwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const sig = new Uint8Array(
+    await subtle2.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      privateKey,
+      new TextEncoder().encode(digest)
+    )
+  );
+  return { digest, signatureHex: bytesToHex(sig) };
+}
+async function verifySignature(publicKeyJwk, digest, signatureHex) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) return false;
+  try {
+    const verifyKey = await subtle2.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: publicKeyJwk.x, y: publicKeyJwk.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = hexToBytes(signatureHex);
+    const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
+    return await subtle2.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      verifyKey,
+      sigBuf,
+      new TextEncoder().encode(digest)
+    );
+  } catch {
+    return false;
+  }
+}
+function sha256HexSync(input) {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 4294967296), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+  let h0 = 1779033703;
+  let h1 = 3144134277;
+  let h2 = 1013904242;
+  let h3 = 2773480762;
+  let h4 = 1359893119;
+  let h5 = 2600822924;
+  let h6 = 528734635;
+  let h7 = 1541459225;
+  const w = new Uint32Array(64);
+  const rotr2 = (v, n) => v >>> n | v << 32 - n;
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr2(w[i - 15], 7) ^ rotr2(w[i - 15], 18) ^ w[i - 15] >>> 3;
+      const s1 = rotr2(w[i - 2], 17) ^ rotr2(w[i - 2], 19) ^ w[i - 2] >>> 10;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g2 = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr2(e, 6) ^ rotr2(e, 11) ^ rotr2(e, 25);
+      const ch = e & f ^ ~e & g2;
+      const temp1 = h + S1 + ch + SHA256_K[i] + w[i] >>> 0;
+      const S0 = rotr2(a, 2) ^ rotr2(a, 13) ^ rotr2(a, 22);
+      const maj = a & b ^ a & c ^ b & c;
+      const temp2 = S0 + maj >>> 0;
+      h = g2;
+      g2 = f;
+      f = e;
+      e = d + temp1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2 >>> 0;
+    }
+    h0 = h0 + a >>> 0;
+    h1 = h1 + b >>> 0;
+    h2 = h2 + c >>> 0;
+    h3 = h3 + d >>> 0;
+    h4 = h4 + e >>> 0;
+    h5 = h5 + f >>> 0;
+    h6 = h6 + g2 >>> 0;
+    h7 = h7 + h >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
+}
+function prismIdMatchesP256KeySync(prismId, jwk) {
+  if (typeof jwk?.x !== "string" || !jwk.x.length || typeof jwk?.y !== "string" || !jwk.y.length) {
+    return false;
+  }
+  const match = /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.exec(prismId.trim());
+  if (!match) return false;
+  const fp = sha256HexSync(JSON.stringify({ x: jwk.x, y: jwk.y })).slice(0, 8);
+  return match[1].toLowerCase() === fp;
+}
+async function prismIdMatchesP256Key(prismId, jwk) {
+  return prismIdMatchesP256KeySync(prismId, jwk);
+}
+async function createContactInviteCard(identity, options) {
+  const now = Date.now();
+  const ttlMs = Math.max(1, options.ttlHours ?? 72) * 36e5;
+  const randBytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(randBytes);
+  const inviteId = `inv-${bytesToHex(randBytes)}`;
+  const unsigned = {
+    schema: CONTACT_INVITE_SCHEMA,
+    "@type": "Card",
+    version: "1.0",
+    uid: identity.prismId,
+    inviteId,
+    ...options.inReplyTo?.trim() ? { inReplyTo: options.inReplyTo.trim() } : {},
+    kind: options.kind ?? "human",
+    name: { full: options.displayName.trim() || identity.prismId },
+    ...options.handle?.trim() ? { handle: options.handle.trim() } : {},
+    ...options.note?.trim() ? { note: options.note.trim().slice(0, 160) } : {},
+    ...options.ipnsMailbox && /^k51[0-9a-z]{50,70}$/.test(options.ipnsMailbox) ? { ipnsMailbox: options.ipnsMailbox } : {},
+    onlineServices: {
+      verdant: {
+        service: "verdant",
+        user: identity.prismId
+      }
+    },
+    cryptoKeys: {
+      p256: identity.publicKeyJwk
+    },
+    issuedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttlMs).toISOString()
+  };
+  const { digest, signatureHex } = await signPayload(identity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+function encodeContactInviteUrl(baseUrl, card) {
+  const cleanBase = baseUrl.split("#")[0];
+  const encoded = toBase64Url(JSON.stringify(card));
+  return `${cleanBase}#contact-invite=${encoded}`;
+}
+async function verifyContactInviteCard(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, reason: "refused: contact invite must be a JSON object" };
+  }
+  const obj = raw;
+  if ("syncTopic" in obj || "relayUrl" in obj || "threadId" in obj || "spaceId" in obj) {
+    return {
+      ok: false,
+      reason: "refused: contact invite must carry only an Address Book card (no sync channel or resource grants)"
+    };
+  }
+  if (obj.schema !== CONTACT_INVITE_SCHEMA || obj["@type"] !== "Card" || obj.version !== "1.0") {
+    return { ok: false, reason: "refused: unsupported contact invite card schema" };
+  }
+  const card = raw;
+  if (!card.uid?.startsWith("prism:") || !card.inviteId || !card.cryptoKeys?.p256) {
+    return { ok: false, reason: "refused: contact invite missing Prism ID or public key" };
+  }
+  if (card.inReplyTo !== void 0 && !(typeof card.inReplyTo === "string" && /^inv-[0-9a-f]{8,32}$/.test(card.inReplyTo))) {
+    return { ok: false, reason: "refused: contact invite inReplyTo must be a valid inviteId" };
+  }
+  const keyBound = await prismIdMatchesP256Key(card.uid, card.cryptoKeys.p256);
+  if (!keyBound) {
+    return {
+      ok: false,
+      reason: "refused ERR_CONTACT_KEY_MISMATCH: contact invite Prism ID does not match its P-256 public key"
+    };
+  }
+  if (card.ipnsMailbox !== void 0 && !(typeof card.ipnsMailbox === "string" && /^k51[0-9a-z]{50,70}$/.test(card.ipnsMailbox))) {
+    return { ok: false, reason: "refused: contact invite mailbox must be a k51 IPNS name" };
+  }
+  const expMs = Date.parse(card.expiresAt);
+  if (!Number.isFinite(expMs) || expMs < nowMs) {
+    return { ok: false, reason: "refused: contact invite has expired" };
+  }
+  const { digest, signatureHex, ...unsigned } = card;
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  if (digest !== expectedDigest) {
+    return { ok: false, reason: "refused: contact invite digest mismatch" };
+  }
+  const sigOk = await verifySignature(card.cryptoKeys.p256, digest, signatureHex);
+  if (!sigOk) {
+    return { ok: false, reason: "refused: contact invite signature failed verification" };
+  }
+  return { ok: true, card };
+}
+async function parseContactInviteFromHash(hash, nowMs = Date.now()) {
+  const clean = hash.replace(/^#/, "");
+  const params = new URLSearchParams(clean);
+  const encoded = params.get("contact-invite");
+  if (!encoded) return null;
+  try {
+    const parsed = JSON.parse(fromBase64Url(encoded));
+    return await verifyContactInviteCard(parsed, nowMs);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `refused: malformed contact invite link (${err instanceof Error ? err.message : String(err)})`
+    };
+  }
+}
+async function createSignedPermissionGrant(humanIdentity, params) {
+  const delegate = params.delegatePrismId.trim();
+  if (!delegate.startsWith("prism:") || delegate === humanIdentity.prismId) {
+    throw new Error("refused: delegatePrismId must be a distinct Prism ID");
+  }
+  const caps = Array.from(
+    new Set(params.capabilities.filter((c) => VALID_CAPABILITIES.has(c)))
+  ).sort();
+  const rand = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(rand);
+  const unsigned = {
+    schema: PERMISSION_GRANT_SCHEMA,
+    grantId: `grt-${bytesToHex(rand)}`,
+    delegatorPrismId: humanIdentity.prismId,
+    delegatePrismId: delegate,
+    resourceKind: params.resourceKind,
+    resourceId: params.resourceId.trim(),
+    capabilities: caps,
+    grantedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    ...params.expiresAt ? { expiresAt: params.expiresAt } : {},
+    publicKeyJwk: humanIdentity.publicKeyJwk
+  };
+  const { digest, signatureHex } = await signPayload(humanIdentity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+function evaluateHelperAccess(grants, query) {
+  const now = query.nowMs ?? Date.now();
+  for (const g2 of grants) {
+    if (g2.revokedAt) continue;
+    if (g2.expiresAt && Date.parse(g2.expiresAt) < now) continue;
+    if (g2.delegatePrismId !== query.delegatePrismId) continue;
+    if (g2.resourceKind !== query.resourceKind) continue;
+    if (g2.resourceId !== query.resourceId) continue;
+    if (g2.capabilities.includes(query.capability)) {
+      return {
+        allowed: true,
+        grantId: g2.grantId,
+        reason: `granted by ${g2.grantId}`
+      };
+    }
+  }
+  return {
+    allowed: false,
+    reason: `refused: helper ${query.delegatePrismId} lacks "${query.capability}" grant on ${query.resourceKind}:${query.resourceId}`
+  };
+}
+function buildActivityStreamsAudience(params) {
+  const owner = params.ownerPrismId;
+  if (params.scope === "private") {
+    return { to: [owner], cc: [], bto: [], bcc: [] };
+  }
+  const direct = Array.from(/* @__PURE__ */ new Set([owner, ...params.firstDegreeMembers ?? []]));
+  if (params.scope === "first-degree") {
+    return { to: direct, cc: [], bto: [], bcc: [] };
+  }
+  const indirect = Array.from(
+    new Set((params.secondDegreeMembers ?? []).filter((id) => !direct.includes(id)))
+  );
+  return { to: direct, cc: indirect, bto: [], bcc: [] };
+}
+function isActorInAudience(actorPrismId, audience) {
+  return audience.to.includes(actorPrismId) || audience.cc.includes(actorPrismId) || audience.bto.includes(actorPrismId) || audience.bcc.includes(actorPrismId);
+}
+async function createContactReturnAck(inviterIdentity, params) {
+  const unsigned = {
+    schema: CONTACT_RETURN_ACK_SCHEMA,
+    issuerPrismId: inviterIdentity.prismId,
+    peerPrismId: params.peerPrismId.trim(),
+    inviteId: params.inviteId.trim(),
+    returnInviteId: params.returnInviteId.trim(),
+    acknowledgedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    publicKeyJwk: inviterIdentity.publicKeyJwk
+  };
+  const { digest, signatureHex } = await signPayload(inviterIdentity, unsigned);
+  return {
+    ...unsigned,
+    digest,
+    signatureHex
+  };
+}
+async function verifyContactReturnAck(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, reason: "refused: contact return ack must be a JSON object" };
+  }
+  const ack = raw;
+  if (ack.schema !== CONTACT_RETURN_ACK_SCHEMA) {
+    return { ok: false, reason: "refused: unsupported contact return ack schema" };
+  }
+  if (!ack.issuerPrismId?.startsWith("prism:") || !ack.peerPrismId?.startsWith("prism:") || !/^inv-[0-9a-f]{8,32}$/.test(ack.inviteId || "") || !/^inv-[0-9a-f]{8,32}$/.test(ack.returnInviteId || "") || !ack.publicKeyJwk) {
+    return { ok: false, reason: "refused: contact return ack missing required fields" };
+  }
+  if (!prismIdMatchesP256KeySync(ack.issuerPrismId, ack.publicKeyJwk)) {
+    return {
+      ok: false,
+      reason: "refused ERR_CONTACT_KEY_MISMATCH: contact return ack issuerPrismId does not match public key"
+    };
+  }
+  const { digest, signatureHex, ...unsigned } = ack;
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  if (digest !== expectedDigest) {
+    return { ok: false, reason: "refused: contact return ack digest mismatch" };
+  }
+  const sigOk = await verifySignature(ack.publicKeyJwk, digest, signatureHex);
+  if (!sigOk) {
+    return { ok: false, reason: "refused: contact return ack signature failed verification" };
+  }
+  return { ok: true, ack };
+}
+function generateFreshDeviceSyncTopic() {
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  return `prism-sync-${bytesToHex(bytes)}`;
+}
+var CONTACT_INVITE_SCHEMA, CONTACT_RETURN_ACK_SCHEMA, PERMISSION_GRANT_SCHEMA, VALID_CAPABILITIES, SHA256_K, prismIdBindsKey;
+var init_verdantAccessControl = __esm({
+  "src/engine/verdantAccessControl.ts"() {
+    init_studioGeneratorCatalog();
+    CONTACT_INVITE_SCHEMA = "verdant/contact-invite/1";
+    CONTACT_RETURN_ACK_SCHEMA = "verdant/contact-return-ack/1";
+    PERMISSION_GRANT_SCHEMA = "verdant/permission-grant/1";
+    VALID_CAPABILITIES = /* @__PURE__ */ new Set([
+      "read",
+      "write",
+      "share",
+      "approve"
+    ]);
+    SHA256_K = new Uint32Array([
+      1116352408,
+      1899447441,
+      3049323471,
+      3921009573,
+      961987163,
+      1508970993,
+      2453635748,
+      2870763221,
+      3624381080,
+      310598401,
+      607225278,
+      1426881987,
+      1925078388,
+      2162078206,
+      2614888103,
+      3248222580,
+      3835390401,
+      4022224774,
+      264347078,
+      604807628,
+      770255983,
+      1249150122,
+      1555081692,
+      1996064986,
+      2554220882,
+      2821834349,
+      2952996808,
+      3210313671,
+      3336571891,
+      3584528711,
+      113926993,
+      338241895,
+      666307205,
+      773529912,
+      1294757372,
+      1396182291,
+      1695183700,
+      1986661051,
+      2177026350,
+      2456956037,
+      2730485921,
+      2820302411,
+      3259730800,
+      3345764771,
+      3516065817,
+      3600352804,
+      4094571909,
+      275423344,
+      430227734,
+      506948616,
+      659060556,
+      883997877,
+      958139571,
+      1322822218,
+      1537002063,
+      1747873779,
+      1955562222,
+      2024104815,
+      2227730452,
+      2361852424,
+      2428436474,
+      2756734187,
+      3204031479,
+      3329325298
+    ]);
+    prismIdBindsKey = prismIdMatchesP256Key;
+  }
+});
+
 // src/generated/studio/push-engine.mjs
 var push_engine_exports = {};
 __export(push_engine_exports, {
@@ -399,650 +1044,151 @@ var init_push_engine = __esm({
   }
 });
 
-// src/engine/studioGeneratorCatalog.ts
-function rotr32(x, n) {
-  return (x >>> n | x << 32 - n) >>> 0;
-}
-function g(state, a, b, c, d, mx, my) {
-  state[a] = state[a] + state[b] + mx >>> 0;
-  state[d] = rotr32(state[d] ^ state[a], 16);
-  state[c] = state[c] + state[d] >>> 0;
-  state[b] = rotr32(state[b] ^ state[c], 12);
-  state[a] = state[a] + state[b] + my >>> 0;
-  state[d] = rotr32(state[d] ^ state[a], 8);
-  state[c] = state[c] + state[d] >>> 0;
-  state[b] = rotr32(state[b] ^ state[c], 7);
-}
-function round(state, m) {
-  g(state, 0, 4, 8, 12, m[0], m[1]);
-  g(state, 1, 5, 9, 13, m[2], m[3]);
-  g(state, 2, 6, 10, 14, m[4], m[5]);
-  g(state, 3, 7, 11, 15, m[6], m[7]);
-  g(state, 0, 5, 10, 15, m[8], m[9]);
-  g(state, 1, 6, 11, 12, m[10], m[11]);
-  g(state, 2, 7, 8, 13, m[12], m[13]);
-  g(state, 3, 4, 9, 14, m[14], m[15]);
-}
-function compress3(cv, blockWords, counter, blockLen, flags) {
-  const state = new Uint32Array([
-    cv[0],
-    cv[1],
-    cv[2],
-    cv[3],
-    cv[4],
-    cv[5],
-    cv[6],
-    cv[7],
-    BLAKE3_IV[0],
-    BLAKE3_IV[1],
-    BLAKE3_IV[2],
-    BLAKE3_IV[3],
-    Number(counter & 0xffffffffn),
-    Number(counter >> 32n & 0xffffffffn),
-    blockLen >>> 0,
-    flags >>> 0
-  ]);
-  const m = new Uint32Array(blockWords);
-  const next = new Uint32Array(16);
-  for (let r = 0; r < 7; r++) {
-    round(state, m);
-    if (r < 6) {
-      for (let i = 0; i < 16; i++) next[i] = m[BLAKE3_MSG_PERM[i]];
-      m.set(next);
-    }
-  }
-  for (let i = 0; i < 8; i++) {
-    state[i] = (state[i] ^ state[i + 8]) >>> 0;
-    state[i + 8] = (state[i + 8] ^ cv[i]) >>> 0;
-  }
-  return state;
-}
-function bytesToWords(block2) {
-  const words2 = new Uint32Array(16);
-  const view = new DataView(block2.buffer, block2.byteOffset, block2.byteLength);
-  for (let i = 0; i < 16; i++) {
-    words2[i] = view.getUint32(i * 4, true);
-  }
-  return words2;
-}
-function blake3Hex2(input) {
-  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
-  const cvStack = [];
-  let chunkCounter = 0n;
-  const parentCv = (left, right) => {
-    const words2 = new Uint32Array(16);
-    words2.set(left, 0);
-    words2.set(right, 8);
-    return compress3(BLAKE3_IV, words2, 0n, 64, PARENT3).subarray(0, 8);
-  };
-  let offset = 0;
-  let lastChunkCv = new Uint32Array(BLAKE3_IV);
-  let lastBlockWords = new Uint32Array(16);
-  let lastBlockLen = 0;
-  let lastFlags = CHUNK_START3 | CHUNK_END3;
-  const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / 1024));
-  for (let c = 0; c < totalChunks; c++) {
-    const chunkEnd = Math.min(offset + 1024, bytes.byteLength);
-    const chunk = bytes.subarray(offset, chunkEnd);
-    offset = chunkEnd;
-    let cv = new Uint32Array(BLAKE3_IV);
-    const numBlocks = Math.max(1, Math.ceil(chunk.byteLength / 64));
-    for (let b = 0; b < numBlocks; b++) {
-      const start = b * 64;
-      const end = Math.min(start + 64, chunk.byteLength);
-      const padded = new Uint8Array(64);
-      padded.set(chunk.subarray(start, end));
-      const words2 = bytesToWords(padded);
-      let flags = 0;
-      if (b === 0) flags |= CHUNK_START3;
-      if (b === numBlocks - 1) flags |= CHUNK_END3;
-      if (c === totalChunks - 1 && b === numBlocks - 1) {
-        lastChunkCv = cv;
-        lastBlockWords = words2;
-        lastBlockLen = end - start;
-        lastFlags = flags;
-      } else {
-        cv = new Uint32Array(compress3(cv, words2, chunkCounter, end - start, flags).subarray(0, 8));
-      }
-    }
-    if (c < totalChunks - 1) {
-      let newCv = cv;
-      let total = chunkCounter + 1n;
-      while ((total & 1n) === 0n) {
-        const left = cvStack.pop();
-        newCv = new Uint32Array(parentCv(left, newCv));
-        total >>= 1n;
-      }
-      cvStack.push(newCv);
-      chunkCounter += 1n;
-    }
-  }
-  let outWords;
-  if (cvStack.length === 0) {
-    outWords = compress3(lastChunkCv, lastBlockWords, chunkCounter, lastBlockLen, lastFlags | ROOT4).subarray(0, 8);
-  } else {
-    let right = new Uint32Array(
-      compress3(lastChunkCv, lastBlockWords, chunkCounter, lastBlockLen, lastFlags).subarray(0, 8)
-    );
-    while (cvStack.length > 1) {
-      const left2 = cvStack.pop();
-      right = new Uint32Array(parentCv(left2, right));
-    }
-    const left = cvStack.pop();
-    const words2 = new Uint32Array(16);
-    words2.set(left, 0);
-    words2.set(right, 8);
-    outWords = compress3(BLAKE3_IV, words2, 0n, 64, PARENT3 | ROOT4).subarray(0, 8);
-  }
-  const outBytes = new Uint8Array(32);
-  const view = new DataView(outBytes.buffer);
-  for (let i = 0; i < 8; i++) view.setUint32(i * 4, outWords[i], true);
-  return Array.from(outBytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-function blake3Digest(input) {
-  return `blake3:${blake3Hex2(input)}`;
-}
-function canonicalJson2(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson2(v)).join(",")}]`;
-  const entries = Object.entries(value).sort(
-    ([a], [b]) => a < b ? -1 : a > b ? 1 : 0
-  );
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson2(v)}`).join(",")}}`;
-}
-var BLAKE3_IV, BLAKE3_MSG_PERM, CHUNK_START3, CHUNK_END3, PARENT3, ROOT4;
-var init_studioGeneratorCatalog = __esm({
-  "src/engine/studioGeneratorCatalog.ts"() {
-    BLAKE3_IV = new Uint32Array([
-      1779033703,
-      3144134277,
-      1013904242,
-      2773480762,
-      1359893119,
-      2600822924,
-      528734635,
-      1541459225
-    ]);
-    BLAKE3_MSG_PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-    CHUNK_START3 = 1;
-    CHUNK_END3 = 2;
-    PARENT3 = 4;
-    ROOT4 = 8;
-  }
-});
-
-// src/engine/verdantAccessControl.ts
-var verdantAccessControl_exports = {};
-__export(verdantAccessControl_exports, {
-  CONTACT_INVITE_SCHEMA: () => CONTACT_INVITE_SCHEMA,
-  CONTACT_RETURN_ACK_SCHEMA: () => CONTACT_RETURN_ACK_SCHEMA,
-  PERMISSION_GRANT_SCHEMA: () => PERMISSION_GRANT_SCHEMA,
-  buildActivityStreamsAudience: () => buildActivityStreamsAudience,
-  createContactInviteCard: () => createContactInviteCard,
-  createContactReturnAck: () => createContactReturnAck,
-  createSignedPermissionGrant: () => createSignedPermissionGrant,
-  encodeContactInviteUrl: () => encodeContactInviteUrl,
-  evaluateHelperAccess: () => evaluateHelperAccess,
-  generateFreshDeviceSyncTopic: () => generateFreshDeviceSyncTopic,
-  isActorInAudience: () => isActorInAudience,
-  parseContactInviteFromHash: () => parseContactInviteFromHash,
-  prismIdBindsKey: () => prismIdBindsKey,
-  prismIdMatchesP256Key: () => prismIdMatchesP256Key,
-  prismIdMatchesP256KeySync: () => prismIdMatchesP256KeySync,
-  sha256HexSync: () => sha256HexSync2,
-  verifyContactInviteCard: () => verifyContactInviteCard,
-  verifyContactReturnAck: () => verifyContactReturnAck
-});
-function bytesToHex2(bytes) {
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, "0");
-  }
-  return out;
-}
-function hexToBytes2(hex3) {
-  const clean = hex3.trim().toLowerCase();
-  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
-    throw new Error("invalid hex encoding");
-  }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-function toBase64Url(text) {
-  const bytes = new TextEncoder().encode(text);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-function fromBase64Url(b64u2) {
-  const padded = b64u2.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64u2.length + 3) % 4);
-  const bin = atob(padded);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return new TextDecoder().decode(bytes);
-}
-async function signPayload(identity, payload) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    throw new Error("refused: SubtleCrypto unavailable for signing");
-  }
-  const canonical = canonicalJson2(payload);
-  const digest = blake3Digest(canonical);
-  const privateKey = await subtle2.importKey(
-    "jwk",
-    identity.privateKeyJwk,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"]
-  );
-  const sig = new Uint8Array(
-    await subtle2.sign(
-      { name: "ECDSA", hash: "SHA-256" },
-      privateKey,
-      new TextEncoder().encode(digest)
-    )
-  );
-  return { digest, signatureHex: bytesToHex2(sig) };
-}
-async function verifySignature(publicKeyJwk, digest, signatureHex) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) return false;
-  try {
-    const verifyKey = await subtle2.importKey(
-      "jwk",
-      { kty: "EC", crv: "P-256", x: publicKeyJwk.x, y: publicKeyJwk.y, ext: true },
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["verify"]
-    );
-    const sigBytes = hexToBytes2(signatureHex);
-    const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
-    return await subtle2.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      verifyKey,
-      sigBuf,
-      new TextEncoder().encode(digest)
-    );
-  } catch {
-    return false;
-  }
-}
-function sha256HexSync2(input) {
-  const bytes = new TextEncoder().encode(input);
-  const bitLen = bytes.length * 8;
-  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes);
-  padded[bytes.length] = 128;
-  const view = new DataView(padded.buffer);
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 4294967296), false);
-  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-  let h0 = 1779033703;
-  let h1 = 3144134277;
-  let h2 = 1013904242;
-  let h3 = 2773480762;
-  let h4 = 1359893119;
-  let h5 = 2600822924;
-  let h6 = 528734635;
-  let h7 = 1541459225;
-  const w = new Uint32Array(64);
-  const rotr2 = (v, n) => v >>> n | v << 32 - n;
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
-    for (let i = 16; i < 64; i++) {
-      const s0 = rotr2(w[i - 15], 7) ^ rotr2(w[i - 15], 18) ^ w[i - 15] >>> 3;
-      const s1 = rotr2(w[i - 2], 17) ^ rotr2(w[i - 2], 19) ^ w[i - 2] >>> 10;
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
-    }
-    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g2 = h6, h = h7;
-    for (let i = 0; i < 64; i++) {
-      const S1 = rotr2(e, 6) ^ rotr2(e, 11) ^ rotr2(e, 25);
-      const ch = e & f ^ ~e & g2;
-      const temp1 = h + S1 + ch + SHA256_K[i] + w[i] >>> 0;
-      const S0 = rotr2(a, 2) ^ rotr2(a, 13) ^ rotr2(a, 22);
-      const maj = a & b ^ a & c ^ b & c;
-      const temp2 = S0 + maj >>> 0;
-      h = g2;
-      g2 = f;
-      f = e;
-      e = d + temp1 >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = temp1 + temp2 >>> 0;
-    }
-    h0 = h0 + a >>> 0;
-    h1 = h1 + b >>> 0;
-    h2 = h2 + c >>> 0;
-    h3 = h3 + d >>> 0;
-    h4 = h4 + e >>> 0;
-    h5 = h5 + f >>> 0;
-    h6 = h6 + g2 >>> 0;
-    h7 = h7 + h >>> 0;
-  }
-  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
-}
-function prismIdMatchesP256KeySync(prismId, jwk) {
-  if (typeof jwk?.x !== "string" || !jwk.x.length || typeof jwk?.y !== "string" || !jwk.y.length) {
-    return false;
-  }
-  const match = /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.exec(prismId.trim());
-  if (!match) return false;
-  const fp = sha256HexSync2(JSON.stringify({ x: jwk.x, y: jwk.y })).slice(0, 8);
-  return match[1].toLowerCase() === fp;
-}
-async function prismIdMatchesP256Key(prismId, jwk) {
-  return prismIdMatchesP256KeySync(prismId, jwk);
-}
-async function createContactInviteCard(identity, options) {
-  const now = Date.now();
-  const ttlMs = Math.max(1, options.ttlHours ?? 72) * 36e5;
-  const randBytes = new Uint8Array(8);
-  globalThis.crypto.getRandomValues(randBytes);
-  const inviteId = `inv-${bytesToHex2(randBytes)}`;
-  const unsigned = {
-    schema: CONTACT_INVITE_SCHEMA,
-    "@type": "Card",
-    version: "1.0",
-    uid: identity.prismId,
-    inviteId,
-    ...options.inReplyTo?.trim() ? { inReplyTo: options.inReplyTo.trim() } : {},
-    kind: options.kind ?? "human",
-    name: { full: options.displayName.trim() || identity.prismId },
-    ...options.handle?.trim() ? { handle: options.handle.trim() } : {},
-    ...options.note?.trim() ? { note: options.note.trim().slice(0, 160) } : {},
-    ...options.ipnsMailbox && /^k51[0-9a-z]{50,70}$/.test(options.ipnsMailbox) ? { ipnsMailbox: options.ipnsMailbox } : {},
-    onlineServices: {
-      verdant: {
-        service: "verdant",
-        user: identity.prismId
-      }
+// model/verdant-bootstrap.json
+var verdant_bootstrap_default = {
+  schema: "verdant-ui/bootstrap-manifest/1",
+  purpose: "Authoritative Verdant ecosystem bootstrap participation manifest \u2014 names the Verdant kernel, Verdant Studio, VerdantUI, and Verdant-hosted dependency capsules by canonical stitch://verdant/ URIs so browsers, phones, and local hosts verify, hold, and exchange shards together.",
+  packages: [
+    {
+      name: "stitch://verdant/engine",
+      role: "verdant-kernel",
+      repository: "afflom/verdant-engine",
+      version: "2.22.4",
+      capsuleKappa: "fe3f010acf39f7d6918c7729bcc4a0daf2c33b28dc831af4756670f9e5c9913c",
+      capsuleByteLen: 917172,
+      dataShardsK: 4,
+      totalShardsN: 8,
+      pinRelays: [
+        "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/frame-pin.json",
+        "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/frame-pin.json"
+      ],
+      shardRelays: [
+        "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/shards",
+        "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/shards",
+        "https://afflom.github.io/verdant-engine/stitch/v2.22.4/shards"
+      ],
+      serviceParts: ["studio", "catalogs", "demo", "docs"],
+      mirrors: [
+        "https://github.com/afflom/verdant-engine",
+        "https://afflom.github.io/verdant-engine/"
+      ]
     },
-    cryptoKeys: {
-      p256: identity.publicKeyJwk
+    {
+      name: "stitch://verdant/studio",
+      role: "verdant-studio",
+      repository: "afflom/verdant-studio",
+      commit: "77a336569643eb51316d31cdfa6d34bc176b53bd",
+      mirrors: [
+        "https://github.com/afflom/verdant-studio"
+      ]
     },
-    issuedAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + ttlMs).toISOString()
-  };
-  const { digest, signatureHex } = await signPayload(identity, unsigned);
-  return {
-    ...unsigned,
-    digest,
-    signatureHex
-  };
-}
-function encodeContactInviteUrl(baseUrl, card) {
-  const cleanBase = baseUrl.split("#")[0];
-  const encoded = toBase64Url(JSON.stringify(card));
-  return `${cleanBase}#contact-invite=${encoded}`;
-}
-async function verifyContactInviteCard(raw, nowMs = Date.now()) {
-  if (!raw || typeof raw !== "object") {
-    return { ok: false, reason: "refused: contact invite must be a JSON object" };
-  }
-  const obj = raw;
-  if ("syncTopic" in obj || "relayUrl" in obj || "threadId" in obj || "spaceId" in obj) {
-    return {
-      ok: false,
-      reason: "refused: contact invite must carry only an Address Book card (no sync channel or resource grants)"
-    };
-  }
-  if (obj.schema !== CONTACT_INVITE_SCHEMA || obj["@type"] !== "Card" || obj.version !== "1.0") {
-    return { ok: false, reason: "refused: unsupported contact invite card schema" };
-  }
-  const card = raw;
-  if (!card.uid?.startsWith("prism:") || !card.inviteId || !card.cryptoKeys?.p256) {
-    return { ok: false, reason: "refused: contact invite missing Prism ID or public key" };
-  }
-  if (card.inReplyTo !== void 0 && !(typeof card.inReplyTo === "string" && /^inv-[0-9a-f]{8,32}$/.test(card.inReplyTo))) {
-    return { ok: false, reason: "refused: contact invite inReplyTo must be a valid inviteId" };
-  }
-  const keyBound = await prismIdMatchesP256Key(card.uid, card.cryptoKeys.p256);
-  if (!keyBound) {
-    return {
-      ok: false,
-      reason: "refused ERR_CONTACT_KEY_MISMATCH: contact invite Prism ID does not match its P-256 public key"
-    };
-  }
-  if (card.ipnsMailbox !== void 0 && !(typeof card.ipnsMailbox === "string" && /^k51[0-9a-z]{50,70}$/.test(card.ipnsMailbox))) {
-    return { ok: false, reason: "refused: contact invite mailbox must be a k51 IPNS name" };
-  }
-  const expMs = Date.parse(card.expiresAt);
-  if (!Number.isFinite(expMs) || expMs < nowMs) {
-    return { ok: false, reason: "refused: contact invite has expired" };
-  }
-  const { digest, signatureHex, ...unsigned } = card;
-  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
-  if (digest !== expectedDigest) {
-    return { ok: false, reason: "refused: contact invite digest mismatch" };
-  }
-  const sigOk = await verifySignature(card.cryptoKeys.p256, digest, signatureHex);
-  if (!sigOk) {
-    return { ok: false, reason: "refused: contact invite signature failed verification" };
-  }
-  return { ok: true, card };
-}
-async function parseContactInviteFromHash(hash, nowMs = Date.now()) {
-  const clean = hash.replace(/^#/, "");
-  const params = new URLSearchParams(clean);
-  const encoded = params.get("contact-invite");
-  if (!encoded) return null;
-  try {
-    const parsed = JSON.parse(fromBase64Url(encoded));
-    return await verifyContactInviteCard(parsed, nowMs);
-  } catch (err) {
-    return {
-      ok: false,
-      reason: `refused: malformed contact invite link (${err instanceof Error ? err.message : String(err)})`
-    };
-  }
-}
-async function createSignedPermissionGrant(humanIdentity, params) {
-  const delegate = params.delegatePrismId.trim();
-  if (!delegate.startsWith("prism:") || delegate === humanIdentity.prismId) {
-    throw new Error("refused: delegatePrismId must be a distinct Prism ID");
-  }
-  const caps = Array.from(
-    new Set(params.capabilities.filter((c) => VALID_CAPABILITIES.has(c)))
-  ).sort();
-  const rand = new Uint8Array(6);
-  globalThis.crypto.getRandomValues(rand);
-  const unsigned = {
-    schema: PERMISSION_GRANT_SCHEMA,
-    grantId: `grt-${bytesToHex2(rand)}`,
-    delegatorPrismId: humanIdentity.prismId,
-    delegatePrismId: delegate,
-    resourceKind: params.resourceKind,
-    resourceId: params.resourceId.trim(),
-    capabilities: caps,
-    grantedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    ...params.expiresAt ? { expiresAt: params.expiresAt } : {},
-    publicKeyJwk: humanIdentity.publicKeyJwk
-  };
-  const { digest, signatureHex } = await signPayload(humanIdentity, unsigned);
-  return {
-    ...unsigned,
-    digest,
-    signatureHex
-  };
-}
-function evaluateHelperAccess(grants, query) {
-  const now = query.nowMs ?? Date.now();
-  for (const g2 of grants) {
-    if (g2.revokedAt) continue;
-    if (g2.expiresAt && Date.parse(g2.expiresAt) < now) continue;
-    if (g2.delegatePrismId !== query.delegatePrismId) continue;
-    if (g2.resourceKind !== query.resourceKind) continue;
-    if (g2.resourceId !== query.resourceId) continue;
-    if (g2.capabilities.includes(query.capability)) {
-      return {
-        allowed: true,
-        grantId: g2.grantId,
-        reason: `granted by ${g2.grantId}`
-      };
+    {
+      name: "stitch://verdant/verdant-ui",
+      role: "verdant-ui-kernel",
+      repository: "afflom/VerdantUI",
+      pinUrl: "./verdant-pin.json",
+      servicePinsUrl: "./generated/service-pins.json",
+      shardBaseUrl: "./shards",
+      serviceParts: ["holo", "models", "toolchain"],
+      mirrors: [
+        "https://github.com/afflom/VerdantUI",
+        "https://afflom.github.io/VerdantUI/"
+      ]
     }
+  ],
+  dependencies: [
+    {
+      name: "stitch://verdant/deps/uor-matmul",
+      sourceRepository: "UOR-Foundation/uor-matmul",
+      capsuleKappa: "fed21010ac9f3f0e116f55eefc0df9cf0b04d7c9eb2f59abfa0b5ddc09706495",
+      commit: "c00aa3bb34bdc7e8b0348879b5c32b4e842b1c4a",
+      crates: ["uor-matmul", "uor-matmul-codec", "uor-matmul-core", "uor-matmul-gemm", "uor-matmul-kernels"]
+    },
+    {
+      name: "stitch://verdant/deps/uor-compression",
+      sourceRepository: "UOR-Foundation/compression",
+      capsuleKappa: "fd7fec1fef86bd6fec928321eed8b3baee5d6460925c3e9eb02f2fccc6fb89f6",
+      commit: "88bfaf1d7ff1709b65c923966a009c9078720665",
+      crates: ["uorc", "uorc_compress", "uorc_decompress", "uorc_search"]
+    },
+    {
+      name: "stitch://verdant/deps/prismpm",
+      sourceRepository: "UOR-Foundation/prismpm",
+      capsuleKappa: "f97457b0afe8cb56d2de64186e214d8f904a36eb56bad81ab9e17717d3c5800e",
+      commit: "67ba3a17656fae808cfa9e6b7419591e35c977c6",
+      artifacts: ["lean-kernel.mjs", "lean-kernel.wasm.gz", "base.ndjson.gz"]
+    },
+    {
+      name: "stitch://verdant/deps/lexlean",
+      sourceRepository: "UOR-Foundation/lexlean",
+      capsuleKappa: "c684c1e36314d5fc2a67674db46707c130e50fd65d0eeba2f8cb8dffdc061155",
+      commit: "9ba600d071b2bfa6ca990fd38d92a4c47fa9d39c",
+      artifacts: ["lexlean-9ba600d.wasm.gz"]
+    },
+    {
+      name: "stitch://verdant/vtensor",
+      sourceRepository: "afflom/vTensor",
+      role: "ggml-wasm-simd-provider"
+    }
+  ],
+  transportRoutes: [
+    {
+      id: "delegated-ipfs",
+      label: "Public Directory (delegated-ipfs.dev)",
+      url: "https://delegated-ipfs.dev",
+      kind: "delegated-routing",
+      operations: ["ipns:read", "ipns:write", "providers:read"],
+      failureDomain: "shipyard-delegated-routing",
+      throttleScope: "scope:delegated-ipfs.dev",
+      operator: "IPFS Shipyard",
+      evidencedWrite: true,
+      authorized: true,
+      policyAllowed: true
+    },
+    {
+      id: "dweb-link",
+      label: "Public Gateway (dweb.link)",
+      url: "https://dweb.link",
+      kind: "trustless-gateway",
+      operations: ["ipns:read", "car:read", "block:read"],
+      failureDomain: "protocol-labs-kubo-gateway",
+      throttleScope: "scope:dweb.link",
+      operator: "Protocol Labs",
+      evidencedWrite: false,
+      authorized: true,
+      policyAllowed: true
+    },
+    {
+      id: "trustless-gateway",
+      label: "Public Gateway (trustless-gateway.link)",
+      url: "https://trustless-gateway.link",
+      kind: "trustless-gateway",
+      operations: ["ipns:read", "car:read", "block:read"],
+      failureDomain: "web3-storage-trustless",
+      throttleScope: "scope:trustless-gateway.link",
+      operator: "Web3.Storage",
+      evidencedWrite: false,
+      authorized: true,
+      policyAllowed: true
+    },
+    {
+      id: "inbrowser-link",
+      label: "Public Gateway (inbrowser.link)",
+      url: "https://inbrowser.link",
+      kind: "trustless-gateway",
+      operations: ["ipns:read", "car:read"],
+      failureDomain: "helia-service-worker",
+      throttleScope: "scope:inbrowser.link",
+      operator: "IPFS Helia",
+      evidencedWrite: false,
+      authorized: true,
+      policyAllowed: true
+    }
+  ],
+  ipfsGatewayVerificationPolicy: {
+    minVerifiedRoutes: 2
   }
-  return {
-    allowed: false,
-    reason: `refused: helper ${query.delegatePrismId} lacks "${query.capability}" grant on ${query.resourceKind}:${query.resourceId}`
-  };
-}
-function buildActivityStreamsAudience(params) {
-  const owner = params.ownerPrismId;
-  if (params.scope === "private") {
-    return { to: [owner], cc: [], bto: [], bcc: [] };
-  }
-  const direct = Array.from(/* @__PURE__ */ new Set([owner, ...params.firstDegreeMembers ?? []]));
-  if (params.scope === "first-degree") {
-    return { to: direct, cc: [], bto: [], bcc: [] };
-  }
-  const indirect = Array.from(
-    new Set((params.secondDegreeMembers ?? []).filter((id) => !direct.includes(id)))
-  );
-  return { to: direct, cc: indirect, bto: [], bcc: [] };
-}
-function isActorInAudience(actorPrismId, audience) {
-  return audience.to.includes(actorPrismId) || audience.cc.includes(actorPrismId) || audience.bto.includes(actorPrismId) || audience.bcc.includes(actorPrismId);
-}
-async function createContactReturnAck(inviterIdentity, params) {
-  const unsigned = {
-    schema: CONTACT_RETURN_ACK_SCHEMA,
-    issuerPrismId: inviterIdentity.prismId,
-    peerPrismId: params.peerPrismId.trim(),
-    inviteId: params.inviteId.trim(),
-    returnInviteId: params.returnInviteId.trim(),
-    acknowledgedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    publicKeyJwk: inviterIdentity.publicKeyJwk
-  };
-  const { digest, signatureHex } = await signPayload(inviterIdentity, unsigned);
-  return {
-    ...unsigned,
-    digest,
-    signatureHex
-  };
-}
-async function verifyContactReturnAck(raw) {
-  if (!raw || typeof raw !== "object") {
-    return { ok: false, reason: "refused: contact return ack must be a JSON object" };
-  }
-  const ack = raw;
-  if (ack.schema !== CONTACT_RETURN_ACK_SCHEMA) {
-    return { ok: false, reason: "refused: unsupported contact return ack schema" };
-  }
-  if (!ack.issuerPrismId?.startsWith("prism:") || !ack.peerPrismId?.startsWith("prism:") || !/^inv-[0-9a-f]{8,32}$/.test(ack.inviteId || "") || !/^inv-[0-9a-f]{8,32}$/.test(ack.returnInviteId || "") || !ack.publicKeyJwk) {
-    return { ok: false, reason: "refused: contact return ack missing required fields" };
-  }
-  if (!prismIdMatchesP256KeySync(ack.issuerPrismId, ack.publicKeyJwk)) {
-    return {
-      ok: false,
-      reason: "refused ERR_CONTACT_KEY_MISMATCH: contact return ack issuerPrismId does not match public key"
-    };
-  }
-  const { digest, signatureHex, ...unsigned } = ack;
-  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
-  if (digest !== expectedDigest) {
-    return { ok: false, reason: "refused: contact return ack digest mismatch" };
-  }
-  const sigOk = await verifySignature(ack.publicKeyJwk, digest, signatureHex);
-  if (!sigOk) {
-    return { ok: false, reason: "refused: contact return ack signature failed verification" };
-  }
-  return { ok: true, ack };
-}
-function generateFreshDeviceSyncTopic() {
-  const bytes = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(bytes);
-  return `prism-sync-${bytesToHex2(bytes)}`;
-}
-var CONTACT_INVITE_SCHEMA, CONTACT_RETURN_ACK_SCHEMA, PERMISSION_GRANT_SCHEMA, VALID_CAPABILITIES, SHA256_K, prismIdBindsKey;
-var init_verdantAccessControl = __esm({
-  "src/engine/verdantAccessControl.ts"() {
-    init_studioGeneratorCatalog();
-    CONTACT_INVITE_SCHEMA = "verdant/contact-invite/1";
-    CONTACT_RETURN_ACK_SCHEMA = "verdant/contact-return-ack/1";
-    PERMISSION_GRANT_SCHEMA = "verdant/permission-grant/1";
-    VALID_CAPABILITIES = /* @__PURE__ */ new Set([
-      "read",
-      "write",
-      "share",
-      "approve"
-    ]);
-    SHA256_K = new Uint32Array([
-      1116352408,
-      1899447441,
-      3049323471,
-      3921009573,
-      961987163,
-      1508970993,
-      2453635748,
-      2870763221,
-      3624381080,
-      310598401,
-      607225278,
-      1426881987,
-      1925078388,
-      2162078206,
-      2614888103,
-      3248222580,
-      3835390401,
-      4022224774,
-      264347078,
-      604807628,
-      770255983,
-      1249150122,
-      1555081692,
-      1996064986,
-      2554220882,
-      2821834349,
-      2952996808,
-      3210313671,
-      3336571891,
-      3584528711,
-      113926993,
-      338241895,
-      666307205,
-      773529912,
-      1294757372,
-      1396182291,
-      1695183700,
-      1986661051,
-      2177026350,
-      2456956037,
-      2730485921,
-      2820302411,
-      3259730800,
-      3345764771,
-      3516065817,
-      3600352804,
-      4094571909,
-      275423344,
-      430227734,
-      506948616,
-      659060556,
-      883997877,
-      958139571,
-      1322822218,
-      1537002063,
-      1747873779,
-      1955562222,
-      2024104815,
-      2227730452,
-      2361852424,
-      2428436474,
-      2756734187,
-      3204031479,
-      3329325298
-    ]);
-    prismIdBindsKey = prismIdMatchesP256Key;
-  }
-});
+};
 
 // src/engine/verdantOpenTransport.ts
 var BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
@@ -1125,21 +1271,393 @@ function concatBytes(parts) {
   }
   return out;
 }
-async function publishIpnsRecordDelegated(routingBaseUrl, ipnsName, signedRecordBytes, fetchImpl = globalThis.fetch.bind(globalThis)) {
+var DELEGATED_PUT_RETRYABLE_STATUSES = /* @__PURE__ */ new Set([408, 425, 429, 502, 503, 504]);
+var DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS = 4;
+var DELEGATED_PUT_DEFAULT_BASE_DELAY_MS = 350;
+var DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS = 15;
+var DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS = 2;
+var DEFAULT_GATEWAY_429_COOLDOWN_MS = 6e4;
+var MAX_GATEWAY_COOLDOWN_MS = 24 * 60 * 60 * 1e3;
+var DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS = 3e4;
+var MAX_OPAQUE_NETWORK_COOLDOWN_MS = 3e5;
+var TransportFailureError = class extends Error {
+  constructor(message, detail) {
+    super(message);
+    this.name = "TransportFailureError";
+    this.detail = detail;
+  }
+};
+var gatewayCooldownUntilMs = /* @__PURE__ */ new Map();
+var routeFailureCount = /* @__PURE__ */ new Map();
+var scopePolicyDenials = /* @__PURE__ */ new Map();
+function cooldownKeyForUrl(rawUrl) {
+  const trimmed = rawUrl.trim();
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
+}
+function hostOnlyForUrl(rawUrl) {
+  const trimmed = rawUrl.trim();
+  try {
+    return new URL(trimmed).host.toLowerCase();
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, "").split("/")[0]?.toLowerCase() || trimmed;
+  }
+}
+function scopeKeyForRoute(rawUrl, throttleScope) {
+  const trimmed = throttleScope?.trim();
+  if (trimmed) return `scope:${trimmed.toLowerCase()}`;
+  const originKey = cooldownKeyForUrl(rawUrl);
+  return originKey ? `scope:${originKey}` : null;
+}
+function computeModeledBackoffWithJitterMs(failureCount, opts) {
+  const baseMs = Math.max(0, opts?.baseMs ?? DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS);
+  const maxMs = Math.max(baseMs, opts?.maxMs ?? MAX_OPAQUE_NETWORK_COOLDOWN_MS);
+  const count = Math.max(1, Math.floor(failureCount));
+  const rawExp = Math.min(maxMs, baseMs * Math.pow(2, count - 1));
+  const ratio = Math.max(0, opts?.jitterRatio ?? 0.15);
+  const rand = opts?.randomFn ? opts.randomFn() : Math.random();
+  const jitter = Math.round(rawExp * ratio * Math.min(1, Math.max(0, rand)));
+  return Math.min(MAX_GATEWAY_COOLDOWN_MS, rawExp + jitter);
+}
+function parseGatewayRetryAfterMs(headerOrSec, nowMs = Date.now()) {
+  if (typeof headerOrSec === "number") {
+    return Number.isFinite(headerOrSec) && headerOrSec >= 0 ? Math.min(Math.round(headerOrSec * 1e3), MAX_GATEWAY_COOLDOWN_MS) : null;
+  }
+  if (typeof headerOrSec !== "string") return null;
+  const trimmed = headerOrSec.trim();
+  if (!trimmed) return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.min(Math.round(seconds * 1e3), MAX_GATEWAY_COOLDOWN_MS) : null;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isNaN(dateMs)) {
+    return Math.min(Math.max(0, dateMs - nowMs), MAX_GATEWAY_COOLDOWN_MS);
+  }
+  return null;
+}
+function markGatewayRateLimited(url, retryAfterHeaderOrSec, nowMs = Date.now(), opts) {
+  const key = cooldownKeyForUrl(url);
+  if (!key) return 0;
+  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
+  const cooldownMs = parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS;
+  const until = nowMs + cooldownMs;
+  const prev = gatewayCooldownUntilMs.get(key) ?? 0;
+  if (until > prev) {
+    gatewayCooldownUntilMs.set(key, until);
+  }
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (sKey) {
+    const prevScope = gatewayCooldownUntilMs.get(sKey) ?? 0;
+    if (until > prevScope) {
+      gatewayCooldownUntilMs.set(sKey, until);
+    }
+  }
+  return cooldownMs;
+}
+function markRouteRateLimited(url, retryAfterHeaderOrSec, nowMs = Date.now(), opts) {
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (!originKey && !sKey) return 0;
+  const countKey = sKey ?? originKey;
+  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
+  routeFailureCount.set(countKey, failures);
+  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
+  const modeledMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
+  const cooldownMs = Math.min(
+    MAX_GATEWAY_COOLDOWN_MS,
+    Math.max(parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS, modeledMs)
+  );
+  const until = nowMs + cooldownMs;
+  for (const k of [originKey, sKey]) {
+    if (!k) continue;
+    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
+    if (until > prev) gatewayCooldownUntilMs.set(k, until);
+  }
+  return cooldownMs;
+}
+function markRouteOpaqueNetworkError(url, opts) {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (!originKey && !sKey) return 0;
+  const countKey = sKey ?? originKey;
+  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
+  routeFailureCount.set(countKey, failures);
+  const cooldownMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
+  const until = nowMs + cooldownMs;
+  for (const k of [originKey, sKey]) {
+    if (!k) continue;
+    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
+    if (until > prev) gatewayCooldownUntilMs.set(k, until);
+  }
+  return cooldownMs;
+}
+function markScopePolicyDenied(url, reason, opts) {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  for (const k of [originKey, sKey]) {
+    if (k) scopePolicyDenials.set(k, { reason, recordedAtMs: nowMs });
+  }
+}
+function getScopePolicyDenialReason(url, throttleScope) {
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  if (sKey && scopePolicyDenials.has(sKey)) {
+    return scopePolicyDenials.get(sKey).reason;
+  }
+  const originKey = cooldownKeyForUrl(url);
+  if (originKey && scopePolicyDenials.has(originKey)) {
+    return scopePolicyDenials.get(originKey).reason;
+  }
+  return null;
+}
+function getRouteCooldownRemainingMs(url, throttleScope, nowMs = Date.now()) {
+  let maxRemaining = 0;
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  for (const key of [originKey, sKey]) {
+    if (!key) continue;
+    const until = gatewayCooldownUntilMs.get(key);
+    if (until === void 0) continue;
+    const remaining = until - nowMs;
+    if (remaining <= 0) {
+      gatewayCooldownUntilMs.delete(key);
+      continue;
+    }
+    if (remaining > maxRemaining) maxRemaining = remaining;
+  }
+  return maxRemaining;
+}
+function getGatewayCooldownRemainingMs(url, nowMs = Date.now()) {
+  const key = cooldownKeyForUrl(url);
+  if (!key) return 0;
+  const until = gatewayCooldownUntilMs.get(key);
+  if (until === void 0) return 0;
+  const remaining = until - nowMs;
+  if (remaining <= 0) {
+    gatewayCooldownUntilMs.delete(key);
+    return 0;
+  }
+  return remaining;
+}
+function isGatewayRateLimited(url, nowMs = Date.now()) {
+  return getGatewayCooldownRemainingMs(url, nowMs) > 0;
+}
+function clearGatewayCooldown(url, throttleScope) {
+  const key = cooldownKeyForUrl(url);
+  if (key) {
+    gatewayCooldownUntilMs.delete(key);
+    routeFailureCount.delete(key);
+    scopePolicyDenials.delete(key);
+  }
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  if (sKey) {
+    gatewayCooldownUntilMs.delete(sKey);
+    routeFailureCount.delete(sKey);
+    scopePolicyDenials.delete(sKey);
+  }
+}
+function parseRetryAfterSeconds(headerVal) {
+  const ms = parseGatewayRetryAfterMs(headerVal);
+  return ms !== null ? ms / 1e3 : null;
+}
+function formatDelegatedGatewayRecoveryHint(baseUrl, detail) {
+  return `refused: Delegated Routing V1 PUT ${detail} on ${hostOnlyForUrl(baseUrl)}. Configure a custom Delegated Routing URL (ipnsRoutingUrl) or Open Mailbox URL (openMailboxUrl) in Settings, or switch egress IP.`;
+}
+async function publishIpnsRecordDelegated(routingBaseUrl, ipnsName, signedRecordBytes, fetchImpl = globalThis.fetch.bind(globalThis), opts) {
   const base = routingBaseUrl.replace(/\/+$/, "");
+  const host = hostOnlyForUrl(base);
+  const stage = opts?.stage ?? "head-put";
+  const nowMs = opts?.nowMs ?? Date.now();
+  const denialReason = getScopePolicyDenialReason(base, opts?.throttleScope);
+  if (denialReason) {
+    throw new TransportFailureError(
+      formatDelegatedGatewayRecoveryHint(base, `scope policy denied (${denialReason})`),
+      {
+        stage,
+        operation: "ipns:write",
+        host,
+        status: 403,
+        exposedRetryAfterSec: null,
+        opaqueNetworkError: false,
+        scopeDenied: true,
+        indeterminateOutcome: false
+      }
+    );
+  }
+  const activeCooldownMs = getRouteCooldownRemainingMs(base, opts?.throttleScope, nowMs);
+  if (activeCooldownMs > 0) {
+    throw new TransportFailureError(
+      formatDelegatedGatewayRecoveryHint(
+        base,
+        `rate-limited with HTTP 429 cooldown active (Retry-After: ${Math.ceil(activeCooldownMs / 1e3)}s)`
+      ),
+      {
+        stage,
+        operation: "ipns:write",
+        host,
+        status: 429,
+        exposedRetryAfterSec: Math.ceil(activeCooldownMs / 1e3),
+        opaqueNetworkError: false,
+        scopeDenied: false,
+        indeterminateOutcome: false
+      }
+    );
+  }
   const url = `${base}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
   const bodyBuf = signedRecordBytes.buffer.slice(
     signedRecordBytes.byteOffset,
     signedRecordBytes.byteOffset + signedRecordBytes.byteLength
   );
-  const res = await fetchImpl(url, {
-    method: "PUT",
-    headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
-    body: bodyBuf
-  });
-  if (!res.ok) {
-    throw new Error(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`);
+  const maxAttempts = Math.max(1, opts?.maxAttempts ?? DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS);
+  const netMaxAttempts = opts?.maxAttempts !== void 0 ? Math.min(maxAttempts, 3) : Math.min(maxAttempts, DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS);
+  const baseDelayMs = Math.max(0, opts?.baseDelayMs ?? DELEGATED_PUT_DEFAULT_BASE_DELAY_MS);
+  const sleepImpl = opts?.sleepImpl ?? ((ms) => new Promise((resolve5) => setTimeout(resolve5, ms)));
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let res;
+    try {
+      res = await fetchImpl(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
+        body: bodyBuf
+      });
+    } catch (err) {
+      if (err instanceof TypeError) {
+        const netMsg = err.message || "Failed to fetch";
+        const netErr = new TransportFailureError(
+          formatDelegatedGatewayRecoveryHint(
+            base,
+            `network/CORS failure (${netMsg} \u2014 possible browser CORS block on HTTP 429 rate-limit or unreachable gateway)`
+          ),
+          {
+            stage: stage === "head-put" ? "preflight-or-network" : stage,
+            operation: "ipns:write",
+            host,
+            status: null,
+            browserError: netMsg,
+            exposedRetryAfterSec: null,
+            opaqueNetworkError: true,
+            scopeDenied: false,
+            indeterminateOutcome: false
+          }
+        );
+        if (attempt + 1 < netMaxAttempts) {
+          lastError = netErr;
+          const shortDelay = Math.min(baseDelayMs, 250);
+          const jitter = shortDelay > 0 ? Math.floor(Math.random() * Math.min(75, shortDelay)) : 0;
+          await sleepImpl(shortDelay + jitter);
+          continue;
+        }
+        markRouteOpaqueNetworkError(base, {
+          throttleScope: opts?.throttleScope,
+          nowMs: opts?.nowMs,
+          randomFn: opts?.randomFn
+        });
+        throw netErr;
+      }
+      const errName = err instanceof Error ? err.name : "";
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errName === "AbortError" || /timeout|timed out|abort/i.test(errMsg)) {
+        throw new TransportFailureError(
+          formatDelegatedGatewayRecoveryHint(base, `timed out (${errMsg || "timeout"})`),
+          {
+            stage,
+            operation: "ipns:write",
+            host,
+            status: null,
+            browserError: errMsg || "timeout",
+            exposedRetryAfterSec: null,
+            opaqueNetworkError: false,
+            scopeDenied: false,
+            indeterminateOutcome: true
+          }
+        );
+      }
+      throw err;
+    }
+    if (res.ok) {
+      clearGatewayCooldown(base, opts?.throttleScope);
+      return;
+    }
+    if (res.status === 403 || res.status === 451) {
+      const reason = `HTTP ${res.status} policy denial`;
+      markScopePolicyDenied(base, reason, { throttleScope: opts?.throttleScope, nowMs: opts?.nowMs });
+      throw new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, reason), {
+        stage,
+        operation: "ipns:write",
+        host,
+        status: res.status,
+        exposedRetryAfterSec: null,
+        opaqueNetworkError: false,
+        scopeDenied: true,
+        indeterminateOutcome: false
+      });
+    }
+    const retryAfterHeader = res.headers?.get?.("Retry-After") ?? null;
+    const retryAfterSec = parseRetryAfterSeconds(retryAfterHeader);
+    if (res.status === 429 && retryAfterSec !== null && retryAfterSec > DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS) {
+      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
+        throttleScope: opts?.throttleScope,
+        randomFn: opts?.randomFn
+      });
+      throw new TransportFailureError(
+        formatDelegatedGatewayRecoveryHint(
+          base,
+          `rate-limited with HTTP 429 (Retry-After: ${Math.ceil(retryAfterSec)}s; Cloudflare/gateway cooldown active)`
+        ),
+        {
+          stage,
+          operation: "ipns:write",
+          host,
+          status: 429,
+          exposedRetryAfterSec: Math.ceil(retryAfterSec),
+          opaqueNetworkError: false,
+          scopeDenied: false,
+          indeterminateOutcome: false
+        }
+      );
+    }
+    const statusErr = res.status === 429 ? new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, "rate-limited with HTTP 429"), {
+      stage,
+      operation: "ipns:write",
+      host,
+      status: 429,
+      exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
+      opaqueNetworkError: false,
+      scopeDenied: false,
+      indeterminateOutcome: false
+    }) : new TransportFailureError(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`, {
+      stage,
+      operation: "ipns:write",
+      host,
+      status: res.status,
+      exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
+      opaqueNetworkError: false,
+      scopeDenied: false,
+      indeterminateOutcome: res.status === 504 || res.status === 408
+    });
+    if (DELEGATED_PUT_RETRYABLE_STATUSES.has(res.status) && attempt + 1 < maxAttempts) {
+      lastError = statusErr;
+      const retryAfterMs = retryAfterSec !== null ? Math.round(retryAfterSec * 1e3) : null;
+      const jitter = baseDelayMs > 0 ? Math.floor(Math.random() * Math.min(100, baseDelayMs)) : 0;
+      const delayMs = retryAfterMs ?? baseDelayMs * 2 ** attempt + jitter;
+      await sleepImpl(delayMs);
+      continue;
+    }
+    if (res.status === 429) {
+      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
+        throttleScope: opts?.throttleScope,
+        randomFn: opts?.randomFn
+      });
+    }
+    throw statusErr;
   }
+  throw lastError ?? new Error("refused: Delegated Routing V1 PUT failed");
 }
 var textEncoder = new TextEncoder();
 var MULTICODEC_LIBP2P_KEY = 114;
@@ -1503,6 +2021,154 @@ async function verifyAndDecodeIpnsV2Record(ipnsName, recordBytes) {
 var RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
   "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(/../g).map((h) => parseInt(h, 16))
 );
+var DEFAULT_MIN_INDEPENDENT_WRITERS = 2;
+function evaluateGatewayReleaseDecision(facts) {
+  return facts.independentWritersSufficient ? "eligible" : "refuseSingleWriter";
+}
+function evaluateGatewayRouteDecision(facts) {
+  if (facts.scopeDenied) return "deny";
+  if (facts.routeAuthorized && facts.operationSupported && facts.cooldownElapsed) return "eligible";
+  return "skip";
+}
+function evaluateGatewaySendDecision(facts) {
+  if (facts.scopeDenied) return "deny";
+  if (facts.audienceChanged) return "holdForAudience";
+  if (facts.allRecipientReceipts) return "complete";
+  if (facts.claimHeldElsewhere) return "waitForClaim";
+  if (facts.matchingHeadVerified) return "awaitRecipientReceipts";
+  if (facts.headOutcomeUnknown) return "reconcileHead";
+  if (facts.writerReady && facts.dependencyMissing) return "retryDependencies";
+  if (facts.writerReady) return "requestMailboxPublication";
+  return "keepQueued";
+}
+function evaluateGatewayDirectRecipientDecision(facts) {
+  if (facts.scopeDenied) return "deny";
+  if (facts.audienceChanged) return "holdForAudience";
+  if (facts.outsideOriginalAudience) return "deny";
+  if (facts.verifiedReceipt) return "settled";
+  if (facts.directClaimHeldElsewhere) return "waitForDirectClaim";
+  if (facts.transportAccepted && facts.receiptWaitActive) return "awaitVerifiedReceipt";
+  if (facts.routeAuthorized && facts.routeCapable && facts.routeReachable && facts.cooldownElapsed) {
+    return "claimDirectRecipient";
+  }
+  return "keepPending";
+}
+function evaluateGatewayMailboxDecision(facts) {
+  if (facts.otherEventReserved) return "waitForMailbox";
+  if (facts.verifiedCommittedRecord) return "commitCheckpointAndRelease";
+  if (facts.verifiedSafeCurrentParent && facts.priorAttemptFenced && facts.reservedRecordSuperseded) {
+    return "reprepareSameEventUnderReservation";
+  }
+  if (facts.outcomeUnknown && facts.verifiedSafeCurrentParent && facts.sameReservedRecord) {
+    return "retryIdenticalRecordUnderReservation";
+  }
+  if (facts.outcomeUnknown) return "keepReservationAndReconcile";
+  if (facts.reservationOwned && facts.preparedBytesPersisted) return "publishReservedRecord";
+  if (facts.reservationOwned) return "prepareReservedRecord";
+  return "reserveAndReadVerifiedParent";
+}
+function normalizeTransportRouteUrl(rawUrl) {
+  return rawUrl.trim().replace(/\/+$/, "");
+}
+function canonicalFailureDomainForRoute(route, byId) {
+  let target = route;
+  const visited = /* @__PURE__ */ new Set();
+  while (target.aliasOf && !visited.has(target.id)) {
+    visited.add(target.id);
+    const next = byId.get(target.aliasOf);
+    if (!next) break;
+    target = next;
+  }
+  if (typeof target.failureDomain === "string" && target.failureDomain.trim()) {
+    return target.failureDomain.trim().toLowerCase();
+  }
+  if (typeof target.operator === "string" && target.operator.trim()) {
+    return `operator:${target.operator.trim().toLowerCase()}`;
+  }
+  try {
+    return `host:${new URL(target.url).hostname.toLowerCase()}`;
+  } catch {
+    return `raw:${normalizeTransportRouteUrl(target.url).toLowerCase()}`;
+  }
+}
+function qualifyReleaseIpnsWriters(routes, opts) {
+  const minIndependentWriters = Math.max(2, opts?.minIndependentWriters ?? DEFAULT_MIN_INDEPENDENT_WRITERS);
+  const byId = new Map(routes.map((r) => [r.id, r]));
+  const distinctDomains = /* @__PURE__ */ new Set();
+  const qualifiedWriters = [];
+  let readOnlyOrUncapableCount = 0;
+  let aliasCollapsedCount = 0;
+  for (const r of routes) {
+    const canWriteIpns = r.authorized !== false && r.policyAllowed !== false && (r.kind === "delegated-routing" || r.kind === "open-mailbox") && Array.isArray(r.operations) && r.operations.includes("ipns:write") && r.evidencedWrite === true;
+    if (!canWriteIpns) {
+      readOnlyOrUncapableCount += 1;
+      continue;
+    }
+    const domain = canonicalFailureDomainForRoute(r, byId);
+    if (distinctDomains.has(domain)) {
+      aliasCollapsedCount += 1;
+      continue;
+    }
+    distinctDomains.add(domain);
+    qualifiedWriters.push(r);
+  }
+  const distinctFailureDomains = Array.from(distinctDomains);
+  const decision = evaluateGatewayReleaseDecision({
+    independentWritersSufficient: distinctFailureDomains.length >= minIndependentWriters
+  });
+  if (decision === "refuseSingleWriter") {
+    return {
+      ok: false,
+      decision,
+      code: "ERR_SINGLE_HOST_DEPENDENCY",
+      reason: `refused ERR_SINGLE_HOST_DEPENDENCY: found ${distinctFailureDomains.length} independent authorized IPNS writer domain(s) (need >= ${minIndependentWriters}; read-only/un-evidenced=${readOnlyOrUncapableCount}, same-domain aliases=${aliasCollapsedCount})`,
+      minIndependentWriters,
+      distinctFailureDomains,
+      qualifiedWriters,
+      readOnlyOrUncapableCount,
+      aliasCollapsedCount
+    };
+  }
+  return {
+    ok: true,
+    decision,
+    minIndependentWriters,
+    distinctFailureDomains,
+    qualifiedWriters,
+    readOnlyOrUncapableCount,
+    aliasCollapsedCount
+  };
+}
+function selectEligibleIpnsWriters(routes, opts) {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const op = opts?.operation ?? "ipns:write";
+  const eligible = [];
+  const skipped = [];
+  let anyScopeDenied = false;
+  for (const route of routes) {
+    const scopeReason = route.policyAllowed === false ? "policy-disabled" : getScopePolicyDenialReason(route.url, route.throttleScope);
+    const scopeDenied = scopeReason !== null;
+    if (scopeDenied) anyScopeDenied = true;
+    const cooldownMs = getRouteCooldownRemainingMs(route.url, route.throttleScope, nowMs);
+    const decision = evaluateGatewayRouteDecision({
+      scopeDenied,
+      routeAuthorized: route.authorized !== false,
+      operationSupported: Array.isArray(route.operations) && route.operations.includes(op) && (op !== "ipns:write" || route.evidencedWrite !== false),
+      cooldownElapsed: cooldownMs <= 0
+    });
+    if (decision === "eligible") {
+      eligible.push(route);
+    } else {
+      skipped.push({
+        route,
+        decision,
+        cooldownRemainingMs: cooldownMs,
+        reason: scopeDenied ? `scope denied (${scopeReason})` : cooldownMs > 0 ? `cooldown active (${Math.ceil(cooldownMs / 1e3)}s remaining)` : "unauthorized or unsupported operation"
+      });
+    }
+  }
+  return { eligible, skipped, scopeDenied: anyScopeDenied && eligible.length === 0 };
+}
 var IPNS_READ_VIA_BROWSER = "verdantui";
 var IPNS_READ_VIA_HOST = "verdant-mcp";
 function ipnsRecordReadUrl(routingBase, ipnsName, via = IPNS_READ_VIA_BROWSER) {
@@ -1512,52 +2178,85 @@ var IPNS_HEAD_WINDOW_MS = 3e4;
 function ipnsHeadReadUrl(routingBase, ipnsName, via = IPNS_READ_VIA_BROWSER, nowMs = Date.now()) {
   return `${ipnsRecordReadUrl(routingBase, ipnsName, via)}&w=${Math.floor(nowMs / IPNS_HEAD_WINDOW_MS)}`;
 }
-var DEFAULT_VERDANT_GATEWAYS = Object.freeze([
-  {
-    id: "github-mirror",
-    label: "Public Static Mirror",
-    url: "https://afflom.github.io/VerdantUI/",
-    kind: "app-site",
+function parseModelTransportRoutes() {
+  const rawList = verdant_bootstrap_default.transportRoutes;
+  if (!Array.isArray(rawList)) return [];
+  return rawList.filter((r) => Boolean(r && typeof r.url === "string" && r.url.trim()));
+}
+var MODEL_TRANSPORT_ROUTES = Object.freeze(parseModelTransportRoutes());
+var DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL = (() => {
+  const firstWriter = MODEL_TRANSPORT_ROUTES.find(
+    (r) => r.kind === "delegated-routing" && r.operations.includes("ipns:write")
+  );
+  return normalizeTransportRouteUrl(firstWriter?.url ?? "");
+})();
+var DEFAULT_BOOTSTRAP_TRUSTLESS_GATEWAY_URL = (() => {
+  const firstRead = MODEL_TRANSPORT_ROUTES.find((r) => r.kind === "trustless-gateway");
+  return normalizeTransportRouteUrl(firstRead?.url ?? "");
+})();
+var DEFAULT_VERDANT_GATEWAYS = Object.freeze(
+  MODEL_TRANSPORT_ROUTES.filter(
+    (r) => r.kind === "app-site" || r.kind === "trustless-gateway" || r.kind === "delegated-routing"
+  ).map((r) => ({
+    id: r.id,
+    label: r.label ?? r.id,
+    url: normalizeTransportRouteUrl(r.url),
+    kind: r.kind,
     builtIn: true
-  },
-  {
-    id: "delegated-ipfs",
-    label: "Public Directory (delegated-ipfs.dev)",
-    url: "https://delegated-ipfs.dev",
-    kind: "delegated-routing",
-    builtIn: true
-  },
-  {
-    id: "dweb-link",
-    label: "Public Gateway (dweb.link)",
-    url: "https://dweb.link",
-    kind: "trustless-gateway",
-    builtIn: true
-  },
-  {
-    id: "trustless-gateway",
-    label: "Public Gateway (trustless-gateway.link)",
-    url: "https://trustless-gateway.link",
-    kind: "trustless-gateway",
-    builtIn: true
-  },
-  {
-    id: "inbrowser-link",
-    label: "Public Gateway (inbrowser.link)",
-    url: "https://inbrowser.link",
-    kind: "trustless-gateway",
-    builtIn: true
+  }))
+);
+function resolveBootstrapIpnsWriteRoutes(customRoutes) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const pushRoute = (r) => {
+    const key = normalizeTransportRouteUrl(r.url);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ ...r, url: key });
+  };
+  for (const item of customRoutes ?? []) {
+    if (typeof item === "string") {
+      const clean = normalizeTransportRouteUrl(item);
+      if (!clean) continue;
+      let domain = clean;
+      try {
+        domain = `host:${new URL(clean).hostname.toLowerCase()}`;
+      } catch {
+      }
+      pushRoute({
+        id: `custom-${out.length}`,
+        url: clean,
+        kind: "delegated-routing",
+        operations: ["ipns:read", "ipns:write"],
+        failureDomain: domain,
+        throttleScope: `scope:${domain}`,
+        evidencedWrite: true,
+        authorized: true,
+        policyAllowed: true
+      });
+    } else if (item && typeof item.url === "string") {
+      pushRoute(item);
+    }
   }
-]);
+  for (const r of MODEL_TRANSPORT_ROUTES) {
+    if ((r.kind === "delegated-routing" || r.kind === "open-mailbox") && r.operations.includes("ipns:write")) {
+      pushRoute(r);
+    }
+  }
+  return out;
+}
+
+// scripts/verdant-mcp-server.ts
+init_verdantAccessControl();
 
 // src/generated/studio/history-envelope.mjs
 var IV = new Uint32Array([1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]);
 var PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-var CHUNK_START = 1;
-var CHUNK_END = 2;
-var PARENT = 4;
-var ROOT = 8;
-function compress(cv, m, counter, len, flags) {
+var CHUNK_START2 = 1;
+var CHUNK_END2 = 2;
+var PARENT2 = 4;
+var ROOT2 = 8;
+function compress2(cv, m, counter, len, flags) {
   const v = new Uint32Array(16);
   v.set(cv);
   v.set(IV.subarray(0, 4), 8);
@@ -1608,9 +2307,9 @@ function blake3(bytes) {
     let cv = IV;
     for (let b = 0; b < blocks; b++) {
       const o2 = start + b * 64, len = Math.min(64, end - o2);
-      let flags = (b === 0 ? CHUNK_START : 0) | (b === blocks - 1 ? CHUNK_END : 0);
-      if (c === chunks - 1 && b === blocks - 1 && stack.length === 0) flags |= ROOT;
-      cv = compress(cv, words(bytes, o2), c, len, flags).slice(0, 8);
+      let flags = (b === 0 ? CHUNK_START2 : 0) | (b === blocks - 1 ? CHUNK_END2 : 0);
+      if (c === chunks - 1 && b === blocks - 1 && stack.length === 0) flags |= ROOT2;
+      cv = compress2(cv, words(bytes, o2), c, len, flags).slice(0, 8);
     }
     if (c === chunks - 1) {
       out = cv;
@@ -1622,7 +2321,7 @@ function blake3(bytes) {
       const m = new Uint32Array(16);
       m.set(left);
       m.set(cv, 8);
-      cv = compress(IV, m, 0, 64, PARENT).slice(0, 8);
+      cv = compress2(IV, m, 0, 64, PARENT2).slice(0, 8);
       total >>= 1;
     }
     stack.push(cv);
@@ -1632,7 +2331,7 @@ function blake3(bytes) {
     const m = new Uint32Array(16);
     m.set(left);
     m.set(out, 8);
-    out = compress(IV, m, 0, 64, PARENT | (stack.length === 0 ? ROOT : 0)).slice(0, 8);
+    out = compress2(IV, m, 0, 64, PARENT2 | (stack.length === 0 ? ROOT2 : 0)).slice(0, 8);
   }
   const o = new Uint8Array(32);
   for (let i = 0; i < 32; i++) o[i] = out[i >> 2] >>> 8 * (i & 3) & 255;
@@ -1689,14 +2388,14 @@ var VALID_PAYLOAD_KINDS = /* @__PURE__ */ new Set([
   "ack",
   "reject"
 ]);
-function bytesToHex(bytes) {
+function bytesToHex2(bytes) {
   let out = "";
   for (let i = 0; i < bytes.length; i++) {
     out += bytes[i].toString(16).padStart(2, "0");
   }
   return out;
 }
-function hexToBytes(hex3) {
+function hexToBytes2(hex3) {
   const clean = hex3.trim().toLowerCase();
   if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
     throw new Error("invalid hex");
@@ -1714,7 +2413,7 @@ function envelopeKeyThumbprint(jwk) {
 function generateReplayNonceHex() {
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
-  return bytesToHex(bytes);
+  return bytesToHex2(bytes);
 }
 async function createSignedEnvelopeV2(identity, params) {
   const subtle2 = globalThis.crypto?.subtle;
@@ -1765,7 +2464,7 @@ async function createSignedEnvelopeV2(identity, params) {
     id,
     digest,
     signatures: {
-      p256Hex: bytesToHex(sig),
+      p256Hex: bytesToHex2(sig),
       ...params.mlDsa65Hex ? { mlDsa65Hex: params.mlDsa65Hex } : {}
     },
     publicKeyJwk: identity.publicKeyJwk
@@ -1862,7 +2561,7 @@ async function verifyEnvelopeV2(raw, ctx = {}) {
       false,
       ["verify"]
     );
-    const sigBytes = hexToBytes(env.signatures.p256Hex);
+    const sigBytes = hexToBytes2(env.signatures.p256Hex);
     const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
     const valid = await subtle2.verify(
       { name: "ECDSA", hash: "SHA-256" },
@@ -1934,8 +2633,9 @@ async function sha256HexBytes(bytes) {
   const digest = new Uint8Array(await subtle2.digest("SHA-256", buf));
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function publishV2OnlyParts(routingUrl, bytes, fetchImpl) {
+async function prepareV2OnlyPartsSigned(bytes, role = "part") {
   const parts = [];
+  const signedRecords = [];
   for (let off = 0; off < bytes.byteLength; off += CHUNK_BYTES) {
     const slice = bytes.subarray(off, Math.min(bytes.byteLength, off + CHUNK_BYTES));
     const kp = await createEd25519IpnsKeypair();
@@ -1948,17 +2648,26 @@ async function publishV2OnlyParts(routingUrl, bytes, fetchImpl) {
       validityMs: 48 * 36e5,
       v2Only: true
     });
-    await publishIpnsRecordDelegated(routingUrl, kp.ipnsName, rec, fetchImpl);
-    parts.push({
+    const partRef = {
       ipns: kp.ipnsName,
       bytes: slice.byteLength,
       sha256: await sha256HexBytes(slice)
+    };
+    parts.push(partRef);
+    signedRecords.push({
+      ipnsName: kp.ipnsName,
+      recordBytes: rec,
+      role,
+      partRef
     });
   }
-  return { sha256: await sha256HexBytes(bytes), parts };
+  return { sha256: await sha256HexBytes(bytes), parts, signedRecords };
 }
 var MAX_INLINE_ENVELOPE_BYTES = 3e3;
 async function fetchPartRecord(routingBase, ipnsName, fetchImpl, via = IPNS_READ_VIA_BROWSER, nowMs = Date.now()) {
+  if (isGatewayRateLimited(routingBase, nowMs)) {
+    return null;
+  }
   const plain = ipnsRecordReadUrl(routingBase, ipnsName, via);
   for (const url of [plain, `${plain}&r=${nowMs.toString(36)}`]) {
     try {
@@ -1966,7 +2675,12 @@ async function fetchPartRecord(routingBase, ipnsName, fetchImpl, via = IPNS_READ
         headers: { Accept: "application/vnd.ipfs.ipns-record" },
         cache: "no-store"
       });
+      if (res.status === 429) {
+        markGatewayRateLimited(routingBase, res.headers?.get?.("Retry-After") ?? null, nowMs);
+        return null;
+      }
       if (!res.ok) continue;
+      clearGatewayCooldown(routingBase);
       const dec2 = await verifyAndDecodeIpnsV2Record(ipnsName, new Uint8Array(await res.arrayBuffer()));
       if (dec2.ok && dec2.embeddedBytes) return dec2.embeddedBytes;
     } catch {
@@ -2007,16 +2721,259 @@ async function resolveRelayPayload(envelope, routingUrl, fetchImpl, via = IPNS_R
     return void 0;
   }
 }
+var MemoryMailboxReservationStore = class {
+  constructor(persistPrefix) {
+    this.persistPrefix = persistPrefix;
+    this.locks = /* @__PURE__ */ new Map();
+    this.reservations = /* @__PURE__ */ new Map();
+    this.checkpoints = /* @__PURE__ */ new Map();
+    this.highestFences = /* @__PURE__ */ new Map();
+    this.activeTurns = /* @__PURE__ */ new Map();
+  }
+  storageGet(key) {
+    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return null;
+    try {
+      return window.localStorage.getItem(`${this.persistPrefix}:${key}`);
+    } catch {
+      return null;
+    }
+  }
+  storageSet(key, val) {
+    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(`${this.persistPrefix}:${key}`, val);
+    } catch {
+    }
+  }
+  storageRemove(key) {
+    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
+    try {
+      window.localStorage.removeItem(`${this.persistPrefix}:${key}`);
+    } catch {
+    }
+  }
+  nextFenceToken(mailboxId) {
+    const rawStored = this.storageGet(`fence:${mailboxId}`);
+    const storedFence = rawStored ? Number(rawStored) || 0 : 0;
+    const prev = Math.max(this.highestFences.get(mailboxId) ?? 0, storedFence);
+    const next = prev + 1;
+    this.highestFences.set(mailboxId, next);
+    this.storageSet(`fence:${mailboxId}`, String(next));
+    return next;
+  }
+  async runLocked(mailboxId, fn) {
+    const prev = this.locks.get(mailboxId) ?? Promise.resolve();
+    const runViaLock = async () => fn();
+    const run = prev.then(() => {
+      const navLocks = globalThis.navigator?.locks;
+      if (this.persistPrefix && navLocks && typeof navLocks.request === "function") {
+        return navLocks.request(`${this.persistPrefix}:lock:${mailboxId}`, runViaLock);
+      }
+      return runViaLock();
+    });
+    const tail = run.then(
+      () => void 0,
+      () => void 0
+    );
+    this.locks.set(mailboxId, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.locks.get(mailboxId) === tail) {
+        this.locks.delete(mailboxId);
+      }
+    }
+  }
+  async loadReservation(mailboxId) {
+    const mem = this.reservations.get(mailboxId);
+    if (mem) return mem;
+    const raw = this.storageGet(`res:${mailboxId}`);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.schema === "verdant/mailbox-head-reservation/1") {
+        this.reservations.set(mailboxId, parsed);
+        return parsed;
+      }
+    } catch {
+    }
+    return null;
+  }
+  async saveReservation(reservation, opts) {
+    const existing = await this.loadReservation(reservation.mailboxId);
+    if (opts?.expectedFenceToken !== void 0 && existing && existing.fenceToken !== opts.expectedFenceToken) {
+      throw new Error(
+        `refused ERR_STALE_FENCE_TOKEN: expected fence ${opts.expectedFenceToken}, active fence ${existing.fenceToken}`
+      );
+    }
+    const maxKnownFence = Math.max(
+      this.highestFences.get(reservation.mailboxId) ?? 0,
+      Number(this.storageGet(`fence:${reservation.mailboxId}`) ?? "0") || 0
+    );
+    if (opts?.expectedFenceToken !== void 0 && opts.expectedFenceToken < maxKnownFence) {
+      throw new Error(
+        `refused ERR_STALE_FENCE_TOKEN: fence ${opts.expectedFenceToken} superseded by ${maxKnownFence}`
+      );
+    }
+    this.highestFences.set(reservation.mailboxId, Math.max(maxKnownFence, reservation.fenceToken));
+    this.storageSet(`fence:${reservation.mailboxId}`, String(Math.max(maxKnownFence, reservation.fenceToken)));
+    const next = { ...reservation, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+    this.reservations.set(reservation.mailboxId, next);
+    this.storageSet(`res:${reservation.mailboxId}`, JSON.stringify(next));
+    return next;
+  }
+  async acquireReservation(params) {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (existing) {
+        if (existing.eventId !== params.eventId) {
+          return { status: "other-reserved", reservation: existing };
+        }
+        return { status: "resumed", reservation: existing };
+      }
+      const checkpoint = await this.loadCheckpoint(params.mailboxId);
+      const fenceToken = this.nextFenceToken(params.mailboxId);
+      const created = {
+        schema: "verdant/mailbox-head-reservation/1",
+        mailboxId: params.mailboxId,
+        reservationId: `rsv-${fenceToken}-${params.eventId.slice(0, 16)}`,
+        fenceToken,
+        writerId: params.writerId,
+        eventId: params.eventId,
+        ...params.threadId ? { threadId: params.threadId } : {},
+        ...params.originalAudience ? { originalAudience: [...params.originalAudience] } : {},
+        ...params.destinationKeyId ? { destinationKeyId: params.destinationKeyId } : {},
+        verifiedParentSeq: checkpoint?.sequence ?? 0,
+        ...checkpoint?.envelopeId ? { verifiedParentEnvelopeId: checkpoint.envelopeId } : {},
+        ...checkpoint?.digest ? { verifiedParentEnvelopeDigest: checkpoint.digest } : {},
+        ...checkpoint?.envelopeJson ? { verifiedParentEnvelopeJson: checkpoint.envelopeJson } : {},
+        nextSequence: (checkpoint?.sequence ?? 0) + 1,
+        state: "reserved",
+        outcomeUnknown: false,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await this.saveReservation(created);
+      return { status: "acquired", reservation: created };
+    });
+  }
+  async fenceReservation(params) {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (!existing) {
+        throw new Error(`refused ERR_RESERVATION_MISSING: no active reservation for ${params.mailboxId}`);
+      }
+      if (existing.eventId !== params.eventId) {
+        throw new Error(`refused ERR_OTHER_EVENT_RESERVED: mailbox reserved by ${existing.eventId}`);
+      }
+      if (existing.fenceToken !== params.expectedFenceToken) {
+        throw new Error(
+          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.expectedFenceToken}, active fence ${existing.fenceToken}`
+        );
+      }
+      const nextFence = this.nextFenceToken(params.mailboxId);
+      const fenced = {
+        ...existing,
+        fenceToken: nextFence,
+        writerId: params.writerId,
+        candidateRecordBase64: void 0,
+        signedDependencies: void 0,
+        prev: void 0,
+        envelopeId: void 0,
+        envelopeDigest: void 0,
+        envelopeJson: void 0,
+        outcomeUnknown: false,
+        state: "reserved",
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      return this.saveReservation(fenced);
+    });
+  }
+  async commitCheckpointAndRelease(params) {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (!existing || existing.reservationId !== params.reservationId) {
+        throw new Error(`refused ERR_RESERVATION_MISMATCH: cannot commit released or foreign reservation`);
+      }
+      if (existing.fenceToken !== params.fenceToken) {
+        throw new Error(
+          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.fenceToken}, active fence ${existing.fenceToken}`
+        );
+      }
+      const prevCp = await this.loadCheckpoint(params.mailboxId);
+      const nextCp = {
+        schema: "verdant/mailbox-checkpoint/1",
+        mailboxId: params.mailboxId,
+        sequence: Math.max(prevCp?.sequence ?? 0, params.sequence),
+        fenceToken: params.fenceToken,
+        envelopeId: params.envelopeId,
+        digest: params.digest,
+        envelopeJson: params.envelopeJson,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await this.saveCheckpoint(nextCp);
+      this.reservations.delete(params.mailboxId);
+      this.storageRemove(`res:${params.mailboxId}`);
+      return nextCp;
+    });
+  }
+  async loadCheckpoint(mailboxId) {
+    const mem = this.checkpoints.get(mailboxId);
+    if (mem) return mem;
+    const raw = this.storageGet(`cp:${mailboxId}`);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.schema === "verdant/mailbox-checkpoint/1") {
+        this.checkpoints.set(mailboxId, parsed);
+        return parsed;
+      }
+    } catch {
+    }
+    return null;
+  }
+  async saveCheckpoint(checkpoint) {
+    const prev = await this.loadCheckpoint(checkpoint.mailboxId);
+    if (prev && prev.sequence > checkpoint.sequence) return;
+    this.checkpoints.set(checkpoint.mailboxId, checkpoint);
+    this.storageSet(`cp:${checkpoint.mailboxId}`, JSON.stringify(checkpoint));
+  }
+  async waitForActiveTurn(mailboxId) {
+    const active = this.activeTurns.get(mailboxId);
+    if (!active) return false;
+    await active.promise;
+    return true;
+  }
+  beginActiveTurn(mailboxId) {
+    let resolveFn = () => {
+    };
+    const promise = new Promise((res) => {
+      resolveFn = res;
+    });
+    const entry = { promise, resolve: resolveFn };
+    this.activeTurns.set(mailboxId, entry);
+    return () => {
+      if (this.activeTurns.get(mailboxId) === entry) {
+        this.activeTurns.delete(mailboxId);
+      }
+      resolveFn();
+    };
+  }
+};
+var DEFAULT_BROWSER_MAILBOX_RESERVATION_STORE = new MemoryMailboxReservationStore("verdant:mbx:v1");
 
 // scripts/verdant-mcp-server.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
 import {
   appendFileSync as appendFileSync2,
+  closeSync,
   existsSync as existsSync4,
   mkdirSync as mkdirSync4,
+  openSync,
   readdirSync as readdirSync3,
   readFileSync as readFileSync4,
+  rmSync as rmSync2,
   statSync as statSync2,
+  unlinkSync,
   writeFileSync as writeFileSync4
 } from "node:fs";
 import { join as join4, resolve as resolve4 } from "node:path";
@@ -2731,12 +3688,12 @@ var SCHEDULE = (() => {
 })();
 var BLOCK_LEN = 64;
 var BLOCKS_IN_CHUNK = 16;
-var CHUNK_START2 = 1;
-var CHUNK_END2 = 2;
-var PARENT2 = 4;
-var ROOT3 = 8;
+var CHUNK_START3 = 1;
+var CHUNK_END3 = 2;
+var PARENT3 = 4;
+var ROOT4 = 8;
 var TWO_32 = 4294967296;
-function compress2(cv, cvAt, m, counterLow, counterHigh, blockLen, flags, out, outAt, wide) {
+function compress3(cv, cvAt, m, counterLow, counterHigh, blockLen, flags, out, outAt, wide) {
   let s0 = cv[cvAt + 0] | 0;
   let s1 = cv[cvAt + 1] | 0;
   let s2 = cv[cvAt + 2] | 0;
@@ -2892,20 +3849,20 @@ var Blake3 = class {
     loadBlock(m, bytes, at);
     const low = this.chunks >>> 0;
     const high = this.chunks / TWO_32 >>> 0;
-    const start = this.blocks === 0 ? CHUNK_START2 : 0;
+    const start = this.blocks === 0 ? CHUNK_START3 : 0;
     if (this.blocks < BLOCKS_IN_CHUNK - 1) {
-      compress2(this.cv, 0, m, low, high, BLOCK_LEN, start, this.cv, 0, false);
+      compress3(this.cv, 0, m, low, high, BLOCK_LEN, start, this.cv, 0, false);
       this.blocks++;
       return;
     }
     const top = this.top;
-    compress2(this.cv, 0, m, low, high, BLOCK_LEN, start | CHUNK_END2, top, 0, false);
+    compress3(this.cv, 0, m, low, high, BLOCK_LEN, start | CHUNK_END3, top, 0, false);
     const pair = this.pair;
     for (let total = this.chunks + 1; total % 2 === 0; total /= 2) {
       this.depth--;
       pair.set(this.stack.subarray(this.depth * 8, this.depth * 8 + 8), 0);
       pair.set(top, 8);
-      compress2(IV2, 0, pair, 0, 0, BLOCK_LEN, PARENT2, top, 0, false);
+      compress3(IV2, 0, pair, 0, 0, BLOCK_LEN, PARENT3, top, 0, false);
     }
     this.stack.set(top, this.depth * 8);
     this.depth++;
@@ -2940,22 +3897,22 @@ var Blake3 = class {
     let low = this.chunks >>> 0;
     let high = this.chunks / TWO_32 >>> 0;
     let blockLen = this.blockLen;
-    let flags = (this.blocks === 0 ? CHUNK_START2 : 0) | CHUNK_END2;
+    let flags = (this.blocks === 0 ? CHUNK_START3 : 0) | CHUNK_END3;
     for (let d = this.depth - 1; d >= 0; d--) {
       const right = new Uint32Array(8);
-      compress2(cv, 0, m, low, high, blockLen, flags, right, 0, false);
+      compress3(cv, 0, m, low, high, blockLen, flags, right, 0, false);
       m.set(this.stack.subarray(d * 8, d * 8 + 8), 0);
       m.set(right, 8);
       cv = IV2;
       low = 0;
       high = 0;
       blockLen = BLOCK_LEN;
-      flags = PARENT2;
+      flags = PARENT3;
     }
     const out = new Uint8Array(length);
     const words2 = new Uint32Array(16);
     for (let written = 0, block2 = 0; written < length; block2++) {
-      compress2(cv, 0, m, block2 >>> 0, block2 / TWO_32 >>> 0, blockLen, flags | ROOT3, words2, 0, true);
+      compress3(cv, 0, m, block2 >>> 0, block2 / TWO_32 >>> 0, blockLen, flags | ROOT4, words2, 0, true);
       for (let i = 0; i < 16 && written < length; i++) {
         const w = words2[i];
         for (let b = 0; b < 4 && written < length; b++) out[written++] = w >>> 8 * b & 255;
@@ -2973,11 +3930,11 @@ function toHex(bytes) {
   for (const b of bytes) s += HEX[b];
   return s;
 }
-function blake3Hex(bytes) {
+function blake3Hex2(bytes) {
   return toHex(blake32(bytes));
 }
 function kappa(bytes) {
-  return `blake3:${blake3Hex(bytes)}`;
+  return `blake3:${blake3Hex2(bytes)}`;
 }
 
 // node_modules/prism-code/src/sha256.mjs
@@ -3048,7 +4005,7 @@ var K = Uint32Array.of(
   3329325298
 );
 var rotr = (x, n) => x >>> n | x << 32 - n;
-function sha256HexSync(bytes) {
+function sha256HexSync2(bytes) {
   const padded = new Uint8Array(bytes.length + 72 & ~63);
   padded.set(bytes);
   padded[bytes.length] = 128;
@@ -3111,9 +4068,9 @@ function concat2(parts) {
   }
   return out;
 }
-var sha2562 = (parts) => fromHex(sha256HexSync(concat2(parts)));
+var sha2562 = (parts) => fromHex(sha256HexSync2(concat2(parts)));
 function kappa2(bytes) {
-  return `sha256:${sha256HexSync(bytes)}`;
+  return `sha256:${sha256HexSync2(bytes)}`;
 }
 var noFormat = (format) => fail("archive.version", `there is no holo format ${format}`);
 function labelOf(format, bytes) {
@@ -3252,7 +4209,7 @@ function readSources(bytes) {
   } catch {
     fail("archive.sources", "the sources index is not JSON");
   }
-  if (canonicalJson(index) !== decoder.decode(objects[0]) || index?.schema !== SOURCES_SCHEMA || !Array.isArray(index.files) || Object.keys(index).length !== 2) {
+  if (canonicalJson2(index) !== decoder.decode(objects[0]) || index?.schema !== SOURCES_SCHEMA || !Array.isArray(index.files) || Object.keys(index).length !== 2) {
     fail("archive.sources", `the sources index is not canonical ${SOURCES_SCHEMA}`);
   }
   if (index.files.length === 0) fail("archive.sources", "the sources index lists no file");
@@ -3335,7 +4292,7 @@ function parseArchive(source) {
   if (cursor !== bodyEnd) fail("archive.bounds", `sections end at ${cursor}, body ends at ${bodyEnd}`);
   const body = bytes.subarray(0, bodyEnd);
   const footer = blake3HexOf(bytes.subarray(bodyEnd));
-  const fingerprint = blake3Hex(body);
+  const fingerprint = blake3Hex2(body);
   const labelMismatches = [];
   const text = (slice, check, what) => {
     try {
@@ -3517,7 +4474,7 @@ function optionalProblemOf(optional, objects, metadataText) {
       row = void 0;
     }
     if (!row) return `the holo carries a snapshot, and its source manifest names no ${SNAPSHOT_SOURCE_KIND}`;
-    if (row.sha256 !== sha256HexSync(snapshot)) return `the snapshot object's sha256 is not the source manifest's ${SNAPSHOT_SOURCE_KIND}`;
+    if (row.sha256 !== sha256HexSync2(snapshot)) return `the snapshot object's sha256 is not the source manifest's ${SNAPSHOT_SOURCE_KIND}`;
   }
   const sources = at("sources");
   if (sources) {
@@ -3534,10 +4491,10 @@ function blake3HexOf(bytes) {
   for (const b of bytes) s += b.toString(16).padStart(2, "0");
   return s;
 }
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+function canonicalJson2(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson2).join(",")}]`;
   if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson2(value[k])}`).join(",")}}`;
   }
   return JSON.stringify(value);
 }
@@ -3605,7 +4562,7 @@ function resolveArchiveV5(parsed) {
   if (!wasmLayer || wasmLayer.entry !== entry) fail("archive.directory", `the manifest has no wasm layer entered at ${entry}`);
   if (!viewLayer) fail("archive.directory", "the manifest has no view layer");
   const applicationKappa = labelOf(parsed.format, parsed.sections[0].body);
-  const consistent = canonicalJson(manifest) === decoder.decode(parsed.sections[0].body) && manifest.requires === capabilities.label && wasmLayer.kappa === guest.label && viewLayer.kappa === view.label && (provenance.schema === PROVENANCE_SCHEMA[parsed.format] || parsed.format === 6 && provenance.schema === EVALUATOR_PROVENANCE_SCHEMA) && provenance.guest_content_kappa === guest.label && provenance.model_content_kappa === model.label && provenance.view_binding?.view_content_kappa === view.label && provenance.application_kappa === applicationKappa && canonicalJson(provenance) === parsed.extensions.find((e) => e.name === MODEL_EXTENSION).text && !parsed.optionalProblem;
+  const consistent = canonicalJson2(manifest) === decoder.decode(parsed.sections[0].body) && manifest.requires === capabilities.label && wasmLayer.kappa === guest.label && viewLayer.kappa === view.label && (provenance.schema === PROVENANCE_SCHEMA[parsed.format] || parsed.format === 6 && provenance.schema === EVALUATOR_PROVENANCE_SCHEMA) && provenance.guest_content_kappa === guest.label && provenance.model_content_kappa === model.label && provenance.view_binding?.view_content_kappa === view.label && provenance.application_kappa === applicationKappa && canonicalJson2(provenance) === parsed.extensions.find((e) => e.name === MODEL_EXTENSION).text && !parsed.optionalProblem;
   let modelDocument;
   try {
     modelDocument = JSON.parse(decoder.decode(model.content));
@@ -5069,6 +6026,314 @@ async function signHostedPin(identity, params) {
 // scripts/verdant-mcp-server.ts
 init_studioGeneratorCatalog();
 
+// src/engine/verdantPushClient.ts
+init_push_engine();
+init_verdantAccessControl();
+init_studioGeneratorCatalog();
+var DIRECT_DELIVERY_RECEIPT_SCHEMA = "verdant/direct-receipt/1";
+var DIRECT_PUSH_BLOCK_SCHEMA = "verdant/direct-push-block/1";
+var DEFAULT_DIRECT_CLAIM_LEASE_MS = 4e3;
+var DEFAULT_DIRECT_RECEIPT_WAIT_MS = 1e4;
+var te5 = new TextEncoder();
+async function sha256HexBytes2(bytes) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) throw new Error("refused ERR_CRYPTO_UNAVAILABLE: SubtleCrypto missing");
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const digest = new Uint8Array(await subtle2.digest("SHA-256", buf));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function verifyDirectDeliveryReceipt(receipt2, expected) {
+  if (!receipt2 || typeof receipt2 !== "object") {
+    return { ok: false, reason: "invalid receipt payload" };
+  }
+  if (receipt2.schema !== DIRECT_DELIVERY_RECEIPT_SCHEMA) {
+    return { ok: false, reason: "schema mismatch" };
+  }
+  if (!expected.originalAudience.includes(expected.recipientPrismId)) {
+    return { ok: false, reason: "recipient outside original audience" };
+  }
+  if (receipt2.eventId !== expected.eventId) {
+    return { ok: false, reason: "eventId mismatch" };
+  }
+  if (receipt2.threadId !== expected.threadId) {
+    return { ok: false, reason: "threadId mismatch" };
+  }
+  if (receipt2.recipientPrismId !== expected.recipientPrismId) {
+    return { ok: false, reason: "recipientPrismId mismatch" };
+  }
+  if (receipt2.sealedHash !== expected.sealedHash) {
+    return { ok: false, reason: "sealedHash mismatch" };
+  }
+  if (!prismIdMatchesP256KeySync(receipt2.recipientPrismId, receipt2.publicKeyJwk)) {
+    return { ok: false, reason: "receipt publicKeyJwk does not match recipientPrismId" };
+  }
+  if (expected.expectedPublicKeyJwk && (expected.expectedPublicKeyJwk.x !== receipt2.publicKeyJwk.x || expected.expectedPublicKeyJwk.y !== receipt2.publicKeyJwk.y)) {
+    return { ok: false, reason: "receipt signing key does not match pinned recipient key" };
+  }
+  if (typeof receipt2.signatureHex !== "string" || !/^[0-9a-f]+$/i.test(receipt2.signatureHex) || receipt2.signatureHex.length % 2 !== 0) {
+    return { ok: false, reason: "malformed receipt signatureHex" };
+  }
+  const body = {
+    schema: receipt2.schema,
+    eventId: receipt2.eventId,
+    threadId: receipt2.threadId,
+    recipientPrismId: receipt2.recipientPrismId,
+    sealedHash: receipt2.sealedHash,
+    issuedAt: receipt2.issuedAt
+  };
+  try {
+    const verifyKey = await globalThis.crypto.subtle.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: receipt2.publicKeyJwk.x, y: receipt2.publicKeyJwk.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = new Uint8Array(
+      receipt2.signatureHex.match(/../g).map((h) => parseInt(h, 16))
+    );
+    const valid = await globalThis.crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      verifyKey,
+      sigBytes,
+      te5.encode(canonicalJson(body))
+    );
+    return valid ? { ok: true } : { ok: false, reason: "invalid ECDSA signature" };
+  } catch {
+    return { ok: false, reason: "receipt signature verification threw" };
+  }
+}
+function directClaimKey(eventId, recipientPrismId) {
+  return `${eventId}::${recipientPrismId}`;
+}
+var MemoryDirectRecipientClaimStore = class {
+  constructor(persistPrefix) {
+    this.persistPrefix = persistPrefix;
+    this.locks = /* @__PURE__ */ new Map();
+    this.claims = /* @__PURE__ */ new Map();
+  }
+  storageGet(key) {
+    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return null;
+    try {
+      return window.localStorage.getItem(`${this.persistPrefix}:${key}`);
+    } catch {
+      return null;
+    }
+  }
+  storageSet(key, value) {
+    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(`${this.persistPrefix}:${key}`, value);
+    } catch {
+    }
+  }
+  async runClaimLocked(eventId, recipientPrismId, fn) {
+    const key = directClaimKey(eventId, recipientPrismId);
+    const prev = this.locks.get(key) ?? Promise.resolve();
+    const nextRun = prev.then(fn, fn);
+    const tail = nextRun.then(
+      () => void 0,
+      () => void 0
+    );
+    this.locks.set(key, tail);
+    try {
+      return await nextRun;
+    } finally {
+      if (this.locks.get(key) === tail) {
+        this.locks.delete(key);
+      }
+    }
+  }
+  async loadClaim(eventId, recipientPrismId) {
+    const key = directClaimKey(eventId, recipientPrismId);
+    const mem = this.claims.get(key);
+    if (mem) return mem;
+    const raw = this.storageGet(key);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.schema === "verdant/direct-claim/1") {
+        this.claims.set(key, parsed);
+        return parsed;
+      }
+    } catch {
+    }
+    return null;
+  }
+  async saveClaim(state) {
+    const key = directClaimKey(state.eventId, state.recipientPrismId);
+    this.claims.set(key, state);
+    this.storageSet(key, JSON.stringify(state));
+  }
+  async claimRecipient(params) {
+    return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+      const nowMs = params.nowMs ?? Date.now();
+      const leaseMs = params.leaseMs ?? DEFAULT_DIRECT_CLAIM_LEASE_MS;
+      const existing = await this.loadClaim(params.eventId, params.recipientPrismId) ?? {
+        schema: "verdant/direct-claim/1",
+        eventId: params.eventId,
+        recipientPrismId: params.recipientPrismId,
+        threadId: params.threadId,
+        originalAudience: [...params.originalAudience],
+        sealedHash: params.sealedHash,
+        token: 0,
+        owner: null,
+        leaseUntilMs: 0,
+        transportAckCount: 0,
+        waitUntilMs: 0,
+        verifiedReceipt: null,
+        updatedAt: new Date(nowMs).toISOString()
+      };
+      const outsideOriginalAudience = !params.originalAudience.includes(params.recipientPrismId);
+      const directClaimHeldElsewhere = existing.leaseUntilMs > nowMs && existing.owner !== null && existing.owner !== params.owner;
+      const transportAccepted = existing.transportAckCount > 0;
+      const receiptWaitActive = transportAccepted && existing.waitUntilMs > nowMs;
+      const decision = evaluateGatewayDirectRecipientDecision({
+        scopeDenied: params.facts.scopeDenied,
+        audienceChanged: params.facts.audienceChanged,
+        outsideOriginalAudience,
+        verifiedReceipt: Boolean(existing.verifiedReceipt),
+        directClaimHeldElsewhere,
+        transportAccepted,
+        receiptWaitActive,
+        routeAuthorized: params.facts.routeAuthorized,
+        routeCapable: params.facts.routeCapable,
+        routeReachable: params.facts.routeReachable,
+        cooldownElapsed: params.facts.cooldownElapsed
+      });
+      if (decision !== "claimDirectRecipient") {
+        return { action: decision, state: existing };
+      }
+      const nextToken = existing.token + 1;
+      const updated = {
+        ...existing,
+        token: nextToken,
+        owner: params.owner,
+        leaseUntilMs: nowMs + leaseMs,
+        updatedAt: new Date(nowMs).toISOString()
+      };
+      await this.saveClaim(updated);
+      return { action: "claimDirectRecipient", token: nextToken, state: updated };
+    });
+  }
+  async dispatchWithClaim(params) {
+    const preCheck = await this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+      const nowMs = params.nowMs ?? Date.now();
+      const row = await this.loadClaim(params.eventId, params.recipientPrismId);
+      if (!row) return { stop: true, action: "keepPending", row: null };
+      const outsideOriginalAudience = !row.originalAudience.includes(params.recipientPrismId);
+      const directClaimHeldElsewhere = row.leaseUntilMs > nowMs && row.owner !== null && row.owner !== params.owner;
+      const transportAccepted = row.transportAckCount > 0;
+      const receiptWaitActive = transportAccepted && row.waitUntilMs > nowMs;
+      const decision = evaluateGatewayDirectRecipientDecision({
+        scopeDenied: params.facts.scopeDenied,
+        audienceChanged: params.facts.audienceChanged,
+        outsideOriginalAudience,
+        verifiedReceipt: Boolean(row.verifiedReceipt),
+        directClaimHeldElsewhere,
+        transportAccepted,
+        receiptWaitActive,
+        routeAuthorized: params.facts.routeAuthorized,
+        routeCapable: params.facts.routeCapable,
+        routeReachable: params.facts.routeReachable,
+        cooldownElapsed: params.facts.cooldownElapsed
+      });
+      if (decision !== "claimDirectRecipient") {
+        return { stop: true, action: decision, row };
+      }
+      if (row.owner !== params.owner || row.token !== params.token || row.leaseUntilMs <= nowMs) {
+        return { stop: true, action: "fenced", row };
+      }
+      return { stop: false, row };
+    });
+    if (preCheck.stop) {
+      return { action: preCheck.action, state: preCheck.row };
+    }
+    const tx = await params.sendFn();
+    return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+      const nowMs = params.nowMs ?? Date.now();
+      const row = await this.loadClaim(params.eventId, params.recipientPrismId);
+      if (!row || row.owner !== params.owner || row.token !== params.token) {
+        return { action: "fenced", result: tx.result, state: row };
+      }
+      if (tx.transportAccepted || tx.delivered) {
+        const waitMs = params.receiptWaitMs ?? DEFAULT_DIRECT_RECEIPT_WAIT_MS;
+        let nextReceipt = row.verifiedReceipt;
+        if (tx.receipt) {
+          const v = await verifyDirectDeliveryReceipt(tx.receipt, {
+            eventId: row.eventId,
+            threadId: row.threadId,
+            recipientPrismId: row.recipientPrismId,
+            originalAudience: row.originalAudience,
+            sealedHash: row.sealedHash
+          });
+          if (v.ok) nextReceipt = tx.receipt;
+        }
+        const directDeliveredOnly = Boolean(tx.delivered && !tx.transportAccepted);
+        const settledNow = Boolean(nextReceipt || directDeliveredOnly);
+        const updated = {
+          ...row,
+          transportAckCount: row.transportAckCount + 1,
+          waitUntilMs: settledNow ? 0 : nowMs + waitMs,
+          leaseUntilMs: 0,
+          owner: null,
+          verifiedReceipt: nextReceipt,
+          updatedAt: new Date(nowMs).toISOString()
+        };
+        await this.saveClaim(updated);
+        return {
+          action: settledNow ? "settled" : "transportAccepted",
+          result: tx.result,
+          state: updated
+        };
+      }
+      const released = {
+        ...row,
+        leaseUntilMs: 0,
+        owner: null,
+        updatedAt: new Date(nowMs).toISOString()
+      };
+      await this.saveClaim(released);
+      return { action: "keepPending", result: tx.result, state: released };
+    });
+  }
+  async settleVerifiedReceipt(params) {
+    const verified = await verifyDirectDeliveryReceipt(params.receipt, {
+      eventId: params.eventId,
+      threadId: params.threadId,
+      recipientPrismId: params.recipientPrismId,
+      originalAudience: params.originalAudience,
+      sealedHash: params.sealedHash,
+      expectedPublicKeyJwk: params.expectedPublicKeyJwk
+    });
+    if (!verified.ok) return "refused";
+    return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+      const existing = await this.loadClaim(params.eventId, params.recipientPrismId);
+      if (existing?.verifiedReceipt) {
+        return "duplicate";
+      }
+      const next = {
+        schema: "verdant/direct-claim/1",
+        eventId: params.eventId,
+        recipientPrismId: params.recipientPrismId,
+        threadId: params.threadId,
+        originalAudience: [...params.originalAudience],
+        sealedHash: params.sealedHash,
+        token: existing?.token ?? 0,
+        owner: null,
+        leaseUntilMs: 0,
+        transportAckCount: existing?.transportAckCount ?? 0,
+        waitUntilMs: 0,
+        verifiedReceipt: params.receipt,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await this.saveClaim(next);
+      return "recorded";
+    });
+  }
+};
+var DEFAULT_BROWSER_DIRECT_CLAIM_STORE = new MemoryDirectRecipientClaimStore("verdant:direct-claim:v1");
+
 // src/engine/verdantStitchSync.ts
 init_studioGeneratorCatalog();
 init_verdantAccessControl();
@@ -5081,7 +6346,7 @@ init_push_engine();
 var ENCRYPTED_CHAT_SCHEMA = "verdant/encrypted-chat/1";
 var SUBSTRATE_PROFILE_SCHEMA = "verdant/substrate-profile/1";
 var HPKE_SUITE_ID = "DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305";
-var te5 = new TextEncoder();
+var te6 = new TextEncoder();
 var td3 = new TextDecoder();
 async function sealChatPayload(params) {
   const entries = Object.entries(params.recipientHpkeKeys).filter(
@@ -5090,7 +6355,7 @@ async function sealChatPayload(params) {
   if (entries.length === 0) {
     throw new Error("refused ERR_NO_RECIPIENT_KEYS: at least one recipient HPKE public key is required");
   }
-  const plaintext = te5.encode(JSON.stringify(params.innerPayload));
+  const plaintext = te6.encode(JSON.stringify(params.innerPayload));
   const recipients = {};
   for (const [prismId, pkB64u] of entries) {
     const pkBytes = unb64u2(pkB64u);
@@ -5127,13 +6392,13 @@ async function openChatPayload(params) {
 
 // src/engine/verdantAgentIdentity.ts
 init_studioGeneratorCatalog();
-var te6 = new TextEncoder();
+var te7 = new TextEncoder();
 
 // src/engine/verdantHelperOnboarding.ts
 init_studioGeneratorCatalog();
 var HELPER_AUTHORIZATION_SCHEMA = "verdant/helper-authorization/1";
 var HELPER_REVOCATION_SCHEMA = "verdant/helper-revocation/1";
-var te7 = new TextEncoder();
+var te8 = new TextEncoder();
 function hexToBytes3(hex3) {
   const clean = hex3.trim();
   if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
@@ -5163,7 +6428,7 @@ async function verifyDigestP256(publicKeyJwk, digest, signatureHex) {
       { name: "ECDSA", hash: "SHA-256" },
       key,
       sigArr,
-      te7.encode(digest)
+      te8.encode(digest)
     );
   } catch {
     return false;
@@ -5197,7 +6462,7 @@ async function verifyHelperAuthorization(params) {
     scopes: a.scopes,
     issuedAt: a.issuedAt
   };
-  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
   if (expectedDigest !== a.digest) {
     return { ok: false, reason: "ERR_AUTHZ_DIGEST_MISMATCH" };
   }
@@ -5230,7 +6495,7 @@ async function verifyHelperRevocation(params) {
     reason: r.reason,
     revokedAt: r.revokedAt
   };
-  const expectedDigest = blake3Digest(canonicalJson2(unsigned));
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
   if (expectedDigest !== r.digest) {
     return { ok: false, reason: "ERR_REVOCATION_DIGEST_MISMATCH" };
   }
@@ -5242,7 +6507,7 @@ async function verifyHelperRevocation(params) {
 }
 
 // src/engine/verdantStitchSync.ts
-var te8 = new TextEncoder();
+var te9 = new TextEncoder();
 function fromHex2(hex3) {
   if (typeof hex3 !== "string" || hex3.length === 0 || hex3.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex3)) {
     return null;
@@ -5294,6 +6559,12 @@ async function verifyStitchThreadEvent(params) {
       reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`
     };
   }
+  if (!pinned && /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.test(ev.senderPrismId) && !prismIdMatchesP256KeySync(ev.senderPrismId, ev.publicKeyJwk)) {
+    return {
+      ok: false,
+      reason: `refused ERR_KEY_BINDING: publicKeyJwk does not derive ${ev.senderPrismId}`
+    };
+  }
   const unsigned = {
     schema: "verdant/thread-event/1",
     threadId: ev.threadId,
@@ -5312,7 +6583,7 @@ async function verifyStitchThreadEvent(params) {
       reason: `refused ERR_KEY_ORDER: locale-ambiguous key pair (${orderConflict[0]}, ${orderConflict[1]})`
     };
   }
-  const expectedDigest = `blake3:${blake3(te8.encode(jcs(unsigned)))}`;
+  const expectedDigest = `blake3:${blake3(te9.encode(jcs(unsigned)))}`;
   if (ev.digest !== expectedDigest) {
     return { ok: false, reason: `refused: BLAKE3 digest mismatch on ${ev.id}` };
   }
@@ -5336,7 +6607,7 @@ async function verifyStitchThreadEvent(params) {
       { name: "ECDSA", hash: "SHA-256" },
       verifyKey,
       new Uint8Array(sigBytes),
-      te8.encode(jcs({ ...unsigned, digest: ev.digest }))
+      te9.encode(jcs({ ...unsigned, digest: ev.digest }))
     );
     if (!valid) {
       return { ok: false, reason: `refused: invalid ECDSA P-256 signature on ${ev.id}` };
@@ -6032,7 +7303,7 @@ async function runWebRtcSelfTest() {
     totalShardsN: 8,
     shardFiles: shards.map((s) => `shard-${s.index}.stch`)
   };
-  const { writeFileSync: writeFileSync5, rmSync: rmSync2 } = await import("node:fs");
+  const { writeFileSync: writeFileSync5, rmSync: rmSync3 } = await import("node:fs");
   writeFileSync5(join(capDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
 `);
   for (const s of shards) {
@@ -6162,7 +7433,7 @@ async function runWebRtcSelfTest() {
     seeder.kill("SIGTERM");
     receiver.kill("SIGTERM");
     server.close();
-    rmSync2(tmpDir, { recursive: true, force: true });
+    rmSync3(tmpDir, { recursive: true, force: true });
   }
 }
 async function main() {
@@ -6354,7 +7625,7 @@ if (isEntryModule(import.meta.url, "verdant-webrtc-seeder")) {
 }
 
 // scripts/verdant-forge-bridge.ts
-var te9 = new TextEncoder();
+var te10 = new TextEncoder();
 var td4 = new TextDecoder();
 var HEX64_RE3 = /^[0-9a-f]{64}$/i;
 var NON_MAIN_BRANCH_RE = /^refs\/heads\/[a-z0-9][a-z0-9._-]*\/[a-z0-9._/-]+$/i;
@@ -6542,7 +7813,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
     return new Uint8Array(wasm.memory.buffer, ptr, len);
   }
   callWasm(wasm, fnName, json, payloads = [], args = []) {
-    const head = te9.encode(JSON.stringify(json));
+    const head = te10.encode(JSON.stringify(json));
     const total = 4 + head.length + payloads.reduce((sum, b) => sum + b.length, 0);
     const view = this.mem(wasm, wasm.vcs_request_reserve(total), total);
     new DataView(view.buffer, view.byteOffset, 4).setUint32(0, head.length, true);
@@ -6749,7 +8020,7 @@ var VerdantDiskForge = class _VerdantDiskForge {
     if (put.bytes instanceof Uint8Array) {
       bytes = put.bytes;
     } else if (typeof put.bytes === "string") {
-      bytes = te9.encode(put.bytes);
+      bytes = te10.encode(put.bytes);
     } else if (typeof put.bytesBase64 === "string") {
       bytes = new Uint8Array(Buffer.from(put.bytesBase64, "base64"));
     } else if (typeof put.url === "string") {
@@ -7671,7 +8942,7 @@ async function runSelfTest() {
     capsuleKappa: studioKappa,
     branch: "refs/heads/test/selftest",
     from: "refs/heads/main",
-    puts: [{ path: "README.md", bytes: "test", sha256: sha256Hex2(te9.encode("test")) }],
+    puts: [{ path: "README.md", bytes: "test", sha256: sha256Hex2(te10.encode("test")) }],
     message: "gate refusal check",
     author: "Test <prism:test>"
   });
@@ -7690,6 +8961,9 @@ if (process.argv[1] && resolve3(process.argv[1]) === resolve3(import.meta.filena
     });
   }
 }
+
+// scripts/verdant-mcp-server.ts
+import { createHash as createHash3 } from "node:crypto";
 
 // scripts/verdant-mcp-studio-adapter.ts
 import { execFileSync, spawn as spawn3 } from "node:child_process";
@@ -7797,7 +9071,7 @@ var Refusal3 = class extends Error {
 };
 var hex2 = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
 var sha2563 = async (b) => hex2(await globalThis.crypto.subtle.digest("SHA-256", b));
-var te10 = new TextEncoder();
+var te11 = new TextEncoder();
 var b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 var tools = [
   {
@@ -7905,7 +9179,7 @@ var summary = (e) => {
   const b = bodyOf(e);
   return { id: e.id, kind: e.kind, sender: e.senderPrismId, at: e.at, digest: e.digest, body: b.length > BODY_TRIM ? b.slice(0, BODY_TRIM) : b, bodyLength: b.length };
 };
-var bytesOf = (o) => te10.encode(JSON.stringify(o)).length;
+var bytesOf = (o) => te11.encode(JSON.stringify(o)).length;
 async function threadPoll(node, a) {
   const list = await node.threadEvents(a.threadId);
   if (!list) throw new Refusal3("ERR_UNKNOWN_THREAD", a.threadId + " is no thread this node holds");
@@ -7955,7 +9229,7 @@ async function threadEvent(node, a) {
 }
 
 // src/generated/studio/history-kappa.mjs
-var te11 = new TextEncoder();
+var te12 = new TextEncoder();
 
 // src/generated/studio/push-mcp-tools.json
 var push_mcp_tools_default = { tools: [
@@ -9080,7 +10354,7 @@ function parseReleaseDigest(digest) {
   const m = /^verdantui-v([0-9A-Za-z.+-]+?)@([0-9a-f]{40})(?:\+mcp\.sha256-([0-9a-f]{64}))?$/.exec(digest);
   return m ? { version: m[1], commit: m[2], mcpSha256: m[3] ?? null } : null;
 }
-var te12 = new TextEncoder();
+var te13 = new TextEncoder();
 
 // scripts/release-ledger.ts
 var RELEASE_RECEIPTS_SCHEMA = "verdant-ui/release-receipts/1";
@@ -9490,6 +10764,19 @@ function foldStewardship(events, isTrustedRoot) {
 }
 
 // scripts/verdant-mcp-server.ts
+function isSafeThreadId(threadId) {
+  if (typeof threadId !== "string") return false;
+  const clean = threadId.trim();
+  if (!clean || clean !== threadId) return false;
+  if (clean.includes("..") || clean.startsWith(".")) return false;
+  return /^[a-zA-Z0-9._-]+$/.test(clean);
+}
+function assertSafeThreadId(threadId) {
+  if (!isSafeThreadId(threadId)) {
+    throw new Error(`refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(threadId)}"`);
+  }
+  return threadId;
+}
 var GOVERNANCE_EVENT_SCHEMAS = /* @__PURE__ */ new Set([
   STEWARD_BOOTSTRAP_SCHEMA,
   STEWARD_ENROLLMENT_SCHEMA,
@@ -9503,10 +10790,415 @@ function isStewardGovernanceEvent(ev) {
 }
 var STUDIO_STEWARD_CONTEXT = "verdant-studio";
 var HELD_SENDS_FILE = "held-sends.jsonl";
+var DURABLE_OUTBOX_FILE = "durable-outbox.json";
 var IDENTITY_STREAM_SPEC = "verdant/identity-stream/1";
+var MCP_IN_PROCESS_LOCKS = /* @__PURE__ */ new Map();
+var MCP_ACTIVE_TURNS = /* @__PURE__ */ new Map();
+function safeMailboxFileKey(mailboxId) {
+  return mailboxId.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+var NativeFileMailboxReservationStore = class {
+  constructor(dataDir) {
+    this.dataDir = dataDir;
+    this.rootKey = resolve4(dataDir);
+    this.locksDir = join4(dataDir, "mailbox-locks");
+    this.reservationsDir = join4(dataDir, "mailbox-reservations");
+    this.checkpointsDir = join4(dataDir, "mailbox-checkpoints");
+    this.fencesDir = join4(dataDir, "mailbox-fences");
+    this.headFilePath = join4(dataDir, "ipns-mailbox-head.json");
+  }
+  turnKey(mailboxId) {
+    return `${this.rootKey}:${mailboxId}`;
+  }
+  fencePath(mailboxId) {
+    return join4(this.fencesDir, `${safeMailboxFileKey(mailboxId)}.json`);
+  }
+  reservationPath(mailboxId) {
+    return join4(this.reservationsDir, `${safeMailboxFileKey(mailboxId)}.json`);
+  }
+  checkpointPath(mailboxId) {
+    return join4(this.checkpointsDir, `${safeMailboxFileKey(mailboxId)}.json`);
+  }
+  lockPath(mailboxId) {
+    return join4(this.locksDir, `${safeMailboxFileKey(mailboxId)}.lock`);
+  }
+  readHighestFence(mailboxId) {
+    const p = this.fencePath(mailboxId);
+    if (!existsSync4(p)) return 0;
+    try {
+      const parsed = JSON.parse(readFileSync4(p, "utf8"));
+      return typeof parsed.highestFenceToken === "number" && Number.isFinite(parsed.highestFenceToken) ? parsed.highestFenceToken : 0;
+    } catch {
+      return 0;
+    }
+  }
+  writeHighestFence(mailboxId, fenceToken) {
+    mkdirSync4(this.fencesDir, { recursive: true });
+    writeJsonAtomic(this.fencePath(mailboxId), {
+      mailboxId,
+      highestFenceToken: fenceToken
+    });
+  }
+  nextFenceToken(mailboxId) {
+    const next = this.readHighestFence(mailboxId) + 1;
+    this.writeHighestFence(mailboxId, next);
+    return next;
+  }
+  async runLocked(mailboxId, fn) {
+    const key = this.turnKey(mailboxId);
+    const prev = MCP_IN_PROCESS_LOCKS.get(key) ?? Promise.resolve();
+    const runWithFsLock = async () => {
+      mkdirSync4(this.locksDir, { recursive: true });
+      const lp = this.lockPath(mailboxId);
+      const deadline = Date.now() + 1e4;
+      let acquiredFd = null;
+      while (acquiredFd === null) {
+        try {
+          acquiredFd = openSync(lp, "wx", 384);
+          writeFileSync4(acquiredFd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+        } catch (err) {
+          const code = err.code;
+          if (code !== "EEXIST") throw err;
+          try {
+            const st = statSync2(lp);
+            if (Date.now() - st.mtimeMs > 3e4) {
+              rmSync2(lp, { force: true });
+              continue;
+            }
+          } catch {
+            continue;
+          }
+          if (Date.now() > deadline) {
+            throw new Error(`refused ERR_MAILBOX_LOCK_TIMEOUT: timed out acquiring lock for ${mailboxId}`);
+          }
+          await new Promise((r) => setTimeout(r, 8));
+        }
+      }
+      try {
+        return await fn();
+      } finally {
+        try {
+          closeSync(acquiredFd);
+        } catch {
+        }
+        try {
+          unlinkSync(lp);
+        } catch {
+        }
+      }
+    };
+    const nextRun = prev.then(runWithFsLock, runWithFsLock);
+    const tail = nextRun.then(
+      () => void 0,
+      () => void 0
+    );
+    MCP_IN_PROCESS_LOCKS.set(key, tail);
+    try {
+      return await nextRun;
+    } finally {
+      if (MCP_IN_PROCESS_LOCKS.get(key) === tail) {
+        MCP_IN_PROCESS_LOCKS.delete(key);
+      }
+    }
+  }
+  async loadReservation(mailboxId) {
+    const p = this.reservationPath(mailboxId);
+    if (!existsSync4(p)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync4(p, "utf8"));
+      return parsed?.schema === "verdant/mailbox-head-reservation/1" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  async saveReservation(reservation, opts) {
+    const existing = await this.loadReservation(reservation.mailboxId);
+    if (opts?.expectedFenceToken !== void 0 && existing && existing.fenceToken !== opts.expectedFenceToken) {
+      throw new Error(
+        `refused ERR_STALE_FENCE_TOKEN: expected fence ${opts.expectedFenceToken}, active fence ${existing.fenceToken}`
+      );
+    }
+    const maxKnownFence = this.readHighestFence(reservation.mailboxId);
+    if (opts?.expectedFenceToken !== void 0 && opts.expectedFenceToken < maxKnownFence) {
+      throw new Error(
+        `refused ERR_STALE_FENCE_TOKEN: fence ${opts.expectedFenceToken} superseded by ${maxKnownFence}`
+      );
+    }
+    if (reservation.fenceToken > maxKnownFence) {
+      this.writeHighestFence(reservation.mailboxId, reservation.fenceToken);
+    }
+    mkdirSync4(this.reservationsDir, { recursive: true });
+    const next = { ...reservation, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+    writeJsonAtomic(this.reservationPath(reservation.mailboxId), next);
+    return next;
+  }
+  async acquireReservation(params) {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (existing) {
+        if (existing.eventId !== params.eventId) {
+          return { status: "other-reserved", reservation: existing };
+        }
+        return { status: "resumed", reservation: existing };
+      }
+      const cp = await this.loadCheckpoint(params.mailboxId);
+      const fenceToken = this.nextFenceToken(params.mailboxId);
+      const created = {
+        schema: "verdant/mailbox-head-reservation/1",
+        mailboxId: params.mailboxId,
+        reservationId: `rsv-${fenceToken}-${params.eventId.slice(0, 16)}`,
+        fenceToken,
+        writerId: params.writerId,
+        eventId: params.eventId,
+        ...params.threadId ? { threadId: params.threadId } : {},
+        ...params.originalAudience ? { originalAudience: [...params.originalAudience] } : {},
+        ...params.destinationKeyId ? { destinationKeyId: params.destinationKeyId } : {},
+        verifiedParentSeq: cp?.sequence ?? 0,
+        ...cp?.envelopeId ? { verifiedParentEnvelopeId: cp.envelopeId } : {},
+        ...cp?.digest ? { verifiedParentEnvelopeDigest: cp.digest } : {},
+        ...cp?.envelopeJson ? { verifiedParentEnvelopeJson: cp.envelopeJson } : {},
+        nextSequence: (cp?.sequence ?? 0) + 1,
+        state: "reserved",
+        outcomeUnknown: false,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await this.saveReservation(created);
+      return { status: "acquired", reservation: created };
+    });
+  }
+  async fenceReservation(params) {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (!existing) {
+        throw new Error(`refused ERR_RESERVATION_MISSING: no active reservation for ${params.mailboxId}`);
+      }
+      if (existing.eventId !== params.eventId) {
+        throw new Error(`refused ERR_OTHER_EVENT_RESERVED: mailbox reserved by ${existing.eventId}`);
+      }
+      if (existing.fenceToken !== params.expectedFenceToken) {
+        throw new Error(
+          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.expectedFenceToken}, active fence ${existing.fenceToken}`
+        );
+      }
+      const nextFence = this.nextFenceToken(params.mailboxId);
+      const fenced = {
+        ...existing,
+        fenceToken: nextFence,
+        writerId: params.writerId,
+        candidateRecordBase64: void 0,
+        signedDependencies: void 0,
+        prev: void 0,
+        envelopeId: void 0,
+        envelopeDigest: void 0,
+        envelopeJson: void 0,
+        outcomeUnknown: false,
+        state: "reserved",
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      return this.saveReservation(fenced);
+    });
+  }
+  async commitCheckpointAndRelease(params) {
+    return this.runLocked(params.mailboxId, async () => {
+      const existing = await this.loadReservation(params.mailboxId);
+      if (!existing || existing.reservationId !== params.reservationId) {
+        throw new Error(`refused ERR_RESERVATION_MISMATCH: cannot commit released or foreign reservation`);
+      }
+      if (existing.fenceToken !== params.fenceToken) {
+        throw new Error(
+          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.fenceToken}, active fence ${existing.fenceToken}`
+        );
+      }
+      const prevCp = await this.loadCheckpoint(params.mailboxId);
+      const nextCp = {
+        schema: "verdant/mailbox-checkpoint/1",
+        mailboxId: params.mailboxId,
+        sequence: Math.max(prevCp?.sequence ?? 0, params.sequence),
+        fenceToken: params.fenceToken,
+        envelopeId: params.envelopeId,
+        digest: params.digest,
+        envelopeJson: params.envelopeJson,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      await this.saveCheckpoint(nextCp);
+      rmSync2(this.reservationPath(params.mailboxId), { force: true });
+      return nextCp;
+    });
+  }
+  async loadCheckpoint(mailboxId) {
+    const p = this.checkpointPath(mailboxId);
+    let cp = null;
+    if (existsSync4(p)) {
+      try {
+        const parsed = JSON.parse(readFileSync4(p, "utf8"));
+        if (parsed?.schema === "verdant/mailbox-checkpoint/1") cp = parsed;
+      } catch {
+        cp = null;
+      }
+    }
+    if (existsSync4(this.headFilePath)) {
+      try {
+        const h = JSON.parse(readFileSync4(this.headFilePath, "utf8"));
+        if (h.ipnsName === mailboxId && typeof h.sequence === "number" && h.sequence > (cp?.sequence ?? 0) && h.envelopeId && h.digest && h.envelopeJson) {
+          cp = {
+            schema: "verdant/mailbox-checkpoint/1",
+            mailboxId,
+            sequence: h.sequence,
+            fenceToken: cp?.fenceToken ?? 0,
+            envelopeId: h.envelopeId,
+            digest: h.digest,
+            envelopeJson: h.envelopeJson,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+        }
+      } catch {
+      }
+    }
+    return cp;
+  }
+  async saveCheckpoint(checkpoint) {
+    mkdirSync4(this.checkpointsDir, { recursive: true });
+    const prev = await this.loadCheckpoint(checkpoint.mailboxId);
+    if (prev && prev.sequence > checkpoint.sequence) return;
+    writeJsonAtomic(this.checkpointPath(checkpoint.mailboxId), checkpoint);
+    mkdirSync4(this.dataDir, { recursive: true });
+    writeJsonAtomic(this.headFilePath, {
+      ipnsName: checkpoint.mailboxId,
+      sequence: checkpoint.sequence,
+      envelopeId: checkpoint.envelopeId,
+      digest: checkpoint.digest,
+      envelopeJson: checkpoint.envelopeJson
+    });
+  }
+  async waitForActiveTurn(mailboxId) {
+    const active = MCP_ACTIVE_TURNS.get(this.turnKey(mailboxId));
+    if (!active) return false;
+    await active.promise;
+    return true;
+  }
+  beginActiveTurn(mailboxId) {
+    const key = this.turnKey(mailboxId);
+    let resolveFn = () => {
+    };
+    const promise = new Promise((res) => {
+      resolveFn = res;
+    });
+    const entry = { promise, resolve: resolveFn };
+    MCP_ACTIVE_TURNS.set(key, entry);
+    return () => {
+      if (MCP_ACTIVE_TURNS.get(key) === entry) {
+        MCP_ACTIVE_TURNS.delete(key);
+      }
+      resolveFn();
+    };
+  }
+};
+var MCP_DIRECT_CLAIM_LOCKS = /* @__PURE__ */ new Map();
+var NativeFileDirectRecipientClaimStore = class extends MemoryDirectRecipientClaimStore {
+  constructor(dataDir) {
+    super();
+    this.rootKey = resolve4(dataDir);
+    this.claimsDir = join4(dataDir, "direct-claims");
+  }
+  fileStem(eventId, recipientPrismId) {
+    return createHash3("sha256").update(`${eventId}::${recipientPrismId}`).digest("hex").slice(0, 32);
+  }
+  async runClaimLocked(eventId, recipientPrismId, fn) {
+    const stem = this.fileStem(eventId, recipientPrismId);
+    const lockKey = `${this.rootKey}:${stem}`;
+    const prev = MCP_DIRECT_CLAIM_LOCKS.get(lockKey) ?? Promise.resolve();
+    const runWithLock = async () => {
+      mkdirSync4(this.claimsDir, { recursive: true });
+      const lp = join4(this.claimsDir, `${stem}.lock`);
+      const deadline = Date.now() + 1e4;
+      let acquiredFd = null;
+      while (acquiredFd === null) {
+        try {
+          acquiredFd = openSync(lp, "wx", 384);
+          writeFileSync4(acquiredFd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+        } catch (err) {
+          const code = err.code;
+          if (code !== "EEXIST") throw err;
+          try {
+            const st = statSync2(lp);
+            if (Date.now() - st.mtimeMs > 3e4) {
+              rmSync2(lp, { force: true });
+              continue;
+            }
+          } catch {
+            continue;
+          }
+          if (Date.now() > deadline) {
+            throw new Error(`refused ERR_DIRECT_LOCK_TIMEOUT: timed out acquiring direct lock`);
+          }
+          await new Promise((r) => setTimeout(r, 8));
+        }
+      }
+      try {
+        return await fn();
+      } finally {
+        try {
+          closeSync(acquiredFd);
+        } catch {
+        }
+        try {
+          unlinkSync(lp);
+        } catch {
+        }
+      }
+    };
+    const nextRun = prev.then(runWithLock, runWithLock);
+    const tail = nextRun.then(
+      () => void 0,
+      () => void 0
+    );
+    MCP_DIRECT_CLAIM_LOCKS.set(lockKey, tail);
+    try {
+      return await nextRun;
+    } finally {
+      if (MCP_DIRECT_CLAIM_LOCKS.get(lockKey) === tail) {
+        MCP_DIRECT_CLAIM_LOCKS.delete(lockKey);
+      }
+    }
+  }
+  async loadClaim(eventId, recipientPrismId) {
+    const p = join4(this.claimsDir, `${this.fileStem(eventId, recipientPrismId)}.json`);
+    if (!existsSync4(p)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync4(p, "utf8"));
+      return parsed?.schema === "verdant/direct-claim/1" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  async saveClaim(state) {
+    mkdirSync4(this.claimsDir, { recursive: true });
+    writeJsonAtomic(join4(this.claimsDir, `${this.fileStem(state.eventId, state.recipientPrismId)}.json`), state);
+  }
+};
 var IDENTITY_STREAM_FILENAME = "verdant-identity-stream.json";
 var IDENTITY_STREAM_GIST_DESC = "Verdant GitHub Identity Stream \u2014 Prism ID Sync & Stitch Rendezvous";
 var STITCH_RELAY_URL = "https://ntfy.sh";
+function verifyCandidateManifestAndMediaInventory(params) {
+  const body = params.body;
+  if (!body) return { ok: true };
+  const candidateManifest = body.candidateManifest && typeof body.candidateManifest === "object" ? body.candidateManifest : void 0;
+  const candidateRoutesRaw = Array.isArray(body.transportRoutes) ? body.transportRoutes : candidateManifest && Array.isArray(candidateManifest.transportRoutes) ? candidateManifest.transportRoutes : null;
+  if (candidateRoutesRaw) {
+    const minWriters = typeof body.minIndependentWriters === "number" && Number.isFinite(body.minIndependentWriters) ? body.minIndependentWriters : 2;
+    const qualification = qualifyReleaseIpnsWriters(candidateRoutesRaw, {
+      minIndependentWriters: minWriters
+    });
+    if (!qualification.ok) {
+      return {
+        ok: false,
+        code: "ERR_SINGLE_HOST_DEPENDENCY",
+        reason: qualification.reason ?? "refused ERR_SINGLE_HOST_DEPENDENCY"
+      };
+    }
+  }
+  return { ok: true };
+}
 var MCP_LOG_SEVERITY = {
   debug: 0,
   info: 1,
@@ -9517,10 +11209,10 @@ var MCP_LOG_SEVERITY = {
   alert: 6,
   emergency: 7
 };
-var DEFAULT_DELEGATED_ROUTING_URL = "https://delegated-ipfs.dev";
+var DEFAULT_DELEGATED_ROUTING_URL = DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL;
 var VERDANT_UI_ORIGIN = "https://afflom.github.io";
 var DEFAULT_FOLLOWED_IPNS_MAILBOXES = [];
-var te13 = new TextEncoder();
+var te14 = new TextEncoder();
 function toHex3(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -10024,6 +11716,7 @@ var VerdantMcpRuntime = class {
     this.holoReady = false;
     this.identity = null;
     this.streamState = null;
+    this.activeOutboxClaims = /* @__PURE__ */ new Set();
     this.subscriptions = /* @__PURE__ */ new Set();
     this.subscriptionViewers = /* @__PURE__ */ new Map();
     this.notificationListeners = /* @__PURE__ */ new Set();
@@ -10040,6 +11733,8 @@ var VerdantMcpRuntime = class {
     this.unresolvedIpnsEnvelopes = /* @__PURE__ */ new Map();
     this.cwd = resolve4(options.cwd ?? process.cwd());
     this.dataDir = resolve4(this.cwd, options.dataDir ?? ".verdant/mcp");
+    this.reservationStore = new NativeFileMailboxReservationStore(this.dataDir);
+    this.writerId = `mcp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
     this.custodyDir = resolve4(this.cwd, options.custodyDir ?? ".verdant/custody");
     this.threadsDir = join4(this.dataDir, "threads");
     this.telemetryPath = join4(this.dataDir, "telemetry.jsonl");
@@ -10047,8 +11742,111 @@ var VerdantMcpRuntime = class {
     this.streamStatePath = join4(this.dataDir, "github-stream.json");
     this.kernelCatalogPath = join4(this.dataDir, "kernel-catalog.json");
     this.processedForgeProposalsPath = join4(this.cwd, ".verdant", "forge", "processed-proposals.json");
-    this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, "");
+    const firstConfiguredUrl = (() => {
+      const rawRoutes = options.writeRoutes ?? options.delegatedRoutingUrls;
+      const first = rawRoutes?.[0];
+      if (!first) return void 0;
+      return typeof first === "string" ? first : first.url;
+    })();
+    this.delegatedRoutingUrl = (options.delegatedRoutingUrl ?? firstConfiguredUrl ?? DEFAULT_DELEGATED_ROUTING_URL).replace(/\/+$/, "");
+    this.configuredWriteRoutes = (() => {
+      const rawRoutes = options.writeRoutes ?? options.delegatedRoutingUrls;
+      if (rawRoutes && rawRoutes.length > 0) {
+        return rawRoutes.map(
+          (r, idx) => typeof r === "string" ? {
+            id: `mcp-writer-${idx}`,
+            url: normalizeTransportRouteUrl(r),
+            kind: "delegated-routing",
+            operations: ["ipns:read", "ipns:write"],
+            failureDomain: (() => {
+              try {
+                return `host:${new URL(r).hostname.toLowerCase()}`;
+              } catch {
+                return normalizeTransportRouteUrl(r);
+              }
+            })(),
+            throttleScope: (() => {
+              try {
+                return `scope:${new URL(r).origin.toLowerCase()}`;
+              } catch {
+                return `scope:${normalizeTransportRouteUrl(r).toLowerCase()}`;
+              }
+            })(),
+            evidencedWrite: true,
+            authorized: true,
+            policyAllowed: true
+          } : { ...r, url: normalizeTransportRouteUrl(r.url) }
+        );
+      }
+      if (options.delegatedRoutingUrl) {
+        return [
+          {
+            id: "mcp-explicit-writer",
+            url: this.delegatedRoutingUrl,
+            kind: "delegated-routing",
+            operations: ["ipns:read", "ipns:write"],
+            failureDomain: (() => {
+              try {
+                return `host:${new URL(this.delegatedRoutingUrl).hostname.toLowerCase()}`;
+              } catch {
+                return this.delegatedRoutingUrl;
+              }
+            })(),
+            throttleScope: (() => {
+              try {
+                return `scope:${new URL(this.delegatedRoutingUrl).origin.toLowerCase()}`;
+              } catch {
+                return `scope:${this.delegatedRoutingUrl.toLowerCase()}`;
+              }
+            })(),
+            evidencedWrite: true,
+            authorized: true,
+            policyAllowed: true
+          }
+        ];
+      }
+      return resolveBootstrapIpnsWriteRoutes([this.delegatedRoutingUrl]);
+    })();
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.nowMsFn = options.nowMsFn ?? (() => Date.now());
+    this.putMaxAttempts = options.putMaxAttempts;
+    this.directClaimStore = options.directClaimStore ?? new NativeFileDirectRecipientClaimStore(this.dataDir);
+    this.requireSignedDirectReceipts = Boolean(options.requireSignedDirectReceipts);
+    this.directPeerDeliver = options.directPeerDeliver ?? (async (req) => {
+      const bindingsPath = join4(this.dataDir, "push", "bindings.json");
+      if (!existsSync4(bindingsPath)) {
+        return { delivered: false, transportAccepted: false, via: "verdant-push" };
+      }
+      try {
+        const bindings = JSON.parse(readFileSync4(bindingsPath, "utf8"));
+        if (!bindings || !bindings[req.recipientPrismId]) {
+          return { delivered: false, transportAccepted: false, via: "verdant-push" };
+        }
+        const blockBytes = new TextEncoder().encode(
+          canonicalJson({
+            schema: DIRECT_PUSH_BLOCK_SCHEMA,
+            eventId: req.idempotencyKey,
+            threadId: req.threadId,
+            originalAudience: req.originalAudience,
+            sealedEnvelope: req.sealedEnvelope
+          })
+        );
+        const sendRes = await this.getStudioAdapter().sendPushFile({
+          peer: req.recipientPrismId,
+          bytes: blockBytes,
+          urgency: "high"
+        });
+        const accepted = sendRes.transport === "accepted" || typeof sendRes.accepted === "number" && sendRes.accepted > 0;
+        return {
+          delivered: false,
+          transportAccepted: accepted,
+          ...typeof sendRes.status === "number" ? { status: sendRes.status } : {},
+          via: "verdant-push"
+        };
+      } catch {
+        return { delivered: false, transportAccepted: false, via: "verdant-push" };
+      }
+    });
     this.owners = options.owners ?? RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
     this.ingressBudget = options.ingressBudget ?? new IngressBudget(256 * 1024, 8 * 1024 * 1024, 10 * 6e4);
@@ -10159,13 +11957,19 @@ var VerdantMcpRuntime = class {
     if (!existsSync4(this.threadsDir)) return [];
     return readdirSync3(this.threadsDir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync4(join4(this.threadsDir, f), "utf8")));
   }
+  threadJsonPath(threadId) {
+    return join4(this.threadsDir, `${assertSafeThreadId(threadId)}.json`);
+  }
+  threadEventsPath(threadId) {
+    return join4(this.threadsDir, `${assertSafeThreadId(threadId)}.jsonl`);
+  }
   readThread(threadId) {
-    const p = join4(this.threadsDir, `${threadId}.json`);
+    const p = this.threadJsonPath(threadId);
     if (!existsSync4(p)) return null;
     return JSON.parse(readFileSync4(p, "utf8"));
   }
   readThreadEvents(threadId) {
-    const p = join4(this.threadsDir, `${threadId}.jsonl`);
+    const p = this.threadEventsPath(threadId);
     if (!existsSync4(p)) return [];
     return readFileSync4(p, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l));
   }
@@ -10184,19 +11988,19 @@ var VerdantMcpRuntime = class {
       participants: [...participants],
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
-    writeFileSync4(join4(this.threadsDir, `${threadId}.json`), `${JSON.stringify(updated, null, 2)}
+    writeFileSync4(this.threadJsonPath(threadId), `${JSON.stringify(updated, null, 2)}
 `);
     return updated;
   }
   appendThreadEvent(threadId, ev) {
     const existing = this.readThreadEvents(threadId);
     if (existing.some((e) => e.id === ev.id)) return;
-    appendFileSync2(join4(this.threadsDir, `${threadId}.jsonl`), `${JSON.stringify(ev)}
+    appendFileSync2(this.threadEventsPath(threadId), `${JSON.stringify(ev)}
 `);
     const t = this.readThread(threadId);
     if (t) {
       writeFileSync4(
-        join4(this.threadsDir, `${threadId}.json`),
+        this.threadJsonPath(threadId),
         `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}
 `
       );
@@ -10301,19 +12105,34 @@ var VerdantMcpRuntime = class {
       this.emitLogAlert("warning", "verdant.security", { uri: `verdant://mailbox/${clean}`, reason });
       throw new Error(reason);
     }
+    const cooldownMs = getGatewayCooldownRemainingMs(this.delegatedRoutingUrl);
+    if (cooldownMs > 0) {
+      throw new Error(
+        `refused: IPNS lookup skipped during HTTP 429 cooldown (${Math.ceil(cooldownMs / 1e3)}s remaining) for ${clean}`
+      );
+    }
     const url = ipnsHeadReadUrl(this.delegatedRoutingUrl, clean, IPNS_READ_VIA_HOST);
     let resp = await this.fetchImpl(url, {
       headers: { Accept: "application/vnd.ipfs.ipns-record", "Cache-Control": "no-cache", Origin: VERDANT_UI_ORIGIN }
     });
+    if (resp.status === 429) {
+      markGatewayRateLimited(this.delegatedRoutingUrl, resp.headers?.get?.("Retry-After") ?? null);
+      throw new Error(`refused: IPNS lookup failed for ${clean} (HTTP 429)`);
+    }
     const age = resp.headers?.get?.("age");
-    if (resp.ok && age && Number(age) > 60) {
+    if (resp.ok && age && Number(age) > 60 && !isGatewayRateLimited(this.delegatedRoutingUrl)) {
       resp = await this.fetchImpl(url, {
         headers: { Accept: "application/vnd.ipfs.ipns-record", "Cache-Control": "no-cache", Origin: VERDANT_UI_ORIGIN }
       });
+      if (resp.status === 429) {
+        markGatewayRateLimited(this.delegatedRoutingUrl, resp.headers?.get?.("Retry-After") ?? null);
+        throw new Error(`refused: IPNS lookup failed for ${clean} (HTTP 429)`);
+      }
     }
     if (!resp.ok) {
       throw new Error(`refused: IPNS lookup failed for ${clean} (HTTP ${resp.status})`);
     }
+    clearGatewayCooldown(this.delegatedRoutingUrl);
     const bytes = new Uint8Array(await resp.arrayBuffer());
     let decoded;
     try {
@@ -10369,6 +12188,7 @@ var VerdantMcpRuntime = class {
       }
     }
     for (const ipnsName of targets) {
+      if (isGatewayRateLimited(this.delegatedRoutingUrl)) break;
       try {
         const res = await this.readVerifiedMailboxResource(ipnsName);
         const prevSeq = this.mailboxSeqCache.get(ipnsName);
@@ -10435,8 +12255,8 @@ var VerdantMcpRuntime = class {
 `);
       gistId = created.gistId;
     }
-    const syncHash = (await sha256Hex(te13.encode(`${gistId}:${user.login}:verdant-sync-v1`))).slice(0, 24);
-    const rendHash = (await sha256Hex(te13.encode(`${gistId}:${user.login}:verdant-rendezvous-v1`))).slice(0, 24);
+    const syncHash = (await sha256Hex(te14.encode(`${gistId}:${user.login}:verdant-sync-v1`))).slice(0, 24);
+    const rendHash = (await sha256Hex(te14.encode(`${gistId}:${user.login}:verdant-rendezvous-v1`))).slice(0, 24);
     const syncTopic = `prism-sync-${syncHash}`;
     const rendezvousTopic = `prism-rendezvous-${rendHash}`;
     const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -10451,7 +12271,7 @@ var VerdantMcpRuntime = class {
       rendezvousTopic,
       updatedAt
     };
-    const signatureHex = await signBytesEcdsa(id, te13.encode(canonicalJson2(unsignedDevice)));
+    const signatureHex = await signBytesEcdsa(id, te14.encode(canonicalJson(unsignedDevice)));
     const selfRecord = { ...unsignedDevice, signatureHex };
     const priorDevices = Array.isArray(prevDoc?.devices) ? prevDoc.devices : [];
     const mergedDevices = [
@@ -10510,7 +12330,7 @@ var VerdantMcpRuntime = class {
       throw new Error("refused: multi-party (RFC 9420 MLS) thread requires 3 or more participants");
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const threadId = `thr-${blake3Digest(canonicalJson2({ title: params.title, now, p: baseParticipants })).slice(7, 19)}`;
+    const threadId = `thr-${blake3Digest(canonicalJson({ title: params.title, now, p: baseParticipants })).slice(7, 19)}`;
     const record = {
       schema: "verdant/universal-thread/1",
       id: threadId,
@@ -10521,7 +12341,7 @@ var VerdantMcpRuntime = class {
       createdAt: now,
       updatedAt: now
     };
-    writeFileSync4(join4(this.threadsDir, `${threadId}.json`), `${JSON.stringify(record, null, 2)}
+    writeFileSync4(this.threadJsonPath(threadId), `${JSON.stringify(record, null, 2)}
 `);
     this.emitResourcesListChanged(`thread-created:${threadId}`);
     await this.publishThreadPayloadSealed(id, threadId, {
@@ -10532,6 +12352,7 @@ var VerdantMcpRuntime = class {
       try {
         await this.relay.publish(this.streamState.doc.syncTopic, {
           type: "verdant/thread-created/1",
+          senderPrismId: id.prismId,
           thread: record
         });
       } catch {
@@ -10539,167 +12360,976 @@ var VerdantMcpRuntime = class {
     }
     return record;
   }
-  async publishRelayPayloadToPublicIpns(id, destinationKeyId, relayPayload, opts) {
-    const keyPath = join4(this.dataDir, "ipns-mailbox-key.json");
-    if (!existsSync4(keyPath)) return;
+  getWriteRoutes() {
+    return this.configuredWriteRoutes;
+  }
+  get outboxPath() {
+    return join4(this.dataDir, DURABLE_OUTBOX_FILE);
+  }
+  readDurableOutbox() {
+    if (!existsSync4(this.outboxPath)) return [];
     try {
-      const mbKey = JSON.parse(readFileSync4(keyPath, "utf8"));
-      const headPath = join4(this.dataDir, "ipns-mailbox-head.json");
-      let prevState = null;
-      if (existsSync4(headPath)) {
-        try {
-          prevState = JSON.parse(readFileSync4(headPath, "utf8"));
-        } catch {
-          prevState = null;
+      const parsed = JSON.parse(readFileSync4(this.outboxPath, "utf8"));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  writeDurableOutbox(entries) {
+    mkdirSync4(this.dataDir, { recursive: true });
+    writeJsonAtomic(this.outboxPath, entries);
+  }
+  getOutboxEntries() {
+    return this.readDurableOutbox();
+  }
+  recordRecipientReceipt(params) {
+    const entries = this.readDurableOutbox();
+    const at = params.at ?? (/* @__PURE__ */ new Date()).toISOString();
+    let changed = false;
+    const next = [];
+    for (const e of entries) {
+      if (e.idempotencyKey === params.idempotencyKeyOrOutboxId || e.outboxId === params.idempotencyKeyOrOutboxId) {
+        if (e.intendedRecipients.includes(params.recipientPrismId) && !e.receipts[params.recipientPrismId]) {
+          const receipts = { ...e.receipts, [params.recipientPrismId]: { at, via: params.via } };
+          const pendingRecipients = e.intendedRecipients.filter((pid) => !receipts[pid]);
+          changed = true;
+          if (pendingRecipients.length === 0 && e.publicationState === "committed" && e.waitingForKeys.length === 0) {
+            continue;
+          }
+          next.push({ ...e, receipts, pendingRecipients });
+          continue;
         }
+      }
+      next.push(e);
+    }
+    if (changed) this.writeDurableOutbox(next);
+    return changed;
+  }
+  getMailboxReservationStore() {
+    return this.reservationStore;
+  }
+  getDirectClaimStore() {
+    return this.directClaimStore;
+  }
+  async settleDirectDeliveryReceipt(params) {
+    const entries = this.readDurableOutbox();
+    const target = entries.find(
+      (e) => e.idempotencyKey === params.idempotencyKeyOrOutboxId || e.outboxId === params.idempotencyKeyOrOutboxId
+    );
+    if (!target || !target.sealedChat) return "refused";
+    const sealedEnvelope = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: target.sealedChat };
+    const sealedHash = await sha256HexBytes2(new TextEncoder().encode(canonicalJson(sealedEnvelope)));
+    const expectedPubJwk = params.expectedPublicKeyJwk ?? this.getStudioAdapter().readPeerProfiles()[params.recipientPrismId]?.publicKeyJwk;
+    const outcome = await this.directClaimStore.settleVerifiedReceipt({
+      eventId: target.idempotencyKey,
+      recipientPrismId: params.recipientPrismId,
+      threadId: target.threadId,
+      originalAudience: target.originalAudience,
+      sealedHash,
+      receipt: params.receipt,
+      expectedPublicKeyJwk: expectedPubJwk
+    });
+    if (outcome === "refused") return "refused";
+    this.recordRecipientReceipt({
+      idempotencyKeyOrOutboxId: target.idempotencyKey,
+      recipientPrismId: params.recipientPrismId,
+      via: params.via ?? "direct-receipt",
+      at: params.receipt.issuedAt
+    });
+    return outcome;
+  }
+  async dispatchMcpDirectRecipientsParallel(entry, opts) {
+    const nextReceipts = { ...entry.receipts };
+    if (!entry.sealedChat) return nextReceipts;
+    const pending = entry.intendedRecipients.filter((pid) => !nextReceipts[pid]);
+    if (pending.length === 0) return nextReceipts;
+    const sealedEnvelope = { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: entry.sealedChat };
+    const sealedHash = await sha256HexBytes2(new TextEncoder().encode(canonicalJson(sealedEnvelope)));
+    const revoked = this.getRevokedHelperPrismIds();
+    const thread = this.readThread(entry.threadId);
+    const currentAudience = thread ? [...new Set(thread.participants.map((p) => p.prismId))].sort() : entry.originalAudience;
+    const audienceChanged = entry.needsReview || entry.originalAudience.length !== currentAudience.length || !entry.originalAudience.every((p, idx) => p === currentAudience[idx]);
+    const owner = opts?.owner ?? this.writerId;
+    const nowMs = this.nowMsFn();
+    await Promise.all(
+      pending.map(async (pid) => {
+        const facts = {
+          scopeDenied: Boolean(opts?.scopeDenied || revoked.has(pid)),
+          audienceChanged,
+          routeAuthorized: !revoked.has(pid),
+          routeCapable: true,
+          routeReachable: opts?.isRouteReachable ? opts.isRouteReachable(pid) : true,
+          cooldownElapsed: opts?.isCooldownElapsed ? opts.isCooldownElapsed(pid) : true
+        };
+        const claim = await this.directClaimStore.claimRecipient({
+          eventId: entry.idempotencyKey,
+          recipientPrismId: pid,
+          threadId: entry.threadId,
+          originalAudience: entry.originalAudience,
+          sealedHash,
+          owner,
+          nowMs,
+          facts
+        });
+        if (claim.action !== "claimDirectRecipient" || claim.token === void 0) {
+          return;
+        }
+        try {
+          const dRes = await this.directClaimStore.dispatchWithClaim({
+            eventId: entry.idempotencyKey,
+            recipientPrismId: pid,
+            owner,
+            token: claim.token,
+            nowMs: this.nowMsFn(),
+            facts,
+            sendFn: async () => {
+              const res = await this.directPeerDeliver({
+                recipientPrismId: pid,
+                threadId: entry.threadId,
+                idempotencyKey: entry.idempotencyKey,
+                sealedEnvelope,
+                originalAudience: entry.originalAudience
+              });
+              const legacyAccepted = !this.requireSignedDirectReceipts && res.delivered === true && !res.transportAccepted;
+              return {
+                delivered: Boolean(res.signedReceipt || legacyAccepted),
+                transportAccepted: Boolean(res.transportAccepted),
+                receipt: res.signedReceipt,
+                result: res
+              };
+            }
+          });
+          if (dRes.action === "settled" && dRes.result?.delivered) {
+            nextReceipts[pid] = {
+              at: dRes.result.receiptAt ?? dRes.result.signedReceipt?.issuedAt ?? (/* @__PURE__ */ new Date()).toISOString(),
+              via: dRes.result.via ?? "direct"
+            };
+          }
+        } catch {
+        }
+      })
+    );
+    return nextReceipts;
+  }
+  async reconcileMcpHead(params) {
+    const readRoutes = this.configuredWriteRoutes.filter((r) => r.operations.includes("ipns:read"));
+    const bases = readRoutes.length > 0 ? readRoutes : [{ url: this.delegatedRoutingUrl, throttleScope: void 0 }];
+    const candidates = [];
+    let sawNotFound = false;
+    let notFoundCount = 0;
+    let hasGatewayCoverageGap = false;
+    for (const gw of bases) {
+      if (isGatewayRateLimited(gw.url, this.nowMsFn())) {
+        hasGatewayCoverageGap = true;
+        continue;
       }
       try {
-        const wasFollowed = this.followedMailboxes.has(mbKey.ipnsName);
-        const live2 = await this.readVerifiedMailboxResource(mbKey.ipnsName);
-        if (!wasFollowed) this.followedMailboxes.delete(mbKey.ipnsName);
-        if (live2.sequence > (prevState?.sequence ?? 0)) {
-          prevState = {
-            sequence: live2.sequence,
-            envelopeId: live2.envelope.id,
-            digest: live2.envelope.digest,
-            envelopeJson: JSON.stringify(live2.envelope)
-          };
+        const res = await this.fetchImpl(ipnsHeadReadUrl(gw.url, params.ipnsName, IPNS_READ_VIA_HOST), {
+          headers: { Accept: "application/vnd.ipfs.ipns-record", "Cache-Control": "no-cache", Origin: VERDANT_UI_ORIGIN }
+        });
+        if (res.status === 429) {
+          markGatewayRateLimited(gw.url, res.headers?.get?.("Retry-After") ?? null, this.nowMsFn());
+          hasGatewayCoverageGap = true;
+          continue;
         }
+        if (res.status === 404) {
+          sawNotFound = true;
+          notFoundCount += 1;
+          continue;
+        }
+        if (!res.ok) {
+          hasGatewayCoverageGap = true;
+          continue;
+        }
+        clearGatewayCooldown(gw.url);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        const dec2 = await verifyAndDecodeIpnsV2Record(params.ipnsName, bytes);
+        if (!dec2.ok || !dec2.value || !dec2.embeddedBytes || typeof dec2.sequence !== "number" || !Number.isFinite(dec2.sequence)) {
+          hasGatewayCoverageGap = true;
+          continue;
+        }
+        const env = JSON.parse(new TextDecoder().decode(dec2.embeddedBytes));
+        const ev = await verifyEnvelopeV2(env);
+        if (!ev.ok) {
+          hasGatewayCoverageGap = true;
+          continue;
+        }
+        candidates.push({ sequence: dec2.sequence, value: dec2.value, envelope: env, gatewayUrl: gw.url });
       } catch {
+        hasGatewayCoverageGap = true;
       }
-      let prevField;
-      if (!opts?.unlinkPrev && prevState?.envelopeJson && prevState.sequence > 0) {
-        const prevRaw = te13.encode(prevState.envelopeJson);
-        const kpPrev = await createEd25519IpnsKeypair();
-        const prevRec = await createSignedIpnsV2Record({
-          privateKeyJwk: kpPrev.privateKeyJwk,
-          value: `/ipfs/${encodeIdentityCidV1(prevRaw)}`,
-          sequence: 1,
-          ttlMs: 6e4,
-          v2Only: true
-        });
-        await this.fetchImpl(`${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(kpPrev.ipnsName)}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
-          body: new Uint8Array(prevRec)
-        });
-        const prevSha = await sha256Hex(prevRaw);
-        prevField = {
-          seq: prevState.sequence,
-          id: prevState.envelopeId,
-          digest: prevState.digest,
-          sha256: prevSha,
-          parts: [{ ipns: kpPrev.ipnsName, bytes: prevRaw.byteLength, sha256: prevSha }]
+    }
+    if (candidates.length === 0) {
+      const allNotFound = bases.length > 0 && notFoundCount === bases.length && !hasGatewayCoverageGap;
+      return {
+        status: sawNotFound ? "absent" : "indeterminate",
+        headSeq: 0,
+        completeHistoryVerified: allNotFound,
+        reservedRecordSuperseded: false,
+        hasGatewayCoverageGap,
+        conflictAtHighestSequence: false
+      };
+    }
+    const maxSeq = candidates.reduce((m, c) => Math.max(m, c.sequence), -1);
+    const atMax = candidates.filter((c) => c.sequence === maxSeq);
+    if (new Set(atMax.map((c) => c.value)).size > 1) {
+      return {
+        status: "indeterminate",
+        headSeq: maxSeq,
+        completeHistoryVerified: false,
+        reservedRecordSuperseded: false,
+        hasGatewayCoverageGap,
+        conflictAtHighestSequence: true
+      };
+    }
+    const best = atMax[0];
+    const bestEnvJson = JSON.stringify(best.envelope);
+    const adoptCheckpoint = async () => {
+      await this.reservationStore.saveCheckpoint({
+        schema: "verdant/mailbox-checkpoint/1",
+        mailboxId: params.ipnsName,
+        sequence: best.sequence,
+        fenceToken: 0,
+        envelopeId: best.envelope.id,
+        digest: best.envelope.digest,
+        envelopeJson: bestEnvJson,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    };
+    if (best.envelope.id === params.envelopeId || best.envelope.digest === params.envelopeDigest) {
+      await adoptCheckpoint();
+      return {
+        status: "committed",
+        headSeq: best.sequence,
+        headEnvelopeId: best.envelope.id,
+        headEnvelopeDigest: best.envelope.digest,
+        headEnvelopeJson: bestEnvJson,
+        matchedAtSeq: best.sequence,
+        completeHistoryVerified: !hasGatewayCoverageGap,
+        reservedRecordSuperseded: false,
+        hasGatewayCoverageGap,
+        conflictAtHighestSequence: false
+      };
+    }
+    const hostPartFetch = (input, init) => this.fetchImpl(input, { ...init, headers: { ...init?.headers, Origin: VERDANT_UI_ORIGIN } });
+    let cursorPrev = best.envelope.payload?.prev;
+    const hops = Math.max(1, params.maxPrevHops ?? 16);
+    let earliestVerifiedSeq = best.sequence;
+    let reachedPrevExhaustion = !cursorPrev;
+    for (let i = 0; i < hops && cursorPrev; i++) {
+      if (cursorPrev.id === params.envelopeId || cursorPrev.digest === params.envelopeDigest) {
+        await adoptCheckpoint();
+        return {
+          status: "committed",
+          headSeq: best.sequence,
+          headEnvelopeId: best.envelope.id,
+          headEnvelopeDigest: best.envelope.digest,
+          headEnvelopeJson: bestEnvJson,
+          matchedAtSeq: cursorPrev.seq,
+          completeHistoryVerified: !hasGatewayCoverageGap,
+          reservedRecordSuperseded: false,
+          hasGatewayCoverageGap,
+          conflictAtHighestSequence: false
         };
       }
-      const nextSeq = (prevState?.sequence ?? 0) + 1;
-      const signEnv = (body) => createSignedEnvelopeV2(id, {
-        destinationKeyId,
-        deliveryClass: "persistent",
-        payloadKind: opts?.payloadKind ?? "thread-event",
-        payload: {
-          ipnsMailbox: mbKey.ipnsName,
-          ...prevField ? { prev: prevField } : {},
-          ...body
-        }
-      });
-      let env = await signEnv({ relayPayload });
-      let envJson = JSON.stringify(env);
-      if (te13.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES) {
-        const payloadBytes = te13.encode(JSON.stringify(relayPayload));
-        const stored = await publishV2OnlyParts(this.delegatedRoutingUrl, payloadBytes, this.fetchImpl);
-        env = await signEnv({
-          relayPayloadRef: { sha256: stored.sha256, bytes: payloadBytes.byteLength, parts: stored.parts }
-        });
-        envJson = JSON.stringify(env);
+      const prevBytes = await readVerifiedParts(best.gatewayUrl, cursorPrev, hostPartFetch, IPNS_READ_VIA_HOST);
+      if (!prevBytes) {
+        return {
+          status: "indeterminate",
+          headSeq: best.sequence,
+          headEnvelopeId: best.envelope.id,
+          headEnvelopeDigest: best.envelope.digest,
+          headEnvelopeJson: bestEnvJson,
+          completeHistoryVerified: false,
+          reservedRecordSuperseded: false,
+          hasGatewayCoverageGap: true,
+          conflictAtHighestSequence: false
+        };
       }
-      const rec = await createSignedIpnsV2Record({
-        privateKeyJwk: mbKey.privateKeyJwk,
-        value: `/ipfs/${encodeIdentityCidV1(te13.encode(envJson))}`,
-        sequence: nextSeq,
-        ttlMs: 6e4,
-        v2Only: true
-      });
-      const putRes = await this.fetchImpl(
-        `${this.delegatedRoutingUrl}/routing/v1/ipns/${encodeURIComponent(mbKey.ipnsName)}`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
-          body: new Uint8Array(rec)
+      try {
+        const prevEnv = JSON.parse(new TextDecoder().decode(prevBytes));
+        const pv = await verifyEnvelopeV2(prevEnv);
+        if (!pv.ok) {
+          return {
+            status: "indeterminate",
+            headSeq: best.sequence,
+            headEnvelopeId: best.envelope.id,
+            headEnvelopeDigest: best.envelope.digest,
+            headEnvelopeJson: bestEnvJson,
+            completeHistoryVerified: false,
+            reservedRecordSuperseded: false,
+            hasGatewayCoverageGap: true,
+            conflictAtHighestSequence: false
+          };
         }
-      );
-      if (!putRes.ok) {
-        this.emitLogAlert("warning", "verdant.mailbox", {
-          uri: `verdant://mailbox/${mbKey.ipnsName}`,
-          reason: `head publish refused (HTTP ${putRes.status}, ${te13.encode(envJson).byteLength} B envelope)`
-        });
+        earliestVerifiedSeq = Math.min(earliestVerifiedSeq, cursorPrev.seq);
+        if (prevEnv.id === params.envelopeId || prevEnv.digest === params.envelopeDigest) {
+          await adoptCheckpoint();
+          return {
+            status: "committed",
+            headSeq: best.sequence,
+            headEnvelopeId: best.envelope.id,
+            headEnvelopeDigest: best.envelope.digest,
+            headEnvelopeJson: bestEnvJson,
+            matchedAtSeq: cursorPrev.seq,
+            completeHistoryVerified: !hasGatewayCoverageGap,
+            reservedRecordSuperseded: false,
+            hasGatewayCoverageGap,
+            conflictAtHighestSequence: false
+          };
+        }
+        cursorPrev = prevEnv.payload?.prev;
+        if (!cursorPrev) reachedPrevExhaustion = true;
+      } catch {
+        return {
+          status: "indeterminate",
+          headSeq: best.sequence,
+          headEnvelopeId: best.envelope.id,
+          headEnvelopeDigest: best.envelope.digest,
+          headEnvelopeJson: bestEnvJson,
+          completeHistoryVerified: false,
+          reservedRecordSuperseded: false,
+          hasGatewayCoverageGap: true,
+          conflictAtHighestSequence: false
+        };
       }
-      if (putRes.ok) {
-        writeFileSync4(
-          headPath,
-          `${JSON.stringify(
-            {
-              ipnsName: mbKey.ipnsName,
+    }
+    const completeHistoryVerified = !hasGatewayCoverageGap && (reachedPrevExhaustion || typeof params.candidateSeq === "number" && earliestVerifiedSeq < params.candidateSeq || !best.envelope.payload?.prev);
+    const reservedRecordSuperseded = completeHistoryVerified && typeof params.candidateSeq === "number" && best.sequence >= params.candidateSeq && (earliestVerifiedSeq < params.candidateSeq || reachedPrevExhaustion);
+    await adoptCheckpoint();
+    return {
+      status: "absent",
+      headSeq: best.sequence,
+      headEnvelopeId: best.envelope.id,
+      headEnvelopeDigest: best.envelope.digest,
+      headEnvelopeJson: bestEnvJson,
+      completeHistoryVerified,
+      reservedRecordSuperseded,
+      hasGatewayCoverageGap,
+      conflictAtHighestSequence: false
+    };
+  }
+  async publishRelayPayloadToPublicIpns(id, destinationKeyId, relayPayload, opts) {
+    const keyPath = join4(this.dataDir, "ipns-mailbox-key.json");
+    if (!existsSync4(keyPath)) return { ok: true, skippedNoKey: true };
+    const nowMs = this.nowMsFn();
+    const writerId = opts?.writerId ?? this.writerId;
+    const eventId = opts?.idempotencyKey ?? `mcp-evt-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`;
+    try {
+      const mbKey = JSON.parse(readFileSync4(keyPath, "utf8"));
+      const mailboxId = mbKey.ipnsName;
+      const store = this.reservationStore;
+      for (let attempt = 0; attempt < 32; attempt++) {
+        const acq = await store.acquireReservation({
+          mailboxId,
+          eventId,
+          writerId,
+          threadId: opts?.threadId,
+          originalAudience: opts?.originalAudience,
+          destinationKeyId
+        });
+        if (acq.status === "other-reserved") {
+          if (opts?.waitIfBusy !== false) {
+            const waited = await store.waitForActiveTurn(mailboxId);
+            if (waited) continue;
+          }
+          const waitDecision = evaluateGatewayMailboxDecision({ otherEventReserved: true });
+          return {
+            ok: false,
+            decision: waitDecision,
+            reservedByEventId: acq.reservation.eventId,
+            reservation: acq.reservation
+          };
+        }
+        let res = acq.reservation;
+        let myFenceToken = res.fenceToken;
+        const endTurn = store.beginActiveTurn(mailboxId);
+        try {
+          if (res.outcomeUnknown) {
+            const rec = await this.reconcileMcpHead({
+              ipnsName: mailboxId,
+              envelopeId: res.envelopeId ?? "",
+              envelopeDigest: res.envelopeDigest ?? "",
+              candidateSeq: res.nextSequence
+            });
+            if (rec.status === "committed" && rec.headEnvelopeId && rec.headEnvelopeDigest && rec.headEnvelopeJson) {
+              const commitDecision = evaluateGatewayMailboxDecision({ verifiedCommittedRecord: true });
+              await store.commitCheckpointAndRelease({
+                mailboxId,
+                reservationId: res.reservationId,
+                fenceToken: myFenceToken,
+                sequence: rec.headSeq,
+                envelopeId: rec.headEnvelopeId,
+                digest: rec.headEnvelopeDigest,
+                envelopeJson: rec.headEnvelopeJson
+              });
+              return {
+                ok: true,
+                decision: commitDecision,
+                sequence: res.nextSequence,
+                envelopeId: res.envelopeId ?? rec.headEnvelopeId,
+                envelopeDigest: res.envelopeDigest ?? rec.headEnvelopeDigest
+              };
+            }
+            const verifiedSafeParentForReprepare = Boolean(
+              rec.completeHistoryVerified && rec.headSeq >= res.verifiedParentSeq && rec.headEnvelopeId && rec.headEnvelopeDigest && rec.headEnvelopeJson
+            );
+            if (rec.reservedRecordSuperseded && verifiedSafeParentForReprepare) {
+              res = await store.fenceReservation({
+                mailboxId,
+                eventId,
+                writerId,
+                expectedFenceToken: myFenceToken
+              });
+              myFenceToken = res.fenceToken;
+              evaluateGatewayMailboxDecision({
+                verifiedSafeCurrentParent: true,
+                priorAttemptFenced: true,
+                reservedRecordSuperseded: true
+              });
+              await store.saveCheckpoint({
+                schema: "verdant/mailbox-checkpoint/1",
+                mailboxId,
+                sequence: rec.headSeq,
+                fenceToken: myFenceToken,
+                envelopeId: rec.headEnvelopeId,
+                digest: rec.headEnvelopeDigest,
+                envelopeJson: rec.headEnvelopeJson,
+                updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+              });
+              res = await store.runLocked(
+                mailboxId,
+                () => store.saveReservation(
+                  {
+                    ...res,
+                    verifiedParentSeq: rec.headSeq,
+                    verifiedParentEnvelopeId: rec.headEnvelopeId,
+                    verifiedParentEnvelopeDigest: rec.headEnvelopeDigest,
+                    verifiedParentEnvelopeJson: rec.headEnvelopeJson,
+                    nextSequence: rec.headSeq + 1
+                  },
+                  { expectedFenceToken: myFenceToken }
+                )
+              );
+            } else {
+              const verifiedSafeParentForRetry = Boolean(
+                !rec.conflictAtHighestSequence && (res.verifiedParentSeq === 0 && (rec.headSeq === 0 || rec.status === "absent" && !rec.headEnvelopeDigest) || rec.headSeq === res.verifiedParentSeq && (!res.verifiedParentEnvelopeDigest || rec.headEnvelopeDigest === res.verifiedParentEnvelopeDigest))
+              );
+              const sameReservedRecord = Boolean(
+                res.candidateRecordBase64 && res.envelopeId && res.envelopeDigest && res.envelopeJson
+              );
+              const reconcileDecision = evaluateGatewayMailboxDecision({
+                outcomeUnknown: true,
+                verifiedSafeCurrentParent: verifiedSafeParentForRetry,
+                sameReservedRecord
+              });
+              if (reconcileDecision === "keepReservationAndReconcile") {
+                return {
+                  ok: false,
+                  decision: reconcileDecision,
+                  unknownOutcome: true,
+                  envelopeId: res.envelopeId,
+                  envelopeDigest: res.envelopeDigest,
+                  reservation: res
+                };
+              }
+            }
+          }
+          if (evaluateGatewayMailboxDecision({
+            reservationOwned: true,
+            preparedBytesPersisted: Boolean(res.candidateRecordBase64 && res.envelopeJson)
+          }) === "prepareReservedRecord") {
+            let prevState = null;
+            const cp = await store.loadCheckpoint(mailboxId);
+            if (cp && cp.sequence > 0 && cp.envelopeJson) {
+              prevState = {
+                sequence: cp.sequence,
+                envelopeId: cp.envelopeId,
+                digest: cp.digest,
+                envelopeJson: cp.envelopeJson
+              };
+            }
+            try {
+              const wasFollowed = this.followedMailboxes.has(mailboxId);
+              const live2 = await this.readVerifiedMailboxResource(mailboxId);
+              if (!wasFollowed) this.followedMailboxes.delete(mailboxId);
+              if (live2.sequence > (prevState?.sequence ?? 0)) {
+                prevState = {
+                  sequence: live2.sequence,
+                  envelopeId: live2.envelope.id,
+                  digest: live2.envelope.digest,
+                  envelopeJson: JSON.stringify(live2.envelope)
+                };
+              }
+            } catch {
+            }
+            const signedDeps = [];
+            let prevField;
+            if (!opts?.unlinkPrev && prevState?.envelopeJson && prevState.sequence > 0) {
+              const prevPrepared = await prepareV2OnlyPartsSigned(te14.encode(prevState.envelopeJson), "prev");
+              for (const sd of prevPrepared.signedRecords) {
+                signedDeps.push({
+                  ipnsName: sd.ipnsName,
+                  recordBase64: Buffer.from(sd.recordBytes).toString("base64"),
+                  role: sd.role,
+                  partRef: sd.partRef
+                });
+              }
+              prevField = {
+                seq: prevState.sequence,
+                id: prevState.envelopeId,
+                digest: prevState.digest,
+                sha256: prevPrepared.sha256,
+                parts: prevPrepared.parts
+              };
+            }
+            const nextSeq = (prevState?.sequence ?? 0) + 1;
+            const signEnv = (body) => createSignedEnvelopeV2(id, {
+              destinationKeyId,
+              deliveryClass: "persistent",
+              payloadKind: opts?.payloadKind ?? "thread-event",
+              payload: {
+                ipnsMailbox: mailboxId,
+                ...prevField ? { prev: prevField } : {},
+                ...body
+              }
+            });
+            let env = await signEnv({ relayPayload });
+            let envJson = JSON.stringify(env);
+            if (te14.encode(envJson).byteLength > MAX_INLINE_ENVELOPE_BYTES || keyOrderConflict(env) !== null) {
+              const payloadBytes = te14.encode(JSON.stringify(relayPayload));
+              const stored = await prepareV2OnlyPartsSigned(payloadBytes, "part");
+              for (const sd of stored.signedRecords) {
+                signedDeps.push({
+                  ipnsName: sd.ipnsName,
+                  recordBase64: Buffer.from(sd.recordBytes).toString("base64"),
+                  role: sd.role,
+                  partRef: sd.partRef
+                });
+              }
+              env = await signEnv({
+                relayPayloadRef: { sha256: stored.sha256, bytes: payloadBytes.byteLength, parts: stored.parts }
+              });
+              envJson = JSON.stringify(env);
+            }
+            const rec = await createSignedIpnsV2Record({
+              privateKeyJwk: mbKey.privateKeyJwk,
+              value: `/ipfs/${encodeIdentityCidV1(te14.encode(envJson))}`,
               sequence: nextSeq,
-              envelopeId: env.id,
-              digest: env.digest,
-              envelopeJson: envJson
-            },
-            null,
-            2
-          )}
-`
-        );
+              ttlMs: 6e4,
+              v2Only: true
+            });
+            res = await store.runLocked(
+              mailboxId,
+              () => store.saveReservation(
+                {
+                  ...res,
+                  verifiedParentSeq: prevState?.sequence ?? 0,
+                  ...prevState ? {
+                    verifiedParentEnvelopeId: prevState.envelopeId,
+                    verifiedParentEnvelopeDigest: prevState.digest,
+                    verifiedParentEnvelopeJson: prevState.envelopeJson
+                  } : {},
+                  nextSequence: nextSeq,
+                  envelopeId: env.id,
+                  envelopeDigest: env.digest,
+                  envelopeJson: envJson,
+                  candidateRecordBase64: Buffer.from(rec).toString("base64"),
+                  signedDependencies: signedDeps,
+                  state: "prepared",
+                  outcomeUnknown: false
+                },
+                { expectedFenceToken: myFenceToken }
+              )
+            );
+          }
+          const selection = selectEligibleIpnsWriters(this.getWriteRoutes(), {
+            nowMs,
+            operation: "ipns:write"
+          });
+          if (selection.eligible.length === 0) {
+            const reason = selection.skipped.map((s) => `${s.route.url}: ${s.reason}`).join("; ") || "all IPNS writers cooled/denied";
+            this.emitLogAlert("warning", "verdant.mailbox", {
+              uri: `verdant://mailbox/${mailboxId}`,
+              reason
+            });
+            return {
+              ok: false,
+              decision: evaluateGatewayMailboxDecision({ reservationOwned: true, preparedBytesPersisted: true }),
+              envelopeId: res.envelopeId,
+              envelopeDigest: res.envelopeDigest,
+              reservation: res,
+              failure: {
+                stage: "preflight-or-network",
+                operation: "ipns:write",
+                host: this.delegatedRoutingUrl,
+                status: selection.scopeDenied ? 403 : 429,
+                exposedRetryAfterSec: selection.skipped[0]?.cooldownRemainingMs > 0 ? Math.ceil(selection.skipped[0].cooldownRemainingMs / 1e3) : null,
+                opaqueNetworkError: false,
+                scopeDenied: selection.scopeDenied,
+                indeterminateOutcome: false
+              }
+            };
+          }
+          await store.runLocked(mailboxId, async () => {
+            const latest = await store.loadReservation(mailboxId);
+            if (!latest || latest.reservationId !== res.reservationId || latest.fenceToken !== myFenceToken) {
+              throw new Error(`refused ERR_STALE_FENCE_TOKEN: reservation fenced before publish`);
+            }
+            await store.saveReservation(
+              { ...latest, state: "publishing" },
+              { expectedFenceToken: myFenceToken }
+            );
+          });
+          const recBytes = new Uint8Array(Buffer.from(res.candidateRecordBase64, "base64"));
+          const depRecords = (res.signedDependencies ?? []).map((d) => ({
+            ipnsName: d.ipnsName,
+            recordBytes: new Uint8Array(Buffer.from(d.recordBase64, "base64"))
+          }));
+          const attemptsPerWriter = this.putMaxAttempts ?? (selection.eligible.length > 1 ? 1 : 2);
+          let lastFailure;
+          for (const writer of selection.eligible) {
+            try {
+              for (const dep of depRecords) {
+                await publishIpnsRecordDelegated(writer.url, dep.ipnsName, dep.recordBytes, this.fetchImpl, {
+                  stage: "dependency-put",
+                  throttleScope: writer.throttleScope,
+                  maxAttempts: attemptsPerWriter,
+                  nowMs
+                });
+              }
+              await publishIpnsRecordDelegated(writer.url, mailboxId, recBytes, this.fetchImpl, {
+                stage: "head-put",
+                throttleScope: writer.throttleScope,
+                maxAttempts: attemptsPerWriter,
+                nowMs
+              });
+              await store.commitCheckpointAndRelease({
+                mailboxId,
+                reservationId: res.reservationId,
+                fenceToken: myFenceToken,
+                sequence: res.nextSequence,
+                envelopeId: res.envelopeId,
+                digest: res.envelopeDigest,
+                envelopeJson: res.envelopeJson
+              });
+              return {
+                ok: true,
+                decision: evaluateGatewayMailboxDecision({ verifiedCommittedRecord: true }),
+                committedWriterUrl: writer.url,
+                sequence: res.nextSequence,
+                envelopeId: res.envelopeId,
+                envelopeDigest: res.envelopeDigest
+              };
+            } catch (pubErr) {
+              const detail = pubErr instanceof TransportFailureError ? pubErr.detail : {
+                stage: "head-put",
+                operation: "ipns:write",
+                host: writer.url,
+                status: null,
+                browserError: pubErr instanceof Error ? pubErr.message : String(pubErr),
+                exposedRetryAfterSec: null,
+                opaqueNetworkError: false,
+                scopeDenied: false,
+                indeterminateOutcome: /timeout|timed out|abort/i.test(String(pubErr))
+              };
+              lastFailure = detail;
+              this.emitLogAlert("warning", "verdant.mailbox", {
+                uri: `verdant://mailbox/${mailboxId}`,
+                reason: pubErr instanceof Error ? pubErr.message : `publish refused on ${writer.url}`
+              });
+              if (detail.indeterminateOutcome && detail.stage === "head-put") {
+                await store.runLocked(mailboxId, async () => {
+                  const latest = await store.loadReservation(mailboxId);
+                  if (!latest || latest.reservationId !== res.reservationId || latest.fenceToken !== myFenceToken) {
+                    throw new Error(`refused ERR_STALE_FENCE_TOKEN: reservation fenced during indeterminate publish`);
+                  }
+                  await store.saveReservation(
+                    { ...latest, state: "unknown", outcomeUnknown: true },
+                    { expectedFenceToken: myFenceToken }
+                  );
+                });
+                return {
+                  ok: false,
+                  decision: evaluateGatewayMailboxDecision({ outcomeUnknown: true }),
+                  unknownOutcome: true,
+                  envelopeId: res.envelopeId,
+                  envelopeDigest: res.envelopeDigest,
+                  reservation: await store.loadReservation(mailboxId) ?? res,
+                  failure: detail
+                };
+              }
+            }
+          }
+          await store.runLocked(mailboxId, async () => {
+            const latest = await store.loadReservation(mailboxId);
+            if (latest && latest.reservationId === res.reservationId && latest.fenceToken === myFenceToken) {
+              await store.saveReservation(
+                { ...latest, state: "prepared", outcomeUnknown: false },
+                { expectedFenceToken: myFenceToken }
+              );
+            }
+          });
+          return {
+            ok: false,
+            decision: evaluateGatewayMailboxDecision({ reservationOwned: true, preparedBytesPersisted: true }),
+            envelopeId: res.envelopeId,
+            envelopeDigest: res.envelopeDigest,
+            reservation: await store.loadReservation(mailboxId) ?? res,
+            failure: lastFailure
+          };
+        } finally {
+          endTurn();
+        }
       }
-    } catch {
+      return {
+        ok: false,
+        decision: evaluateGatewayMailboxDecision({ otherEventReserved: true })
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        failure: {
+          stage: "preflight-or-network",
+          operation: "ipns:write",
+          host: this.delegatedRoutingUrl,
+          status: null,
+          browserError: err instanceof Error ? err.message : String(err),
+          exposedRetryAfterSec: null,
+          opaqueNetworkError: false,
+          scopeDenied: false,
+          indeterminateOutcome: false
+        }
+      };
+    }
+  }
+  upsertOutboxEntry(entry) {
+    const existing = this.readDurableOutbox().filter((e) => e.idempotencyKey !== entry.idempotencyKey);
+    existing.push(entry);
+    this.writeDurableOutbox(existing);
+  }
+  removeOutboxEntry(idempotencyKey) {
+    const remaining = this.readDurableOutbox().filter((e) => e.idempotencyKey !== idempotencyKey);
+    this.writeDurableOutbox(remaining);
+  }
+  /**
+   * Thread traffic leaves this node only sealed to every participant. Persists the signed event,
+   * sealed payload, frozen audience, and receipts BEFORE transport, and NEVER drops failed sends.
+   */
+  async publishThreadPayloadSealed(id, threadId, inner, existing) {
+    const thread = this.readThread(threadId);
+    const participants = thread ? thread.participants.map((p) => p.prismId) : [];
+    const currentAudience = [...new Set(participants)].sort();
+    const idempotencyKey = existing?.idempotencyKey ?? blake3Digest(canonicalJson({ threadId, inner }));
+    const outboxId = existing?.outboxId ?? `outbox-${idempotencyKey.slice(7, 19)}`;
+    if (existing && thread && !existing.needsReview) {
+      const same = existing.originalAudience.length === currentAudience.length && existing.originalAudience.every((p, idx) => p === currentAudience[idx]);
+      if (!same) {
+        this.upsertOutboxEntry({ ...existing, needsReview: true });
+        return { state: "held", waitingForKeys: [] };
+      }
+    }
+    if (existing?.needsReview) {
+      return { state: "held", waitingForKeys: [] };
+    }
+    const claimKey = idempotencyKey;
+    if (this.activeOutboxClaims.has(claimKey)) {
+      return { state: "queued", waitingForKeys: existing?.waitingForKeys ?? [] };
+    }
+    this.activeOutboxClaims.add(claimKey);
+    try {
+      const missing = thread ? this.getStudioAdapter().missingRecipientKeys(participants, id.prismId) : ["(thread record not held)"];
+      const sealed = existing?.sealedChat && missing.length === existing.waitingForKeys.length ? existing.sealedChat : missing.length ? null : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
+      const intendedRecipients = (existing?.originalAudience ?? currentAudience).filter((p) => p !== id.prismId);
+      const existingReceipts = existing?.receipts ?? {};
+      if (!sealed) {
+        const waitingForKeys = missing.length ? missing : participants.filter((p) => p !== id.prismId);
+        const heldEntry = {
+          outboxId,
+          idempotencyKey,
+          threadId,
+          senderPrismId: id.prismId,
+          inner,
+          originalAudience: existing?.originalAudience ?? currentAudience,
+          intendedRecipients,
+          sealedChat: null,
+          waitingForKeys,
+          receipts: existingReceipts,
+          pendingRecipients: intendedRecipients.filter((p) => !existingReceipts[p]),
+          publicationState: existing?.publicationState ?? "pending",
+          needsReview: false,
+          at: existing?.at ?? (/* @__PURE__ */ new Date()).toISOString()
+        };
+        this.upsertOutboxEntry(heldEntry);
+        return { state: "held", waitingForKeys };
+      }
+      let workingEntry = {
+        outboxId,
+        idempotencyKey,
+        threadId,
+        senderPrismId: id.prismId,
+        inner,
+        originalAudience: existing?.originalAudience ?? currentAudience,
+        intendedRecipients,
+        sealedChat: sealed,
+        waitingForKeys: [],
+        receipts: { ...existingReceipts },
+        pendingRecipients: intendedRecipients.filter((p) => !existingReceipts[p]),
+        publicationState: existing?.publicationState ?? "pending",
+        ...existing?.committedSeq !== void 0 ? { committedSeq: existing.committedSeq } : {},
+        ...existing?.committedWriterUrl ? { committedWriterUrl: existing.committedWriterUrl } : {},
+        ...existing?.envelopeId ? { envelopeId: existing.envelopeId } : {},
+        ...existing?.envelopeDigest ? { envelopeDigest: existing.envelopeDigest } : {},
+        ...existing?.preparedDependencies ? { preparedDependencies: existing.preparedDependencies } : {},
+        ...existing?.preparedRecordBase64 ? { preparedRecordBase64: existing.preparedRecordBase64 } : {},
+        ...existing?.preparedEnvelopeJson ? { preparedEnvelopeJson: existing.preparedEnvelopeJson } : {},
+        needsReview: false,
+        at: existing?.at ?? (/* @__PURE__ */ new Date()).toISOString()
+      };
+      this.upsertOutboxEntry(workingEntry);
+      let pubRes = null;
+      const sendDecision = workingEntry.publicationState !== "committed" ? evaluateGatewaySendDecision({
+        audienceChanged: workingEntry.needsReview,
+        allRecipientReceipts: false,
+        headOutcomeUnknown: workingEntry.publicationState === "unknown",
+        writerReady: true
+      }) : "complete";
+      const mailboxPromise = sendDecision === "requestMailboxPublication" || sendDecision === "reconcileHead" ? this.publishRelayPayloadToPublicIpns(
+        id,
+        threadId,
+        { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
+        {
+          payloadKind: "mls-ciphertext",
+          idempotencyKey: workingEntry.idempotencyKey,
+          threadId,
+          originalAudience: workingEntry.originalAudience,
+          waitIfBusy: true
+        }
+      ) : Promise.resolve(null);
+      const directPromise = workingEntry.pendingRecipients.length > 0 ? this.dispatchMcpDirectRecipientsParallel(workingEntry) : Promise.resolve({ ...workingEntry.receipts });
+      const [mbResult, nextReceipts] = await Promise.all([mailboxPromise, directPromise]);
+      pubRes = mbResult;
+      const remaining = workingEntry.intendedRecipients.filter((p) => !nextReceipts[p]);
+      workingEntry = { ...workingEntry, receipts: nextReceipts, pendingRecipients: remaining };
+      if (pubRes?.ok) {
+        workingEntry = {
+          ...workingEntry,
+          publicationState: "committed",
+          committedSeq: pubRes.sequence ?? workingEntry.committedSeq,
+          committedWriterUrl: pubRes.committedWriterUrl,
+          envelopeId: pubRes.envelopeId ?? workingEntry.envelopeId,
+          envelopeDigest: pubRes.envelopeDigest ?? workingEntry.envelopeDigest,
+          preparedDependencies: void 0,
+          preparedRecordBase64: void 0,
+          preparedEnvelopeJson: void 0,
+          lastFailure: void 0
+        };
+        if (workingEntry.pendingRecipients.length === 0) {
+          this.removeOutboxEntry(workingEntry.idempotencyKey);
+        } else {
+          this.upsertOutboxEntry(workingEntry);
+        }
+        return {
+          state: "sealed",
+          ...pubRes.committedWriterUrl ? { committedWriterUrl: pubRes.committedWriterUrl } : {},
+          ...pubRes.sequence !== void 0 ? { committedSeq: pubRes.sequence } : {}
+        };
+      }
+      if (pubRes) {
+        workingEntry = {
+          ...workingEntry,
+          publicationState: pubRes.unknownOutcome ? "unknown" : "pending",
+          ...pubRes.decision !== "waitForMailbox" && pubRes.reservation?.nextSequence !== void 0 ? { committedSeq: pubRes.reservation.nextSequence } : {},
+          ...pubRes.decision !== "waitForMailbox" && (pubRes.envelopeId || pubRes.reservation?.envelopeId) ? { envelopeId: pubRes.envelopeId ?? pubRes.reservation?.envelopeId } : {},
+          ...pubRes.decision !== "waitForMailbox" && (pubRes.envelopeDigest || pubRes.reservation?.envelopeDigest) ? { envelopeDigest: pubRes.envelopeDigest ?? pubRes.reservation?.envelopeDigest } : {},
+          lastFailure: pubRes.failure
+        };
+      }
+      const mbId = this.getLocalMailboxIpnsName();
+      const activeRes = mbId ? await this.reservationStore.loadReservation(mbId) : null;
+      const mailboxReservedForEvent = workingEntry.publicationState === "unknown" || Boolean(activeRes && activeRes.eventId === workingEntry.idempotencyKey);
+      if (remaining.length === 0 && !mailboxReservedForEvent) {
+        this.removeOutboxEntry(workingEntry.idempotencyKey);
+        return { state: "sealed" };
+      }
+      this.upsertOutboxEntry(workingEntry);
+      return {
+        state: "queued",
+        waitingForKeys: [],
+        pendingRecipients: workingEntry.pendingRecipients,
+        ...workingEntry.lastFailure ? { failure: workingEntry.lastFailure } : {}
+      };
+    } finally {
+      this.activeOutboxClaims.delete(claimKey);
     }
   }
   /**
-   * Thread traffic leaves this node only sealed to every participant. When a participant's key is
-   * not held, the payload is kept here as a draft instead of being published in the clear, and is
-   * sent once their signed profile arrives.
+   * Sends every durable queued / held draft whose writers or recipient keys are ready (`NS-3`/`NS-6`).
+   * Never drops queued items on 429, timeout, or partial part failures.
    */
-  async publishThreadPayloadSealed(id, threadId, inner) {
-    const thread = this.readThread(threadId);
-    const participants = thread ? thread.participants.map((p) => p.prismId) : [];
-    const missing = thread ? this.getStudioAdapter().missingRecipientKeys(participants, id.prismId) : ["(thread record not held)"];
-    const sealed = missing.length ? null : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
-    if (!sealed) {
-      const waitingForKeys = missing.length ? missing : participants.filter((p) => p !== id.prismId);
-      appendFileSync2(
-        join4(this.dataDir, HELD_SENDS_FILE),
-        `${JSON.stringify({ threadId, inner, waitingForKeys, at: (/* @__PURE__ */ new Date()).toISOString() })}
-`
-      );
-      return { state: "held", waitingForKeys };
-    }
-    await this.publishRelayPayloadToPublicIpns(
-      id,
-      threadId,
-      { type: ENCRYPTED_CHAT_SCHEMA, sealedChat: sealed },
-      { payloadKind: "mls-ciphertext" }
-    );
-    return { state: "sealed" };
-  }
-  /** Sends every held draft whose recipients' keys are now held; the rest stay held. */
   async retryHeldSends() {
-    const path = join4(this.dataDir, HELD_SENDS_FILE);
-    if (!existsSync4(path)) return { sent: 0, held: 0 };
     const id = await this.ensureInitialized();
-    const lines = readFileSync4(path, "utf8").split("\n").filter((l) => l.trim());
-    writeFileSync4(path, "");
+    const legacyPath = join4(this.dataDir, HELD_SENDS_FILE);
+    const outbox = this.readDurableOutbox();
+    const byKey = new Map(outbox.map((e) => [e.idempotencyKey, e]));
+    if (existsSync4(legacyPath)) {
+      const legacyLines = readFileSync4(legacyPath, "utf8").split("\n").filter((l) => l.trim());
+      for (const line of legacyLines) {
+        try {
+          const parsed = JSON.parse(line);
+          const key = blake3Digest(canonicalJson({ threadId: parsed.threadId, inner: parsed.inner }));
+          if (!byKey.has(key)) {
+            const thr = this.readThread(parsed.threadId);
+            const aud = thr ? Array.from(new Set(thr.participants.map((p) => p.prismId))).sort() : [];
+            const intended = aud.filter((p) => p !== id.prismId);
+            byKey.set(key, {
+              outboxId: `outbox-${key.slice(7, 19)}`,
+              idempotencyKey: key,
+              threadId: parsed.threadId,
+              senderPrismId: id.prismId,
+              inner: parsed.inner,
+              originalAudience: aud,
+              intendedRecipients: intended,
+              sealedChat: null,
+              waitingForKeys: parsed.waitingForKeys ?? [],
+              receipts: {},
+              pendingRecipients: intended,
+              publicationState: "pending",
+              needsReview: false,
+              at: parsed.at ?? (/* @__PURE__ */ new Date()).toISOString()
+            });
+          }
+        } catch {
+        }
+      }
+      this.writeDurableOutbox(Array.from(byKey.values()));
+      writeFileSync4(legacyPath, "");
+    }
+    const entriesRaw = Array.from(byKey.values());
+    if (entriesRaw.length === 0) return { sent: 0, held: 0 };
+    const mbId = this.getLocalMailboxIpnsName();
+    const activeRes = mbId ? await this.reservationStore.loadReservation(mbId) : null;
+    const entries = activeRes ? [
+      ...entriesRaw.filter((e) => e.idempotencyKey === activeRes.eventId),
+      ...entriesRaw.filter((e) => e.idempotencyKey !== activeRes.eventId)
+    ] : entriesRaw;
     let sent = 0;
-    for (const line of lines) {
-      let held;
-      try {
-        held = JSON.parse(line);
-      } catch {
+    let remaining = 0;
+    for (const entry of entries) {
+      if (entry.publicationState === "committed" && entry.waitingForKeys.length === 0 && !entry.needsReview) {
+        if (entry.pendingRecipients.length > 0 && entry.sealedChat) {
+          await this.publishThreadPayloadSealed(id, entry.threadId, entry.inner, entry);
+        }
         continue;
       }
-      const res = await this.publishThreadPayloadSealed(id, held.threadId, held.inner);
-      if (res.state === "sealed") sent += 1;
+      const res = await this.publishThreadPayloadSealed(id, entry.threadId, entry.inner, entry);
+      if (res.state === "sealed") {
+        sent += 1;
+      } else {
+        remaining += 1;
+      }
     }
-    return { sent, held: lines.length - sent };
+    return { sent, held: remaining };
   }
   async publishThreadEventToPublicIpns(id, event) {
     this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, {
@@ -10820,7 +13450,7 @@ var VerdantMcpRuntime = class {
       this.stewardLookups()
     );
     const latest = state?.revisions[state.revisions.length - 1];
-    const digestOf = (title, summary2, body, parent) => blake3Digest(canonicalJson2({ proposalId, title, summary: summary2, body: body ?? {}, parent }));
+    const digestOf = (title, summary2, body, parent) => blake3Digest(canonicalJson({ proposalId, title, summary: summary2, body: body ?? {}, parent }));
     let data2;
     let text;
     let kind = "frame-update";
@@ -10862,6 +13492,12 @@ var VerdantMcpRuntime = class {
         };
         text = `Revision ${latest.number + 1} of ${proposalId}`;
       } else if (action === "agree" || action === "promote" || action === "sign") {
+        const suppliedDigest = typeof args.revisionDigest === "string" ? args.revisionDigest.trim() : "";
+        if (suppliedDigest && suppliedDigest !== latest.digest) {
+          throw new Error(
+            `refused ERR_REVISION_DIGEST_MISMATCH: supplied revisionDigest does not match latest revision (${latest.digest})`
+          );
+        }
         const schema = action === "agree" ? SPACE_AGREEMENT_SCHEMA : action === "promote" ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
         data2 = { schema, proposalId, revisionDigest: latest.digest };
         text = `${action === "agree" ? "Agree to" : action === "promote" ? "Promote" : "Steward signature on"} ${proposalId} revision ${latest.number}`;
@@ -10934,6 +13570,7 @@ var VerdantMcpRuntime = class {
     await this.refreshOwnProfileIfStale(id).catch(() => void 0);
     const maxPrevDepth = typeof options?.maxPrevDepth === "number" && Number.isFinite(options.maxPrevDepth) ? Math.max(0, Math.floor(options.maxPrevDepth)) : Number.POSITIVE_INFINITY;
     const refused = [];
+    const pinnedKeys = /* @__PURE__ */ new Map();
     let ingested = 0;
     const mailboxes = Array.from(this.followedMailboxes);
     const pendingJoinPath = join4(this.dataDir, "pending-helper-join.json");
@@ -10952,25 +13589,46 @@ var VerdantMcpRuntime = class {
     }
     for (const mb of this.memberMailboxes(id.prismId)) if (!mailboxes.includes(mb)) mailboxes.push(mb);
     const ordered = mailboxes;
+    const readRoutes = this.configuredWriteRoutes.filter((r) => r.operations.includes("ipns:read")).map((r) => r.url);
+    const readUrls = Array.from(
+      new Set([this.delegatedRoutingUrl, ...readRoutes].map((u) => u.replace(/\/+$/, "")).filter(Boolean))
+    );
+    const allReadRoutesRateLimited = () => readUrls.length > 0 && readUrls.every((u) => isGatewayRateLimited(u, this.nowMsFn()));
+    let activeReadUrl = readUrls[0] ?? this.delegatedRoutingUrl;
     const hostPartFetch = (input, init) => this.fetchImpl(input, { ...init, headers: { ...init?.headers, Origin: VERDANT_UI_ORIGIN } });
     const fetchVerifiedRecord = async (ipnsName, head = false) => {
-      const url = head ? ipnsHeadReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST) : ipnsRecordReadUrl(this.delegatedRoutingUrl, ipnsName, IPNS_READ_VIA_HOST);
-      const res = await this.fetchImpl(url, {
-        headers: { Accept: "application/vnd.ipfs.ipns-record", Origin: VERDANT_UI_ORIGIN },
-        cache: "no-store"
-      });
-      if (!res.ok) return null;
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (ipnsName !== localIpns) {
-        const admitted = this.ingressBudget.admit(ipnsName, bytes.byteLength, Date.now());
-        if (!admitted.ok) {
-          refused.push({ eventId: `mailbox:${ipnsName}`, reason: `refused ERR_INGRESS_${admitted.reason.toUpperCase().replace("-", "_")}: ${ipnsName}` });
-          return null;
+      for (const candidateUrl of [activeReadUrl, ...readUrls.filter((u) => u !== activeReadUrl)]) {
+        if (isGatewayRateLimited(candidateUrl, this.nowMsFn())) continue;
+        const url = head ? ipnsHeadReadUrl(candidateUrl, ipnsName, IPNS_READ_VIA_HOST) : ipnsRecordReadUrl(candidateUrl, ipnsName, IPNS_READ_VIA_HOST);
+        let res;
+        try {
+          res = await this.fetchImpl(url, {
+            headers: { Accept: "application/vnd.ipfs.ipns-record", Origin: VERDANT_UI_ORIGIN },
+            cache: "no-store"
+          });
+        } catch {
+          continue;
         }
+        if (res.status === 429) {
+          markGatewayRateLimited(candidateUrl, res.headers?.get?.("Retry-After") ?? null, this.nowMsFn());
+          continue;
+        }
+        if (!res.ok) continue;
+        clearGatewayCooldown(candidateUrl);
+        activeReadUrl = candidateUrl;
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (ipnsName !== localIpns) {
+          const admitted = this.ingressBudget.admit(ipnsName, bytes.byteLength, Date.now());
+          if (!admitted.ok) {
+            refused.push({ eventId: `mailbox:${ipnsName}`, reason: `refused ERR_INGRESS_${admitted.reason.toUpperCase().replace("-", "_")}: ${ipnsName}` });
+            return null;
+          }
+        }
+        const dec2 = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
+        if (!dec2.ok || !dec2.embeddedBytes) continue;
+        return dec2;
       }
-      const dec2 = await verifyAndDecodeIpnsV2Record(ipnsName, bytes);
-      if (!dec2.ok || !dec2.embeddedBytes) return null;
-      return dec2;
+      return null;
     };
     const ingestRelayPayload = async (msg, envelopeSender) => {
       if (msg?.type === ENCRYPTED_CHAT_SCHEMA || msg?.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA) {
@@ -11023,11 +13681,37 @@ var VerdantMcpRuntime = class {
           });
           return;
         }
+        const thumb = p256KeyThumbprint(msg.profile.publicKeyJwk);
+        const existingPin = pinnedKeys.get(msg.profile.prismId);
+        if (existingPin && (!thumb || existingPin !== thumb)) {
+          refused.push({
+            eventId: `profile:${msg.profile.prismId}`,
+            reason: `refused: substrate profile key missing or mismatch for ${msg.profile.prismId}`
+          });
+          return;
+        }
+        if (thumb && !existingPin && /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.test(msg.profile.prismId) && !prismIdMatchesP256KeySync(msg.profile.prismId, msg.profile.publicKeyJwk)) {
+          refused.push({
+            eventId: `profile:${msg.profile.prismId}`,
+            reason: `refused ERR_KEY_BINDING: substrate profile publicKeyJwk does not derive ${msg.profile.prismId}`
+          });
+          return;
+        }
+        if (thumb && !existingPin) {
+          pinnedKeys.set(msg.profile.prismId, thumb);
+        }
         this.getStudioAdapter().storePeerProfile(msg.profile);
         return;
       }
       if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1" || msg?.type === "verdant/thread-snapshot/1") && msg.thread?.id) {
-        const p = join4(this.threadsDir, `${msg.thread.id}.json`);
+        if (!isSafeThreadId(msg.thread.id)) {
+          refused.push({
+            eventId: `thread:${String(msg.thread.id)}`,
+            reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.thread.id)}"`
+          });
+          return;
+        }
+        const p = this.threadJsonPath(msg.thread.id);
         const held = existsSync4(p) ? JSON.parse(readFileSync4(p, "utf8")) : void 0;
         const refusal = threadRecordRefusal(held, msg.thread, envelopeSender, this.getRevokedHelperPrismIds());
         if (refusal) {
@@ -11071,7 +13755,14 @@ var VerdantMcpRuntime = class {
           });
           return;
         }
-        const thrPath = join4(this.threadsDir, `${msg.event.threadId}.json`);
+        if (!isSafeThreadId(msg.event.threadId)) {
+          refused.push({
+            eventId: msg.event.id ?? "event",
+            reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.event.threadId)}"`
+          });
+          return;
+        }
+        const thrPath = this.threadJsonPath(msg.event.threadId);
         let threadRec = existsSync4(thrPath) ? JSON.parse(readFileSync4(thrPath, "utf8")) : void 0;
         const ev = msg.event;
         let candidate;
@@ -11118,6 +13809,7 @@ var VerdantMcpRuntime = class {
       }
     };
     for (const mb of ordered) {
+      if (allReadRoutesRateLimited()) break;
       try {
         const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
@@ -11179,7 +13871,7 @@ var VerdantMcpRuntime = class {
         }
         collected.reverse();
         for (const env of collected) {
-          const relayPayload = await resolveRelayPayload(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
+          const relayPayload = await resolveRelayPayload(env, activeReadUrl, hostPartFetch, IPNS_READ_VIA_HOST);
           if (relayPayload && typeof relayPayload === "object") {
             await ingestRelayPayload(relayPayload, env.senderPrismId);
           } else if (env.payload?.relayPayloadRef) {
@@ -11190,8 +13882,9 @@ var VerdantMcpRuntime = class {
       }
     }
     for (const [digest, env] of [...this.unresolvedIpnsEnvelopes]) {
+      if (allReadRoutesRateLimited()) break;
       try {
-        const relayPayload = await resolveRelayPayload(env, this.delegatedRoutingUrl, hostPartFetch, IPNS_READ_VIA_HOST);
+        const relayPayload = await resolveRelayPayload(env, activeReadUrl, hostPartFetch, IPNS_READ_VIA_HOST);
         if (relayPayload && typeof relayPayload === "object") {
           this.unresolvedIpnsEnvelopes.delete(digest);
           await ingestRelayPayload(relayPayload, env.senderPrismId);
@@ -11213,7 +13906,11 @@ var VerdantMcpRuntime = class {
       throw new Error(`refused: unknown thread "${params.threadId}"`);
     }
     const senderPrismId = params.senderOverride?.prismId ?? id.prismId;
-    const senderKind = params.senderOverride?.kind ?? "agent";
+    if (!params.senderOverride && !thread.participants.some((p) => p.prismId === senderPrismId)) {
+      throw new Error(`refused: sender ${senderPrismId} is not a member of thread ${thread.id}`);
+    }
+    const participantKind = thread.participants.find((p) => p.prismId === senderPrismId)?.kind;
+    const senderKind = params.senderOverride?.kind ?? (participantKind === "human" ? "human" : "agent");
     const at = (/* @__PURE__ */ new Date()).toISOString();
     const unsigned = {
       schema: "verdant/thread-event/1",
@@ -11226,8 +13923,8 @@ var VerdantMcpRuntime = class {
       body: params.body.trim(),
       ...params.data ? { data: params.data } : {}
     };
-    const digest = blake3Digest(canonicalJson2(unsigned));
-    const signatureHex = await signBytesEcdsa(id, te13.encode(canonicalJson2({ ...unsigned, digest })));
+    const digest = blake3Digest(canonicalJson(unsigned));
+    const signatureHex = await signBytesEcdsa(id, te14.encode(canonicalJson({ ...unsigned, digest })));
     const event = {
       ...unsigned,
       id: `evt-${digest.slice(7, 19)}`,
@@ -11323,8 +14020,8 @@ var VerdantMcpRuntime = class {
           continue;
         }
         try {
-          const capsuleBytes = te13.encode(
-            canonicalJson2({
+          const capsuleBytes = te14.encode(
+            canonicalJson({
               schema: "verdant-mcp/promoted-prism/1",
               threadId: thread.id,
               proposalDigest: pDigest,
@@ -11489,7 +14186,7 @@ var VerdantMcpRuntime = class {
               });
               if (changed) {
                 writeFileSync4(
-                  join4(this.threadsDir, `${thr.id}.json`),
+                  this.threadJsonPath(thr.id),
                   `${JSON.stringify({ ...thr, participants: nextParts }, null, 2)}
 `
                 );
@@ -11498,7 +14195,29 @@ var VerdantMcpRuntime = class {
           }
           ingested += 1;
         } else if ((msg?.type === "verdant/thread-created/1" || msg?.type === "verdant/thread-updated/1" || msg?.type === "verdant/thread-snapshot/1") && msg.thread?.id) {
-          const p = join4(this.threadsDir, `${msg.thread.id}.json`);
+          if (!isSafeThreadId(msg.thread.id)) {
+            pollRefused.push({
+              eventId: `thread:${String(msg.thread.id)}`,
+              reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.thread.id)}"`
+            });
+            continue;
+          }
+          const p = this.threadJsonPath(msg.thread.id);
+          const held = existsSync4(p) ? JSON.parse(readFileSync4(p, "utf8")) : void 0;
+          const relaySender = typeof msg.senderPrismId === "string" ? msg.senderPrismId : "";
+          const refusal = threadRecordRefusal(
+            held,
+            msg.thread,
+            relaySender,
+            this.getRevokedHelperPrismIds()
+          );
+          if (refusal) {
+            pollRefused.push({
+              eventId: `thread:${msg.thread.id}`,
+              reason: refusal
+            });
+            continue;
+          }
           if (!existsSync4(p)) {
             writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
 `);
@@ -11526,7 +14245,14 @@ var VerdantMcpRuntime = class {
             pollRefused
           );
         } else if (msg?.type === "verdant/thread-event/1" && msg.event?.threadId) {
-          const thrPath = join4(this.threadsDir, `${msg.event.threadId}.json`);
+          if (!isSafeThreadId(msg.event.threadId)) {
+            pollRefused.push({
+              eventId: msg.event.id || "unknown",
+              reason: `refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(msg.event.threadId)}"`
+            });
+            continue;
+          }
+          const thrPath = this.threadJsonPath(msg.event.threadId);
           const threadRec = existsSync4(thrPath) ? JSON.parse(readFileSync4(thrPath, "utf8")) : void 0;
           const verdict = await verifyStitchThreadEvent({
             event: msg.event,
@@ -11623,6 +14349,11 @@ var VerdantMcpRuntime = class {
         fetchImpl: this.fetchImpl,
         getIdentity: () => this.ensureInitialized(),
         getLocalIpnsName: async () => this.getLocalMailboxIpnsName(),
+        isAuthorizedPeerKey: async (peer, signedBy) => {
+          if (!signedBy || typeof signedBy !== "string") return false;
+          if (this.getRevokedHelperPrismIds().has(peer)) return false;
+          return signedBy === peer;
+        },
         publishProfileToIpns: async (profile, opts) => {
           const id = await this.ensureInitialized();
           await this.publishRelayPayloadToPublicIpns(
@@ -11646,15 +14377,23 @@ var VerdantMcpRuntime = class {
         },
         onEncryptedChatReceived: async (inner) => {
           const msg = inner;
-          if ((msg.type === "verdant/thread-created/1" || msg.type === "verdant/thread-updated/1" || msg.type === "verdant/thread-snapshot/1") && msg.thread?.id) {
-            writeFileSync4(
-              join4(this.threadsDir, `${msg.thread.id}.json`),
-              `${JSON.stringify(msg.thread, null, 2)}
-`
+          if ((msg.type === "verdant/thread-created/1" || msg.type === "verdant/thread-updated/1" || msg.type === "verdant/thread-snapshot/1") && msg.thread?.id && isSafeThreadId(msg.thread.id)) {
+            const p = this.threadJsonPath(msg.thread.id);
+            const held = existsSync4(p) ? JSON.parse(readFileSync4(p, "utf8")) : void 0;
+            const candidateSender = held?.participants.find((part) => part.kind === "human")?.prismId ?? msg.thread.participants[0]?.prismId ?? "";
+            const refusal = threadRecordRefusal(
+              held,
+              msg.thread,
+              candidateSender,
+              this.getRevokedHelperPrismIds()
             );
-            this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
-            await this.ingestGovernanceEvents(msg.thread, msg.governanceEvents, /* @__PURE__ */ new Map(), []);
-          } else if (msg.type === "verdant/thread-event/1" && msg.event?.threadId) {
+            if (!refusal) {
+              writeFileSync4(p, `${JSON.stringify(msg.thread, null, 2)}
+`);
+              this.emitResourcesListChanged(`thread-discovered:${msg.thread.id}`);
+              await this.ingestGovernanceEvents(msg.thread, msg.governanceEvents, /* @__PURE__ */ new Map(), []);
+            }
+          } else if (msg.type === "verdant/thread-event/1" && msg.event?.threadId && isSafeThreadId(msg.event.threadId)) {
             const threadRec = this.readThread(msg.event.threadId) ?? void 0;
             const verdict = await verifyStitchThreadEvent({
               event: msg.event,
@@ -12512,7 +15251,7 @@ var VerdantMcpRuntime = class {
           if (typeof args.requestedBy === "string" && args.requestedBy.trim()) {
             approvalContext.requestedBy = args.requestedBy.trim();
           }
-          const proposalDigest = blake3Digest(canonicalJson2(proposalBody));
+          const proposalDigest = blake3Digest(canonicalJson(proposalBody));
           const event = await this.sendThreadEvent({
             threadId: String(args.threadId ?? ""),
             kind: "proposal",
@@ -13147,9 +15886,12 @@ export {
   IDENTITY_STREAM_FILENAME,
   IDENTITY_STREAM_GIST_DESC,
   IDENTITY_STREAM_SPEC,
+  NativeFileDirectRecipientClaimStore,
+  NativeFileMailboxReservationStore,
   STITCH_RELAY_URL,
   VERDANT_MCP_TOOLS,
   VerdantMcpRuntime,
   createDualStitchRelayBridge,
-  createOpenMailboxRelayBridge
+  createOpenMailboxRelayBridge,
+  verifyCandidateManifestAndMediaInventory
 };

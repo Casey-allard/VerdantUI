@@ -2,6 +2,82 @@
   "schema": "verdant-ui/release-ledger/1",
   "releases": [
     {
+      "version": "0.18.31",
+      "pin": "vrel-dded6ae5ca96c1dd",
+      "rev": "0c9418a7ed58",
+      "commit": "a6afc65f167a0b9eb7e06ebc4d6df762e1ace605",
+      "issuedAt": "2026-12-03T23:04:55.698Z",
+      "stage": "production",
+      "gatesPassed": 12,
+      "gatesFailed": 0,
+      "gates": [
+        {
+          "name": "prism:build",
+          "ok": true,
+          "ms": 275
+        },
+        {
+          "name": "prism:check",
+          "ok": true,
+          "ms": 325
+        },
+        {
+          "name": "prism:vectors",
+          "ok": true,
+          "ms": 339
+        },
+        {
+          "name": "eval:surface",
+          "ok": true,
+          "ms": 588
+        },
+        {
+          "name": "eval:facets",
+          "ok": true,
+          "ms": 1611
+        },
+        {
+          "name": "ratchet",
+          "ok": true,
+          "ms": 1221
+        },
+        {
+          "name": "studio:check",
+          "ok": true,
+          "ms": 283
+        },
+        {
+          "name": "lint",
+          "ok": true,
+          "ms": 1437
+        },
+        {
+          "name": "test",
+          "ok": true,
+          "ms": 20348
+        },
+        {
+          "name": "send-receive-liveness",
+          "ok": true,
+          "ms": 690
+        },
+        {
+          "name": "test:bench",
+          "ok": true,
+          "ms": 2451
+        },
+        {
+          "name": "build:pages",
+          "ok": true,
+          "ms": 8430
+        }
+      ],
+      "mcpSha256": "73ce8dc8ff52ed5bbe6699124195e76ee8e85381972ddc9fcc590670d753d6e2",
+      "grant": null,
+      "targets": null,
+      "overall": null
+    },
+    {
       "version": "0.18.30",
       "pin": "vrel-0d8379870c89a957",
       "rev": "3d91890d6eb4",
@@ -74,8 +150,35 @@
       ],
       "mcpSha256": "a77fc99c2ebcd24ff1df71585d0e474d9bf411f4ce45dade56c02dd26a8bfa1d",
       "grant": null,
-      "targets": null,
-      "overall": null
+      "targets": [
+        {
+          "target": "live-browser-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "live-mcp-peers",
+          "state": "deployed",
+          "required": true
+        },
+        {
+          "target": "ipfs-gateway",
+          "state": "failed",
+          "reason": "smoke-boot probe https://trustless-gateway.link failed: This operation was aborted",
+          "required": false
+        },
+        {
+          "target": "archive-tier",
+          "state": "deployed",
+          "required": false
+        },
+        {
+          "target": "github-mirror",
+          "state": "verified",
+          "required": false
+        }
+      ],
+      "overall": "degraded"
     },
     {
       "version": "0.18.30",

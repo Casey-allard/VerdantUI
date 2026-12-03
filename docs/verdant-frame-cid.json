@@ -1,33 +1,33 @@
 {
   "schema": "verdant/blank-frame-car/1",
   "name": "stitch://verdant/verdant-ui",
-  "rev": "3d91890d6eb4",
-  "version": "0.18.30",
-  "kernelKappa": "c7c238703aea3867818f8c759f2ced0b7582e1d4b8f43726da1626afcebd2b6c",
+  "rev": "0c9418a7ed58",
+  "version": "0.18.31",
+  "kernelKappa": "ce7519d28cd94bd4b77de95cb2809462049df3ab0ca4a074f9f71281a2ca430a",
   "catalogPin": "./catalog-pin.json",
   "carFile": "./verdant-frame.car",
   "files": [
     {
       "path": "index.html",
-      "cid": "bafkreibqah63ctqzt3glwycoa34ewejvs2iuytkettfpchnx3aopvkbvhy",
+      "cid": "bafkreibmjvlvt72f2awondnzf7xnj3gpvijr6hsxlzoorhojgbvjiotmny",
       "bytes": 2827
     },
     {
       "path": "catalog-pin.json",
-      "cid": "bafkreidardyh2zchwc3me3mzlvxeuyj2vmzejtrtyz7hruqqvf7igvw5x4",
+      "cid": "bafkreibtfi2olx5hjccxphg2zweb32yfch6d3md3v2zr6nnumtsk5ncndy",
       "bytes": 836
     },
     {
       "path": "live-bundle.json",
-      "cid": "bafkreiciaslmnp4g2zheu57v3pbjvdqvlc3fb7hcbjsfzoggnn5w2w4w5q",
+      "cid": "bafkreieyxxnbqgigfmqrvmnqxyqxpdzkl7gcve3prmrl4js2zabvyoto3y",
       "bytes": 980
     },
     {
       "path": "frame/frame-pin.json",
-      "cid": "bafkreifpvctmtwgpf5pqiojfpiijxclv7o4wnjg7d6judnnbup342xo4ui",
+      "cid": "bafkreigro5anyvhhlrxks43tshgoqzykcx4mf7txdfdrcpxwz3hapjrjla",
       "bytes": 1105
     }
   ],
-  "rootCid": "bafkreiacr2eeoxbofsbo77gxmknsed4bwekk454u2byievdg7oro3d6fva",
+  "rootCid": "bafkreidsea6psyojep7gse2xaabsvicucmvaljmum5kwa3xo7nsaru2j5u",
   "carBytes": 6875
 }
