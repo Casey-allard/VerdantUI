@@ -4,6 +4,7 @@ import {
   REQUIRED_RELEASE_GATES,
   SPACE_AGREEMENT_SCHEMA,
   SPACE_GATE_RECEIPT_SCHEMA,
+  SPACE_QUALIFICATION_STATUS_SCHEMA,
   SPACE_PROMOTION_SCHEMA,
   SPACE_PROPOSAL_SCHEMA,
   SPACE_REVISION_SCHEMA,
@@ -303,5 +304,222 @@ describe('SG-11..SG-16 & UX-4: gate receipts, exact-revision Sign gating, and in
     assert.equal(signedState.admittedSignatures[0]!.signer, S);
     assert.equal(signedState.admittedSignatures[0]!.eventId, sigEv.id);
     assert.equal(signedState.admittedSignatures[0]!.revisionDigest, 'd1');
+  });
+});
+
+describe('UI-CTRL-01..05: pre-sign controller provenance, assessor verification, 0/0 hard lock, and reconnect parity', () => {
+  const ASSESSOR = 'prism:studio-assessor';
+  const TREE = '8bb8886ef2c7fe992e8805b163ee165b3503bab2';
+  const COMMIT = 'c4f89e6cb2b11dfee52045f518314ef6418795cc';
+  const BINDING_ID = 'binding:verdant-ui-normative-v1';
+  const BINDING_SHA = '9bbe71f00c82f1a94e562bb9da8a578d4a0c0f9022fed94ee7463006839b5eb2';
+  const RUN_ID = 'run-8bb8886e-001';
+  const REV = 'blake3:cand-8bb8886e-rev1';
+
+  const strictOpts = {
+    ...OPTS,
+    requireNonEmptyGates: true,
+    requiredGates: (ctx: string, prop: { readonly declaredGates: readonly string[] }) =>
+      ctx === 'releases' ? [...new Set([...REQUIRED_RELEASE_GATES, ...prop.declaredGates])] : prop.declaredGates,
+    verifyGateReceipt: (r: {
+      readonly signer: string;
+      readonly candidateTree?: string;
+      readonly assessorBindingId?: string;
+      readonly assessorBindingSha256?: string;
+      readonly executableRegistrationId?: string;
+      readonly executorGrantId?: string;
+    }) => {
+      if (r.signer !== ASSESSOR) return { ok: false as const, code: 'ERR_UNAUTHENTICATED_ASSESSOR', reason: `signer ${r.signer} is not appointed assessor` };
+      if (r.assessorBindingId !== BINDING_ID || r.assessorBindingSha256 !== BINDING_SHA) {
+        return { ok: false as const, code: 'ERR_ASSESSOR_BINDING_MISMATCH', reason: 'assessor binding does not match installed policy' };
+      }
+      if (r.candidateTree !== TREE) return { ok: false as const, code: 'ERR_CANDIDATE_MISMATCH', reason: 'receipt tree differs from candidate' };
+      if (!r.executableRegistrationId || !r.executorGrantId) {
+        return { ok: false as const, code: 'ERR_MISSING_BINDINGS', reason: 'receipt lacks registration or executor grant' };
+      }
+      return { ok: true as const };
+    },
+  };
+
+  const basePromotedRelease = (): SpaceEvent[] => [
+    ev(C, {
+      schema: SPACE_PROPOSAL_SCHEMA,
+      proposalId: 'rel-8bb8',
+      context: 'releases',
+      refiners: [C, G],
+      digest: REV,
+      title: 'Release candidate 8bb8886e',
+      summary: 'Pre-sign qualified release',
+      body: { candidateTree: TREE, candidateCommit: COMMIT },
+    }),
+    ev(C, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-8bb8', revisionDigest: REV }),
+    ev(G, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'rel-8bb8', revisionDigest: REV }),
+    ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'rel-8bb8', revisionDigest: REV }),
+  ];
+
+  it('UI-CTRL-01: pending bindings keep Sign disabled with durable runId and missing-bindings list', () => {
+    const evs: SpaceEvent[] = [
+      ...basePromotedRelease(),
+      ev(C, {
+        schema: SPACE_QUALIFICATION_STATUS_SCHEMA,
+        proposalId: 'rel-8bb8',
+        revisionDigest: REV,
+        runId: RUN_ID,
+        state: 'pending',
+        candidateCommit: COMMIT,
+        candidateTree: TREE,
+        missingBindings: ['executableRegistration', 'executorGrant', 'assessorAppointment'],
+        dispatchCount: 0,
+      }),
+    ];
+    const prop = foldSpaceProposals(evs, strictOpts)[0]!;
+    const state = evaluateProposalSignState(prop, {
+      viewerPrismId: S,
+      isSteward: true,
+      mayPublish: true,
+      threshold: 1,
+      requireNonEmptyGates: true,
+      requiredGates: REQUIRED_RELEASE_GATES,
+    });
+    assert.equal(state.canSign, false);
+    assert.equal(state.refusalCode, 'ERR_MISSING_BINDINGS');
+    assert.equal(state.qualificationRun?.runId, RUN_ID);
+    assert.deepEqual(state.qualificationRun?.missingBindings, ['executableRegistration', 'executorGrant', 'assessorAppointment']);
+    assert.equal(state.gateStatuses.length, 12);
+    assert.ok(state.gateStatuses.every((g) => g.state === 'missing'));
+  });
+
+  it('UI-CTRL-02: rejects historical v0.18.31 receipt and unauthenticated non-assessor receipt', () => {
+    const evs: SpaceEvent[] = [
+      ...basePromotedRelease(),
+      // Historical v0.18.31 gate list bound to old revision digest 02198285...2394
+      ev(ASSESSOR, {
+        schema: SPACE_GATE_RECEIPT_SCHEMA,
+        proposalId: 'rel-8bb8',
+        revisionDigest: 'blake3:021982856a98ab272bc0d175db719d4373a9a193c761aa44961670897fbe2394',
+        gates: REQUIRED_RELEASE_GATES.map((gate) => ({ gate, ok: true })),
+      }),
+      // Unauthenticated member self-attestation against current digest
+      ev(C, {
+        schema: SPACE_GATE_RECEIPT_SCHEMA,
+        proposalId: 'rel-8bb8',
+        revisionDigest: REV,
+        gates: REQUIRED_RELEASE_GATES.map((gate) => ({ gate, ok: true })),
+      }),
+    ];
+    const prop = foldSpaceProposals(evs, strictOpts)[0]!;
+    assert.equal(prop.gateReceipts.length, 0);
+    assert.ok(prop.refusals.some((r) => /superseded revision/.test(r)));
+    assert.ok(prop.refusals.some((r) => /ERR_UNAUTHENTICATED_ASSESSOR/.test(r)));
+    const state = evaluateProposalSignState(prop, {
+      viewerPrismId: S,
+      isSteward: true,
+      mayPublish: true,
+      threshold: 1,
+      requireNonEmptyGates: true,
+      requiredGates: REQUIRED_RELEASE_GATES,
+    });
+    assert.equal(state.canSign, false);
+    assert.equal(state.refusalCode, 'ERR_MISSING_GATE_RECEIPTS');
+    assert.equal(state.missingGates.length, 12);
+  });
+
+  it('UI-CTRL-03: refuses 0/0 gate lists in both foldSpaceProposals and evaluateProposalSignState', () => {
+    const evs: SpaceEvent[] = [
+      ev(C, {
+        schema: SPACE_PROPOSAL_SCHEMA,
+        proposalId: 'zero-gate-card',
+        context: 'design',
+        refiners: [C, G],
+        digest: 'd-zero',
+        title: 'Card with zero gates',
+        summary: 'Must never unlock Sign on 0/0',
+        body: {},
+      }),
+      ev(C, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'zero-gate-card', revisionDigest: 'd-zero' }),
+      ev(G, { schema: SPACE_AGREEMENT_SCHEMA, proposalId: 'zero-gate-card', revisionDigest: 'd-zero' }),
+      ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId: 'zero-gate-card', revisionDigest: 'd-zero' }),
+      ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'zero-gate-card', revisionDigest: 'd-zero' }),
+    ];
+    const prop = foldSpaceProposals(evs, {
+      stewardsOf: () => [S],
+      threshold: () => 1,
+      requireNonEmptyGates: true,
+    })[0]!;
+    assert.equal(prop.status, 'promoted');
+    assert.deepEqual(prop.signedBy ?? [], []);
+    assert.ok(prop.refusals.some((r) => /ERR_NO_REQUIRED_GATES/.test(r)));
+    const state = evaluateProposalSignState(prop, {
+      viewerPrismId: S,
+      isSteward: true,
+      mayPublish: true,
+      threshold: 1,
+      requireNonEmptyGates: true,
+    });
+    assert.equal(state.canSign, false);
+    assert.equal(state.allRequiredGatesPassed, false);
+    assert.equal(state.refusalCode, 'ERR_NO_REQUIRED_GATES');
+  });
+
+  it('UI-CTRL-04 & UI-CTRL-05: 12/12 assessor-verified receipts with Chromium cases unlock Sign once and converge across shuffled reconnect replay', () => {
+    const base = basePromotedRelease();
+    const qualPassed = ev(ASSESSOR, {
+      schema: SPACE_QUALIFICATION_STATUS_SCHEMA,
+      proposalId: 'rel-8bb8',
+      revisionDigest: REV,
+      runId: RUN_ID,
+      state: 'passed',
+      candidateCommit: COMMIT,
+      candidateTree: TREE,
+      missingBindings: [],
+      executableRegistrationId: 'reg-node-chromium-1',
+      executorGrantId: 'grant-8bb8-1',
+      assessorBindingId: BINDING_ID,
+      assessorBindingSha256: BINDING_SHA,
+      dispatchCount: 1,
+    });
+    const gatePass = ev(ASSESSOR, {
+      schema: SPACE_GATE_RECEIPT_SCHEMA,
+      proposalId: 'rel-8bb8',
+      revisionDigest: REV,
+      runId: RUN_ID,
+      candidateCommit: COMMIT,
+      candidateTree: TREE,
+      executableRegistrationId: 'reg-node-chromium-1',
+      executorGrantId: 'grant-8bb8-1',
+      assessorBindingId: BINDING_ID,
+      assessorBindingSha256: BINDING_SHA,
+      chromiumCases: [
+        'verdantLiveSwapContinuity.test.ts',
+        'stock-0.18.31-to-8bb8886e-idle-typing',
+        '14-profile-reopen-and-20-backlog-with-4-stalled-reads',
+      ],
+      gates: REQUIRED_RELEASE_GATES.map((gate) => ({ gate, ok: true, ms: 250 })),
+    });
+    const evs = [...base, qualPassed, gatePass];
+    const prop = foldSpaceProposals(evs, strictOpts)[0]!;
+    const state = evaluateProposalSignState(prop, {
+      viewerPrismId: S,
+      isSteward: true,
+      mayPublish: true,
+      threshold: 1,
+      requireNonEmptyGates: true,
+      requiredGates: REQUIRED_RELEASE_GATES,
+    });
+    assert.equal(state.canSign, true);
+    assert.equal(state.refusalCode, null);
+    assert.equal(state.gateStatuses.filter((g) => g.state === 'passed').length, 12);
+    const testGate = state.gateStatuses.find((g) => g.gate === 'test');
+    assert.equal(testGate?.receipt?.assessorBindingId, BINDING_ID);
+    assert.equal(testGate?.receipt?.candidateTree, TREE);
+    assert.equal(testGate?.receipt?.chromiumCases?.length, 3);
+
+    // Shuffled reconnect replay converges identically and admits a single steward signature
+    const sigEv = ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId: 'rel-8bb8', revisionDigest: REV });
+    const replayed = foldSpaceProposals([...evs, sigEv].reverse(), strictOpts)[0]!;
+    assert.equal(replayed.status, 'signed');
+    assert.equal(replayed.qualificationRun?.runId, RUN_ID);
+    assert.equal(replayed.signatures?.length, 1);
+    assert.equal(replayed.signatures?.[0]?.eventId, sigEv.id);
   });
 });

@@ -26,6 +26,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 /** An Autopush channel registered with one sending peer's VAPID public key (RFC 8292 sender binding). */
@@ -56,6 +57,7 @@ import {
   threadPoll as studioThreadPoll,
   tools as studioCutoverTools,
 } from '../src/generated/studio/cutover-tools.mjs';
+import { resolvePinnedAssessorKey } from './pinned-assessor-key.mjs';
 import { deriveKeys as studioDeriveKeys } from '../src/generated/studio/history-identity.mjs';
 import * as studioHistoryKappa from '../src/generated/studio/history-kappa.mjs';
 import {
@@ -631,15 +633,43 @@ export class VerdantMcpStudioAdapter {
     return compact;
   }
 
+  private async readAuthorityBytes(sha256: string): Promise<Uint8Array | null> {
+    if (sha256.length !== 64 || !/^[0-9a-f]{64}$/i.test(sha256)) return null;
+    try {
+      return new Uint8Array(await readFile(join(this.authoritiesDir, `${sha256.toLowerCase()}.bin`)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  // Only the installed policy adapter supplies the pin. This is not an MCP tool.
+  private async readAssessorBindingBytes(sha256: string): Promise<Uint8Array | null | { state: 'temporarily-unavailable' }> {
+    try {
+      return await this.readAuthorityBytes(sha256);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code && ['EAGAIN', 'EBUSY', 'EINTR', 'EMFILE', 'ENFILE', 'ESTALE', 'ETIMEDOUT'].includes(code)) {
+        return { state: 'temporarily-unavailable' };
+      }
+      throw error;
+    }
+  }
+
+  // Called inside the controller with pins read from the installed predecessor policy.
+  // The resolver checks the binding ID in the signed-policy-pinned bytes.
+  resolveAssessorKeyFromPolicy(pins: unknown) {
+    return resolvePinnedAssessorKey(pins, (_id, digest) => this.readAssessorBindingBytes(digest));
+  }
+
   private buildCutoverNode() {
     return {
       inboxBlock: async (cid: string) => this.readInboxBlock(cid),
       custodyHas: async (sha256: string) => {
         const clean = sha256.toLowerCase();
         const metaPath = join(this.authoritiesDir, `${clean}.meta.json`);
-        const binPath = join(this.authoritiesDir, `${clean}.bin`);
-        if (!existsSync(binPath)) return null;
-        const bin = new Uint8Array(readFileSync(binPath));
+        const bin = await this.readAuthorityBytes(clean);
+        if (!bin) return null;
         let cid: string;
         if (existsSync(metaPath)) {
           try {
