@@ -73,6 +73,14 @@ interface StoredPin {
   readonly mcpSha256?: string;
 }
 
+interface StoredReleaseChecks {
+  readonly schema: string;
+  readonly pin: string;
+  readonly builtCommit: string;
+  readonly mcpSha256?: string;
+  readonly gates: readonly LedgerGate[];
+}
+
 interface StoredReceipts {
   readonly summary?: { readonly overall?: string };
   readonly requiredTargets?: readonly string[];
@@ -115,6 +123,11 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
       if (!pin?.version) continue;
       const rec = readJson<StoredReceipts>(join(releasesDir, `${m[1]}-receipts.json`));
       const grant = readJson<Record<string, unknown>>(join(releasesDir, `${m[1]}-grant.json`));
+      const checks = readJson<StoredReleaseChecks>(join(releasesDir, m[1] + '-qa.json'));
+      const runtimeSha256 = pin.mcpSha256 ?? grantedMcpSha256(grant);
+      const matchingChecks = checks?.schema === 'verdant-ui/release-checks/1' &&
+        checks.pin === m[1] && checks.builtCommit === pin.commit && !!runtimeSha256 &&
+        checks.mcpSha256 === runtimeSha256 && Array.isArray(checks.gates);
       entries.push({
         version: pin.version,
         pin: m[1],
@@ -124,8 +137,8 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
         stage: pin.stage,
         gatesPassed: pin.qa?.gatesPassed ?? 0,
         gatesFailed: pin.qa?.gatesFailed ?? 0,
-        gates: pin.qa?.gates ?? null,
-        mcpSha256: pin.mcpSha256 ?? grantedMcpSha256(grant),
+        gates: matchingChecks ? checks.gates : pin.qa?.gates ?? null,
+        mcpSha256: runtimeSha256,
         grant: null,
         targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
         overall: rec?.summary?.overall ?? null,

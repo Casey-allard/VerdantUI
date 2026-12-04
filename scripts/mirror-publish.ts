@@ -39,6 +39,7 @@ import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 import { isEntryModule } from './entry-module';
 import { MCP_BUNDLE_PATH, MCP_GRANT_PATH, uiReleaseDigestOf, type OwnerKey } from './verdant-mcp-release';
 import { resolveRelease } from './verdant-mcp-shim';
+import { verifyReleasePin as verifyLedgerPin } from '../src/engine/verdantReleaseDeployer';
 import { reserveStockCutover, selectMcpGrant } from './stock-mcp-grant';
 import { RELEASE_STEWARD_KEYS } from '../src/engine/verdantIpnsMailbox';
 
@@ -612,12 +613,11 @@ async function publishSnapshot(dist: string): Promise<void> {
     const mcpSha256 = (
       JSON.parse(readFileSync(liveBundlePath, 'utf8')) as { mcp?: { sha256?: string } }
     ).mcp?.sha256;
-    const record = {
-      ...releasePin,
-      qa: { ...releasePin.qa, gates: gateResults },
-      ...(mcpSha256 ? { mcpSha256 } : {}),
-    };
-    writeFileSync(join(releasesDir, `${pinId}.json`), `${JSON.stringify(record, null, 2)}\n`);
+    await verifyLedgerPin(releasePin);
+    const checks = { schema: 'verdant-ui/release-checks/1', pin: pinId,
+      approvedCommit, builtCommit: releasePin.commit, mcpSha256, gates: gateResults };
+    writeFileSync(join(releasesDir, pinId + '-qa.json'), JSON.stringify(checks, null, 2) + '\n');
+    writeFileSync(join(releasesDir, pinId + '.json'), JSON.stringify(releasePin, null, 2) + '\n');
   }
   writeFileSync(join(releasesDir, `${pinId}-grant.json`), grantBytes);
   // Earlier releases carry their final target states; this one is still being published.
