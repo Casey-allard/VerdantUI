@@ -278,6 +278,12 @@ export async function assemblePagesSite(distArg = 'dist', cwd = process.cwd()): 
       >)
     : {};
   const appEntryPre = viteManifestPre['src/appEntry.tsx'];
+  // A hot import runs every eager dependency before the existing shell unmounts the old app.
+  const dependencies = new Set<string>(appEntryPre?.imports ?? []);
+  for (const key of dependencies) {
+    if (key === 'index.html') throw new Error('Hot application entry imports the immutable shell.');
+    for (const child of viteManifestPre[key]?.imports ?? []) dependencies.add(child);
+  }
   if (existsSync(indexHtmlPath) && appEntryPre?.file) {
     let html = readFileSync(indexHtmlPath, 'utf8');
     const preloadTags: string[] = [];

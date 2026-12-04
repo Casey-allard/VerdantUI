@@ -27,6 +27,26 @@ import {
   suspendVerdantStitchSyncForHotSwap,
 } from './engine/verdantStitchSync';
 
+// Staging imports this module before the old shell unmounts its application. Retain only the
+// previous owner's identifier so a legacy, unscoped draft cannot migrate to a different user.
+type HotComposerState = {
+  composerDraft?: string;
+  legacyComposerOwner?: string;
+  roomDrafts?: Record<string, string>;
+};
+declare global {
+  interface Window {
+    __VERDANT_HOT_CONTINUITY__?: HotComposerState;
+  }
+}
+if (typeof window !== 'undefined' && window.__VERDANT_HOT_CONTINUITY__ && !window.__VERDANT_HOT_CONTINUITY__.roomDrafts) {
+  const previousClient = (window as unknown as {
+    __VERDANT_STITCH_CLIENT__?: { getSnapshot(): { localPrismId?: string | null } };
+  }).__VERDANT_STITCH_CLIENT__;
+  const previousOwner = previousClient?.getSnapshot().localPrismId;
+  if (previousOwner) window.__VERDANT_HOT_CONTINUITY__.legacyComposerOwner = previousOwner;
+}
+
 class RootErrorBoundary extends Component<
   { children: ReactNode; onRuntimeError?: (err: Error) => void },
   { hasError: boolean; message: string }

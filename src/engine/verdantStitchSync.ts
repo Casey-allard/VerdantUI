@@ -722,19 +722,77 @@ export class VerdantStitchSyncClient {
     sendingView: Set<string>;
   } | null = null;
 
+  /** A hot release must keep the object captured by old EventSource, timer and subscriber
+   * closures. The shipped 0.18.31 client has this layout, but predates durable admission
+   * and the paired chat APIs. Hydrate it without creating a second identity or transport. */
+  static adoptHotClient(live: VerdantStitchSyncClient): VerdantStitchSyncClient {
+    if (Object.getPrototypeOf(live) === VerdantStitchSyncClient.prototype) return live;
+    const legacy = typeof live.pairedChatState !== 'function';
+    const mailbox = live.ipnsMailbox;
+    if (!(live.threadsMap instanceof Map) || !(live.eventsMap instanceof Map) ||
+        !(live.listeners instanceof Set) || typeof live.getSnapshot !== 'function' ||
+        typeof live.subscribe !== 'function' || !Object.isExtensible(live) ||
+        (mailbox && (!Object.isExtensible(mailbox) || typeof mailbox.pollPeerMailbox !== 'function' ||
+          typeof mailbox.getLocalIpnsName !== 'function'))) {
+      throw new Error('This release cannot adopt the active Stitch client');
+    }
+    if (legacy) {
+      Object.assign(live, {
+        pairedPush: null,
+        onPairedPushLink: () => live.handlePairedPushLink(),
+        ipnsHistoryReads: new Set(), ipnsHeadReads: new Set(), ipnsPriorityCursor: 0,
+        pendingRosterEvents: new Map(), rosterPages: new Map(), completeRosterPages: new Set(),
+        roomReplays: new Map(), archiveLoading: null, archiveWrite: null, archiveVersion: null,
+        settledIpnsPackets: new Set(), admittedIpnsPackets: new Set(),
+        ipnsDetachedReplay: null, ipnsReplayAfter: '', ipnsReplay: null,
+        // Existing subscription bytes are retained. Only routes enrolled for the active owner
+        // are opened by the durable registry; enrollment from another owner stays isolated.
+        pushSubscriptions: new DurableBrowserPushRoutes(), directPeerDeliverer: null,
+        receiptTransport: null, wakePushInbox: null,
+      });
+    }
+    if (mailbox) Object.setPrototypeOf(mailbox, VerdantIpnsMailboxClient.prototype);
+    Object.setPrototypeOf(live, VerdantStitchSyncClient.prototype);
+    live.enableBrowserDirectPush();
+    if (legacy && live.started) live.resumeAdoptedClient();
+    return live;
+  }
+
+  private resumeAdoptedClient(): void {
+    const resume = async () => {
+      // A boot already in flight owns its root key. Its identity event wakes us.
+      if (!this.identity || !this.bootedRoot) return;
+      this.listeners.delete(wake);
+      this.archiveLoaded = false;
+      await this.restoreEncryptedArchive();
+      await this.ensureIdentity();
+      if (typeof window !== 'undefined') {
+        await this.restorePairedPushLink(new URLSearchParams(window.location.hash.slice(1)));
+      }
+      if (this.ipnsMailbox) void this.replayIpnsPackets(this.ipnsMailbox);
+    };
+    const wake = () => {
+      void resume().catch(() => this.emit({lastRefusal: 'Could not restore the upgraded chat receiver; retained for retry.'}));
+    };
+    this.listeners.add(wake);
+    wake();
+  }
+
   pairedChatState(threadId: string): 'connected' | 'connecting' | null {
     const push = this.pairedPush;
     if (!push || push.route.threadId !== threadId) return null;
     return push.online ? 'connected' : 'connecting';
   }
 
-  private readonly onPairedPushLink = () => {
+  private readonly onPairedPushLink = () => this.handlePairedPushLink();
+
+  private handlePairedPushLink(): void {
     const params = new URLSearchParams(window.location.hash.slice(1));
     const thread = params.get('chat-push'),
       port = params.get('port');
     if (thread && port)
       void this.connectPairedChatPush(thread, port, params.getAll('with')).catch((err) => this.emit({ error: String(err) }));
-  };
+  }
 
   private dropPairedChatPush(): void {
     this.pairedPush?.stop.abort();
@@ -2738,16 +2796,7 @@ export class VerdantStitchSyncClient {
       .catch(() => {});
   }
 
-  async autoRestore(): Promise<void> {
-    if (this.started || typeof window === 'undefined') return;
-    this.started = true;
-    // Boot single durable root identity first (migrating legacy split localStorage keys cleanly)
-    await this.ensureIdentity().catch(() => {});
-    await this.restoreDurableOutbox().catch(() => 0);
-    this.startIpnsPolling();
-
-    // 1. Check URL hash params (`#sync=prism-sync-...&handle=...&mailbox=https://...`) for 1-click pairing
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  private async restorePairedPushLink(hashParams: URLSearchParams): Promise<void> {
     window.addEventListener('hashchange', this.onPairedPushLink);
     try {
       const saved =
@@ -2761,6 +2810,19 @@ export class VerdantStitchSyncClient {
     } catch (err) {
       this.emit({ error: String(err) });
     }
+  }
+
+  async autoRestore(): Promise<void> {
+    if (this.started || typeof window === 'undefined') return;
+    this.started = true;
+    // Boot single durable root identity first (migrating legacy split localStorage keys cleanly)
+    await this.ensureIdentity().catch(() => {});
+    await this.restoreDurableOutbox().catch(() => 0);
+    this.startIpnsPolling();
+
+    // 1. Check URL hash params (`#sync=prism-sync-...&handle=...&mailbox=https://...`) for 1-click pairing
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    await this.restorePairedPushLink(hashParams);
     const hashTopic = hashParams.get('sync');
     const hashHandle = hashParams.get('handle') || '';
     const hashMailbox = hashParams.get('mailbox') || undefined;
@@ -4501,7 +4563,9 @@ export function getVerdantStitchSyncClient(): VerdantStitchSyncClient {
   if (typeof window !== 'undefined') {
     const win = window as unknown as { __VERDANT_STITCH_CLIENT__?: VerdantStitchSyncClient };
     if (win.__VERDANT_STITCH_CLIENT__) {
-      stitchSingleton = win.__VERDANT_STITCH_CLIENT__;
+      if (stitchSingleton !== win.__VERDANT_STITCH_CLIENT__) {
+        stitchSingleton = VerdantStitchSyncClient.adoptHotClient(win.__VERDANT_STITCH_CLIENT__);
+      }
       stitchSingleton.enableBrowserDirectPush();
       return stitchSingleton;
     }

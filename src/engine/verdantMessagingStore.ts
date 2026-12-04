@@ -907,6 +907,11 @@ export class VerdantMessagingStore {
 
   getSnapshot = (): MessagingSnapshot => this.snapshot;
 
+  /** The user's selection may be temporarily absent while encrypted room history restores. */
+  getSelectedThreadId(): string | null {
+    return this.state.activeThreadId;
+  }
+
   selectThread(threadId: string): void {
     const now = new Date().toISOString();
     this.state = {

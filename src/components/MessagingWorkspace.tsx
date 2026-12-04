@@ -216,14 +216,27 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const stitchClient = getVerdantStitchSyncClient();
   const stitchSnap = useSyncExternalStore(stitchClient.subscribe, stitchClient.getSnapshot);
 
-  const [draft, setDraft] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const cont = (window as unknown as { __VERDANT_HOT_CONTINUITY__?: { composerDraft?: string } })
-        .__VERDANT_HOT_CONTINUITY__;
-      if (typeof cont?.composerDraft === 'string') return cont.composerDraft;
-    }
-    return '';
+  const draftKey = JSON.stringify([snap.localUser.prismId, snap.activeThreadId]);
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => {
+    const continuity = typeof window === 'undefined' ? undefined : window.__VERDANT_HOT_CONTINUITY__;
+    if (continuity?.roomDrafts) return continuity.roomDrafts;
+    // Older releases saved just the visible text. Bind it once to the selected room, even
+    // when that room's encrypted timeline is still restoring at the first render.
+    const selected = store.getSelectedThreadId();
+    const owner = continuity?.legacyComposerOwner ?? stitchSnap.localPrismId;
+    return owner && selected && continuity?.composerDraft
+      ? { [JSON.stringify([owner, selected])]: continuity.composerDraft }
+      : {};
   });
+  const draft = drafts[draftKey] ?? '';
+  function setDraft(text: string) {
+    setDrafts(previous => {
+      const next = { ...previous };
+      if (text) next[draftKey] = text;
+      else delete next[draftKey];
+      return next;
+    });
+  }
   const [composerKind, setComposerKind] = useState<'message' | 'decision'>('message');
   const [replyingTo, setReplyingTo] = useState<MessagingReplyReference | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<MessagingAttachment[]>([]);
@@ -323,14 +336,13 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const win = window as unknown as {
-      __VERDANT_HOT_CONTINUITY__?: { composerDraft?: string };
-    };
-    win.__VERDANT_HOT_CONTINUITY__ = {
-      ...(win.__VERDANT_HOT_CONTINUITY__ ?? {}),
+    window.__VERDANT_HOT_CONTINUITY__ = {
+      ...window.__VERDANT_HOT_CONTINUITY__,
+      roomDrafts: drafts,
+      // Keep a previous release's rollback path able to restore its visible composer.
       composerDraft: draft,
     };
-  }, [draft]);
+  }, [draft, drafts]);
 
   useEffect(() => {
     setRenamingTitle(false);

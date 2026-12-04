@@ -158,4 +158,5 @@ async function bootVerdantShell(): Promise<void> {
   });
 }
 
-void bootVerdantShell();
+// A live module can be evaluated in a document already owned by an older shell.
+if (!window.__PAGE_LOAD_TOKEN__ && !window.__VERDANT_UPDATER__) void bootVerdantShell();

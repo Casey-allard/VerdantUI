@@ -912,3 +912,57 @@ it('drains every local ciphertext page while four unrelated detached reads are s
   }
   assert.deepEqual(await listEncryptedArchiveKeys(prefix),packets.slice(0,4).map(p=>prefix+p.envelope.digest));
 });
+
+it('adopts a running stock chat and mailbox in place across module generations', async () => {
+  const live = new VerdantStitchSyncClient();
+  const stockMethods = Object.create(VerdantStitchSyncClient.prototype, {
+    pairedChatState: {value: undefined}, resumeAdoptedClient: {value: undefined},
+  });
+  Object.setPrototypeOf(live, stockMethods);
+  const mailbox = new VerdantIpnsMailboxClient();
+  const oldMailbox = Object.create(VerdantIpnsMailboxClient.prototype, {
+    pollPeerMailbox: {value: async () => { throw new Error('stale mailbox reader'); }},
+  });
+  Object.setPrototypeOf(mailbox, oldMailbox);
+  const reader = await createPrismIdentity({slug:'hot-readback',carrier:'browser'});
+  const stream = Object.assign(new EventTarget(), {close: () => assert.fail('active stream closed')});
+  const receipt = Promise.resolve();
+  Object.assign(live, {started:true, identity:reader, ipnsMailbox:mailbox, es:stream,
+    activeThreadId:'thr-retained', ingestQueue:receipt});
+  const snapshot = live.getSnapshot();
+  const subscribe = live.subscribe;
+  let notices = 0;
+  const unsubscribe = subscribe(() => { notices++; });
+  const adopted = VerdantStitchSyncClient.adoptHotClient(live);
+  assert.equal(adopted, live);
+  assert.equal(adopted.getSnapshot(), snapshot);
+  assert.equal(adopted.subscribe, subscribe);
+  assert.equal(adopted['identity'], reader);
+  assert.equal(adopted['es'] as unknown, stream);
+  assert.equal(adopted['ingestQueue'], receipt);
+  assert.equal(adopted['activeThreadId'], 'thr-retained');
+  assert.equal(adopted['ipnsMailbox'],mailbox);
+  assert.equal(mailbox.pollPeerMailbox,VerdantIpnsMailboxClient.prototype.pollPeerMailbox);
+  assert.equal(adopted.pairedChatState('thr-retained'),null);
+  assert.equal(typeof adopted['pushSubscriptions'].current, 'function');
+  assert.equal(adopted['receiptTransport'],adopted['directPeerDeliverer']);
+  const transport = adopted['directPeerDeliverer'];
+  const readState = adopted['ipnsHistoryReads'];
+  assert.equal(VerdantStitchSyncClient.adoptHotClient(live), live);
+  assert.equal(adopted['directPeerDeliverer'],transport);
+  assert.equal(adopted['ipnsHistoryReads'],readState);
+  adopted['emit']();
+  assert.equal(notices,1);
+  unsubscribe();
+  adopted['emit']();
+  assert.equal(notices,1);
+});
+
+it('rejects an incompatible hot client before changing its prototype or active reader', () => {
+  const live = Object.create(null);
+  const mailbox = Object.create(null);
+  Object.assign(live,{ipnsMailbox:mailbox, subscribe() {}, getSnapshot() {return {};}});
+  assert.throws(() => VerdantStitchSyncClient.adoptHotClient(live), /cannot adopt/);
+  assert.equal(Object.getPrototypeOf(live),null);
+  assert.equal(Object.getPrototypeOf(mailbox),null);
+});

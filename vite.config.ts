@@ -135,6 +135,9 @@ export default defineConfig(() => {
         output: {
           codeSplitting: {
             groups: [
+              // Both entries import Vite's preload helper. Keep it out of the executable shell.
+              { name: 'live-updater', test: /src[\\/]engine[\\/]verdantLiveUpdater\.ts$/ },
+              { name: 'preload-helper', test: /vite\/preload-helper\.js$/ },
               { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
               { name: 'vendor-assistant-ui', test: /node_modules[\\/]@assistant-ui[\\/]/ },
               { name: 'vendor-markdown', test: /node_modules[\\/](remark-|rehype-|unified|mdast|micromark|hast|unist|vfile)/ },
