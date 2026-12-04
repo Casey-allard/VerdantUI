@@ -39,6 +39,7 @@ import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 import { isEntryModule } from './entry-module';
 import { MCP_BUNDLE_PATH, MCP_GRANT_PATH, uiReleaseDigestOf, type OwnerKey } from './verdant-mcp-release';
 import { resolveRelease } from './verdant-mcp-shim';
+import { reserveStockCutover, selectMcpGrant } from './stock-mcp-grant';
 import { RELEASE_STEWARD_KEYS } from '../src/engine/verdantIpnsMailbox';
 
 export interface MirrorGateStep {
@@ -536,8 +537,12 @@ async function publishSnapshot(dist: string): Promise<void> {
   if (!existsSync(grantPath)) {
     throw new Error('refused ERR_UNSIGNED_RELEASE: supply --grant-file with a pinned owner grant over the built MCP runtime');
   }
-  const grantBytes = readFileSync(grantPath);
+  const { bytes: grantBytes, claim } = await selectMcpGrant({
+    supplied: readFileSync(grantPath), grantFile, dist,
+    version: pkg.version, commit: approvedCommit, owners: RELEASE_STEWARD_KEYS,
+  });
   await verifyStagedMcpRelease(dist, grantBytes, pkg.version, approvedCommit);
+  reserveStockCutover(claim, dryRun);
   if (grantFile && !dryRun) writeFileSync(join(dist, MCP_GRANT_PATH), grantBytes);
 
   if (!dryRun) {
