@@ -118,6 +118,8 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
       const rec = readJson<StoredReceipts>(join(releasesDir, `${m[1]}-receipts.json`));
       const grant = readJson<Record<string, unknown>>(join(releasesDir, `${m[1]}-grant.json`));
       const runtimeSha256 = pin.mcpSha256 ?? grantedMcpSha256(grant);
+      const hasSeparateChecks = (pin.qa != null && Object.hasOwn(pin.qa, 'checksSha256')) ||
+        existsSync(join(releasesDir, m[1] + '-qa.json'));
       entries.push({
         version: pin.version,
         pin: m[1],
@@ -127,7 +129,7 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
         stage: pin.stage,
         gatesPassed: pin.qa?.gatesPassed ?? 0,
         gatesFailed: pin.qa?.gatesFailed ?? 0,
-        gates: pin.qa?.gates ?? null,
+        gates: hasSeparateChecks ? null : (pin.qa?.gates ?? null),
         mcpSha256: runtimeSha256,
         grant: null,
         targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
