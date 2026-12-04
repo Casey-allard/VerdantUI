@@ -359,6 +359,14 @@ owner = "scripts/ratchet-gate.ts"
 evidence = "model/verdant-ratchet.toml"
 
 [[id]]
+id = "VUI-PAIRED-CHAT-PUSH-01"
+level = "open"
+suite = "verdant-ui"
+statement = "An approved owner and helper can exchange sealed chat and acknowledge a visible reply in a direct thread or a group with explicitly selected human guests while IPNS is unavailable locally."
+owner = "src/engine/verdantPairedChatPush.ts"
+evidence = "src/engine/verdantPairedChatPush.test.ts"
+
+[[id]]
 id = "VUI-ENGINE-01"
 level = "open"
 suite = "verdant-ui"
@@ -477,3 +485,19 @@ suite = "verdant-ui"
 statement = "Plain-Language User Surface Invariant: zero exposure of internal Verdant constructs (Observer, OpenTelemetry, vTensor, LexLean, Holon, FK-07, Q10, REQ-D*) in user-facing UI surfaces"
 owner = "scripts/ratchet-gate.ts"
 evidence = "model/verdant-ratchet.toml"
+
+[[id]]
+id = "VUI-SCOPED-CHAT-INBOX-01"
+level = "open"
+suite = "verdant-ui"
+statement = "A browser on the installed release drains enrolled sender-scoped push frames into the verified room archive and retains unresolved manifests across restarts."
+owner = "src/engine/verdantBrowserPushInbox.ts"
+evidence = "scripts/browser-push-inbox-check.mts"
+
+[[id]]
+id = "VUI-MAILBOX-ROOM-RECOVERY-01"
+level = "open"
+suite = "verdant-ui"
+statement = "An enrolled browser retains the highest verified IPNS mailbox head and reopens pending signed room wrappers across a restart, and records the exact admitted wrapper with the encrypted room archive."
+owner = "src/engine/verdantIpnsMailbox.ts"
+evidence = "src/engine/verdantVerifiedMailboxHead.test.ts"

@@ -38,6 +38,7 @@ interface PeerPushChannel {
   authB64u: string;
 }
 import { join } from 'node:path';
+import { VerdantNativePushOwner } from './verdant-native-push-owner';
 import { VERDANT_VCS_WASM_SHA256 } from './verdant-forge-bridge';
 import * as pushEngine from '../src/generated/studio/push-engine.mjs';
 import { handlers as createPushHandlers } from '../src/generated/studio/push-mcp-handlers.mjs';
@@ -71,6 +72,8 @@ import {
   type SealedChatEnvelopePayload,
   type SubstrateProfileRecord,
 } from '../src/engine/verdantEncryptedChat';
+import { blake3Digest, canonicalJson } from '../src/engine/studioGeneratorCatalog';
+import { DIRECT_PUSH_BLOCK_SCHEMA, DIRECT_DELIVERY_RECEIPT_SCHEMA, createSignedDirectDeliveryReceipt, type SignedDirectDeliveryReceipt } from '../src/engine/verdantPushClient';
 import pushToolsManifest from '../src/generated/studio/push-mcp-tools.json' with { type: 'json' };
 
 export { pushEngine, studioHistoryKappa, studioCompactReceipt };
@@ -141,14 +144,17 @@ export interface StudioAdapterHost {
   readonly dataDir: string;
   readonly custodyDir: string;
   readonly fetchImpl: typeof fetch;
+  withPushOwnerLock<T>(fn: () => Promise<T>): Promise<T>;
   getIdentity(): Promise<PrismInstanceIdentity>;
   getLocalIpnsName(): Promise<string | null>;
   publishProfileToIpns?(profile: Record<string, unknown>, opts?: { readonly unlinkPrev?: boolean }): Promise<void>;
   isAuthorizedPeerKey?(peer: string, signedBy: string): Promise<boolean>;
+  getThreadAudience(threadId: string): readonly string[] | undefined;
+  onDirectReceipt(receipt: SignedDirectDeliveryReceipt): Promise<unknown>;
   getThreadEvents(threadId: string): readonly Record<string, unknown>[] | null;
   hasHeldGrantEvent(eventId: string): boolean;
   onForgeJobEnqueued?(job: EnqueuedForgeJob): Promise<void> | void;
-  onEncryptedChatReceived?(innerPayload: Record<string, unknown>): Promise<void> | void;
+  onEncryptedChatReceived?(innerPayload: Record<string, unknown>, direct?: boolean): Promise<boolean | void> | void;
 }
 
 export interface EnqueuedForgeJob {
@@ -204,6 +210,10 @@ export class VerdantMcpStudioAdapter {
   private readonly authoritiesDir: string;
   private readonly forgeJobsDir: string;
   private readonly forgeReceiptsDir: string;
+  private readonly pushOwner: VerdantNativePushOwner;
+  private startPending?: Promise<{ connected: boolean; channelReady: boolean; uaid?: string; otherLocalOwner?: boolean }>;
+  private generation = 0;
+  private disposed = false;
   private autopushStop: (() => void) | null = null;
   private autopushConnected = false;
   /** Live listener socket and channel table, so per-peer channels can be registered while connected. */
@@ -222,6 +232,7 @@ export class VerdantMcpStudioAdapter {
 
   constructor(host: StudioAdapterHost) {
     this.host = host;
+    this.pushOwner = new VerdantNativePushOwner(host.dataDir, fn => host.withPushOwnerLock(fn));
     this.pushDir = join(host.dataDir, 'push');
     this.pushInboxDir = join(this.pushDir, 'inbox');
     this.pushBindingsPath = join(this.pushDir, 'bindings.json');
@@ -326,6 +337,110 @@ export class VerdantMcpStudioAdapter {
     const legacy = join(this.host.cwd, '.verdant', 'forge', 'autopush-inbox', `${cid}.bin`);
     if (existsSync(legacy)) return new Uint8Array(readFileSync(legacy));
     return null;
+  }
+
+  /** Full direct envelopes and small legacy messages use the same signature verifier in the host. */
+  private async openPushMessage(block: Uint8Array, directOnly = false, replay = false): Promise<void> {
+    const parsed = JSON.parse(new TextDecoder().decode(block)) as {
+      schema?: string; threadId?: string; sealedChat?: SealedChatEnvelopePayload; eventId?: string; originalAudience?: string[];
+      sealedEnvelope?: { type?: string; sealedChat?: SealedChatEnvelopePayload };
+    };
+    if (parsed?.schema === DIRECT_DELIVERY_RECEIPT_SCHEMA) {
+      await this.host.onDirectReceipt(parsed as SignedDirectDeliveryReceipt);
+      return;
+    }
+    const direct = parsed?.schema === DIRECT_PUSH_BLOCK_SCHEMA;
+    if (directOnly && !direct) return;
+    const sealed = direct
+      ? parsed.sealedEnvelope?.type === ENCRYPTED_CHAT_SCHEMA && parsed.sealedEnvelope.sealedChat
+      : parsed?.schema === ENCRYPTED_CHAT_SCHEMA ? parsed as SealedChatEnvelopePayload : parsed?.sealedChat;
+    if (!sealed || sealed.schema !== ENCRYPTED_CHAT_SCHEMA || !this.host.onEncryptedChatReceived) return;
+    const inner = await this.tryOpenEncryptedChat(sealed);
+    if (!inner) return;
+    if (direct) {
+      // Roster updates use their authenticated owner path. Only dispatch signed room events here.
+      const ev = inner.event as {threadId?: string; senderPrismId?: string} | undefined;
+      if (inner.type !== 'verdant/thread-event/1' || !ev ||
+          parsed.threadId !== sealed.threadId || ev.threadId !== sealed.threadId ||
+          ev.senderPrismId !== sealed.senderPrismId) return;
+    }
+    const admitted = await this.host.onEncryptedChatReceived(inner, direct);
+    if (!admitted || !direct || !parsed.sealedEnvelope || typeof parsed.eventId !== 'string') return;
+    const sender = sealed.senderPrismId;
+    if (this.readBindings()[sender]?.signedBy !== sender || !await this.host.isAuthorizedPeerKey?.(sender, sender)) return;
+    const expectedAudience = this.host.getThreadAudience(sealed.threadId);
+    if (!expectedAudience || !Array.isArray(parsed.originalAudience) ||
+        canonicalJson([...expectedAudience].sort()) !== canonicalJson([...parsed.originalAudience].sort()) ||
+        canonicalJson(Object.keys(sealed.recipients).sort()) !== canonicalJson([...expectedAudience].sort())) return;
+    // Browser writers key this transfer by the verified event digest, native writers by the signed payload.
+    const event = inner.event as {digest?: string};
+    if (parsed.eventId !== event.digest &&
+        parsed.eventId !== blake3Digest(canonicalJson({threadId: sealed.threadId, inner}))) return;
+    const sealedHash = sha256HexNode(new TextEncoder().encode(canonicalJson(parsed.sealedEnvelope)));
+    const dir = join(this.pushDir, 'direct-receipts');
+    mkdirSync(dir, {recursive: true, mode: 0o700});
+    const name = sha256HexNode(new TextEncoder().encode(canonicalJson([sender, sealed.threadId, parsed.eventId, sealedHash])));
+    const path = join(dir, name + '.json');
+    const eventId = parsed.eventId;
+    // Persist the exact signature before any post. Replaying a failed transfer returns the same receipt.
+    const issued = await this.host.withPushOwnerLock(async () => {
+      if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as {receipt: SignedDirectDeliveryReceipt; accepted: boolean};
+      const receipt = await createSignedDirectDeliveryReceipt({
+        recipientIdentity: await this.host.getIdentity(), eventId, threadId: sealed.threadId, sealedHash,
+      });
+      const record = {receipt, accepted: false};
+      writeJsonAtomic(path, record, 0o600);
+      return record;
+    });
+    if (replay && issued.accepted) return;
+    const res = await this.sendPushFile({peer: sender, bytes: new TextEncoder().encode(JSON.stringify(issued.receipt)), urgency: 'high'}) as {transport?: string};
+    if (res.transport === 'accepted') writeJsonAtomic(path, {...issued, accepted: true}, 0o600);
+  }
+
+  private async tryDirectManifest(manifestCid: string, block: Uint8Array, replay = false): Promise<void> {
+    let manifest: { schema?: string; chunks?: unknown; label?: string; contentEncoding?: unknown; wrapsManifest?: unknown };
+    try { manifest = JSON.parse(new TextDecoder().decode(block)); } catch { return; }
+    if (manifest?.schema !== 'verdant/file-manifest/1' ||
+        !Array.isArray(manifest.chunks) || !manifest.chunks.length ||
+        !manifest.chunks.every((cid) => typeof cid === 'string' && /^bafkrei[a-z2-7]{52}$/.test(cid)) ||
+        manifest.contentEncoding !== undefined || manifest.wrapsManifest ||
+        typeof manifest.label !== 'string' || !/^(?:direct-|file-[0-9a-f]{12}$)/.test(manifest.label)) return;
+    // Only regular, single-level chat manifests are dispatched automatically. Arbitrary files stay in custody.
+    const first = this.readInboxBlock(manifest.chunks[0]);
+    if (first && !new TextDecoder().decode(first.subarray(0, 100)).startsWith('{"eventId":')) return;
+    for (const cid of manifest.chunks) {
+      if (this.readInboxBlock(cid)) continue;
+      const pending = join(this.pushDir, 'direct-awaiting', cid);
+      mkdirSync(pending, {recursive: true});
+      writeFileSync(join(pending, manifestCid), '', {mode: 0o600});
+      return;
+    }
+    const bytes = await pushEngine.receiveFile(manifestCid, (cid: string) => this.readInboxBlock(cid));
+    await this.openPushMessage(bytes, true, replay);
+  }
+
+  private async replayStoredDirectMessages(): Promise<void> {
+    for (const { cid } of this.readInboxIndex()) {
+      const block = this.readInboxBlock(cid);
+      if (!block) continue;
+      try { await this.openPushMessage(block, true, true); } catch { /* Binary block or unrelated file. */ }
+      try { await this.tryDirectManifest(cid, block, true); } catch { /* Keep invalid transfers in raw custody. */ }
+    }
+  }
+
+  private async receivePushBlock(block: Uint8Array): Promise<void> {
+    const { cid } = await this.acceptInboxBlock(block);
+    try { await this.openPushMessage(block); } catch { /* Binary chunks do not contain a message. */ }
+    try { await this.tryDirectManifest(cid, block); } catch { /* Keep malformed transfers in the raw inbox. */ }
+    const pending = join(this.pushDir, 'direct-awaiting', cid);
+    if (!existsSync(pending)) return;
+    for (const manifestCid of readdirSync(pending)) {
+      const bytes = this.readInboxBlock(manifestCid);
+      if (bytes) {
+        try { await this.tryDirectManifest(manifestCid, bytes); } catch { /* Invalid transfer. */ }
+      }
+      rmSync(join(pending, manifestCid), {force: true});
+    }
   }
 
   private async buildPushNode() {
@@ -507,7 +622,9 @@ export class VerdantMcpStudioAdapter {
     >;
     const fn = h[name];
     if (!fn) throw new Error(`refused ERR_UNKNOWN_TOOL: ${name}`);
-    return fn(args);
+    const result = await fn(args);
+    if (name === 'verdant_push_register') await this.replayStoredDirectMessages();
+    return result;
   }
 
   /**
@@ -1092,21 +1209,52 @@ export class VerdantMcpStudioAdapter {
     };
   }
 
+  async restoreEnrolledListener(): Promise<void> {
+    if (this.disposed || !existsSync(this.autopushStatePath)) return;
+    const channels = this.readPeerChannels();
+    for (const [peer, channel] of Object.entries(channels)) {
+      if (!channel.channelId || !channel.senderVapidPublicKey || !channel.uaJwk) continue;
+      if (!await this.host.isAuthorizedPeerKey?.(peer, peer)) continue;
+      if (!this.disposed) await this.startAutopushListener();
+      return;
+    }
+  }
+
+  async startAutopushListener(opts?: { readonly wsUrl?: string; readonly rotate?: boolean }) {
+    if (this.disposed) return { connected: false, channelReady: false };
+    if (this.startPending) return this.startPending;
+    const generation = this.generation;
+    const start = async () => {
+      const owned = await this.pushOwner.acquire(() => {
+        void this.restoreEnrolledListener().catch(e => console.error('Verdant push restore:', String(e)));
+      });
+      if (!owned || generation !== this.generation) {
+        return { connected: false, channelReady: false, otherLocalOwner: !owned };
+      }
+      return this.connectOwnedAutopush(opts, generation);
+    };
+    const attempt = start();
+    this.startPending = attempt;
+    try { return await attempt; }
+    finally { if (this.startPending === attempt) this.startPending = undefined; }
+  }
+
   /**
    * Starts the in-process Mozilla Autopush WebSocket listener using Studio's `pushEngine.listen`
    * (45s `{}` keepalive pings, RFC 8291 decryption, idempotent CIDv1 inbox acceptance).
    */
-  async startAutopushListener(opts?: {
+  private async connectOwnedAutopush(opts: {
     readonly wsUrl?: string;
     readonly rotate?: boolean;
-  }): Promise<{ readonly connected: boolean; readonly channelReady: boolean; readonly uaid?: string }> {
+  } | undefined, generation: number): Promise<{ readonly connected: boolean; readonly channelReady: boolean; readonly uaid?: string }> {
     const wsUrl = opts?.wsUrl ?? 'wss://push.services.mozilla.com/';
     if (this.autopushStop && !opts?.rotate) {
       const st = await this.loadOrCreateAutopushState(false);
       return { connected: this.autopushConnected, channelReady: Boolean(st.endpoint), uaid: st.uaid };
     }
-    this.stopAutopushListener();
+    this.stopOwnedConnection();
 
+    await this.replayStoredDirectMessages();
     const stored = await this.loadOrCreateAutopushState(Boolean(opts?.rotate));
     const uaSk = await pushEngine.p256Private(stored.uaJwk);
     const uaPk = pushEngine.unb64u(stored.uaPkB64u);
@@ -1133,6 +1281,7 @@ export class VerdantMcpStudioAdapter {
 
     const keys = await this.ensureDerivedPushKeys();
     const vapidPubB64u = pushEngine.b64u(keys.vapidPk);
+    if (generation !== this.generation) return { connected: false, channelReady: false };
 
     return new Promise((resolve) => {
       let settled = false;
@@ -1227,28 +1376,7 @@ export class VerdantMcpStudioAdapter {
             done({ connected: true, channelReady: Boolean(stored.endpoint), uaid: stored.uaid });
           }
         },
-        onBlock: async ({ block }: { cid: string; block: Uint8Array }) => {
-          await this.acceptInboxBlock(block);
-          try {
-            const parsed = JSON.parse(new TextDecoder().decode(block)) as {
-              schema?: string;
-              type?: string;
-              sealedChat?: SealedChatEnvelopePayload;
-            };
-            const sealed =
-              parsed?.schema === ENCRYPTED_CHAT_SCHEMA
-                ? (parsed as unknown as SealedChatEnvelopePayload)
-                : parsed?.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA
-                  ? parsed.sealedChat
-                  : null;
-            if (sealed && this.host.onEncryptedChatReceived) {
-              const inner = await this.tryOpenEncryptedChat(sealed);
-              if (inner) await this.host.onEncryptedChatReceived(inner);
-            }
-          } catch {
-            // Non-JSON or binary block (capsule/chunk) — already accepted into push inbox
-          }
-        },
+        onBlock: async ({ block }: { block: Uint8Array }) => this.receivePushBlock(block),
       }) as { stop: () => void };
 
       this.autopushStop = () => {
@@ -1264,6 +1392,12 @@ export class VerdantMcpStudioAdapter {
   }
 
   stopAutopushListener(): void {
+    this.generation++;
+    this.stopOwnedConnection();
+    this.pushOwner.close();
+  }
+
+  private stopOwnedConnection(): void {
     if (this.autopushStop) {
       this.autopushStop();
       this.autopushStop = null;
@@ -1457,6 +1591,7 @@ export class VerdantMcpStudioAdapter {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.stopAutopushListener();
   }
 }

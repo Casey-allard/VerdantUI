@@ -81,6 +81,14 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
+import {
+  localPushUrl,
+  openPairedEvent,
+  pairedThread,
+  postPairedChat,
+  sendAlongsidePairedChat,
+  type PairedPushRoute,
+} from '../src/engine/verdantPairedChatPush';
 import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 import {
   CATALOG_PIN_SPEC,
@@ -155,7 +163,7 @@ import {
   writeJsonAtomic,
 } from './verdant-mcp-studio-adapter';
 import { isEntryModule } from './entry-module';
-import { parseReleaseDigest, uiReleaseDigestOf } from './verdant-mcp-release';
+import { parseReleaseDigest, uiReleaseDigestOf, verifyOwnerGrant } from './verdant-mcp-release';
 import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
 import { IngressBudget } from '../src/engine/verdantObserverOps';
 import {
@@ -171,30 +179,13 @@ import {
   foldSpaceProposals,
 } from '../src/engine/verdantSpaceProposals';
 import {
-  PART_SEAL_SCHEMA,
-  STEWARD_BOOTSTRAP_SCHEMA,
-  STEWARD_ENROLLMENT_SCHEMA,
-  STEWARD_GRANT_SCHEMA,
-  STEWARD_THRESHOLD_SCHEMA,
+  isStewardGovernanceEvent,
   foldStewardship,
   mayAct,
   signedByKeys,
   stewardsOf,
   type StewardshipState,
 } from '../src/engine/verdantStewardship';
-
-const GOVERNANCE_EVENT_SCHEMAS = new Set<string>([
-  STEWARD_BOOTSTRAP_SCHEMA,
-  STEWARD_ENROLLMENT_SCHEMA,
-  STEWARD_GRANT_SCHEMA,
-  STEWARD_THRESHOLD_SCHEMA,
-  PART_SEAL_SCHEMA,
-]);
-
-function isStewardGovernanceEvent(ev: { readonly data?: Readonly<Record<string, unknown>> }): boolean {
-  const schema = ev.data?.schema;
-  return typeof schema === 'string' && GOVERNANCE_EVENT_SCHEMAS.has(schema);
-}
 
 /** The steward context whose 'maintain' grant authorizes gated Studio-lane writes to main. */
 const STUDIO_STEWARD_CONTEXT = 'verdant-studio';
@@ -702,6 +693,10 @@ export class NativeFileDirectRecipientClaimStore extends MemoryDirectRecipientCl
   }
 
   override async loadClaim(eventId: string, recipientPrismId: string): Promise<DirectRecipientClaimState | null> {
+    return this.readClaim(eventId, recipientPrismId);
+  }
+
+  readClaim(eventId: string, recipientPrismId: string): DirectRecipientClaimState | null {
     const p = join(this.claimsDir, `${this.fileStem(eventId, recipientPrismId)}.json`);
     if (!existsSync(p)) return null;
     try {
@@ -1466,6 +1461,93 @@ export const VERDANT_MCP_TOOLS = [
 ] as const;
 
 export class VerdantMcpRuntime {
+  private pairedPush: { route: PairedPushRoute; active(): boolean; close(): Promise<void> } | null =
+    null;
+
+  async startPairedChatPush(
+    threadId: string,
+    port: string,
+    browserOrigin = 'https://afflom.github.io',
+    guestPrismIds: readonly string[] = process.env.VERDANT_CHAT_PUSH_GUESTS?.split(',').filter(Boolean) ?? [],
+  ): Promise<void> {
+    if (this.pairedPush) return;
+    if (
+      browserOrigin !== 'https://afflom.github.io' &&
+      !/^http:\/\/127\.0\.0\.1:\d+$/.test(browserOrigin)
+    )
+      throw new Error('Expected the hosted origin or a loopback development origin');
+    const identity = await this.ensureInitialized();
+    const readGrant = () =>
+      JSON.parse(
+        readFileSync(join(this.dataDir, 'helper-authorization.json'), 'utf8'),
+      ) as SignedHelperAuthorization;
+    const pending = JSON.parse(readFileSync(join(this.dataDir, 'pending-helper-join.json'), 'utf8'));
+    const grant = readGrant();
+    const checked = await verifyHelperAuthorization({
+      authz: grant,
+      expectedOwnerKey: pending.ownerPublicKeyJwk,
+      expectedHelperPrismId: identity.prismId,
+      revokedPrismIds: this.getRevokedHelperPrismIds(),
+    });
+    if (
+      !checked.ok ||
+      !grant.scopes.includes('chat') ||
+      grant.inviteId !== pending.inviteId ||
+      grant.ownerPrismId !== pending.ownerPrismId ||
+      grant.helperPrismId !== pending.helperPrismId ||
+      p256KeyThumbprint(grant.helperPublicKeyJwk) !== p256KeyThumbprint(identity.publicKeyJwk)
+    )
+      throw new Error('A matching signed helper chat grant is required');
+    const route = { url: localPushUrl(port), threadId, grant, guestPrismIds };
+    const active = () => {
+      try {
+        return (
+          readGrant().digest === grant.digest &&
+          !this.getRevokedHelperPrismIds().has(grant.helperPrismId) &&
+          pairedThread(
+            this.readThreads().find((t) => t.id === threadId),
+            route,
+          )
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!active()) throw new Error('Chat participants do not match the approved helper and selected guests');
+    const { startPairedPushPeer } = await import('./verdant-paired-push-peer');
+    const peer = await startPairedPushPeer({
+      route,
+      identity,
+      directory: this.dataDir,
+      active,
+      browserOrigin,
+      displayed: (eventId, at) => {
+        this.emitResourceUpdated('verdant://thread/' + threadId, {
+          delivery: 'displayed',
+          eventId,
+          at,
+        });
+      },
+      acceptOwner: async (envelope) => {
+        const event = await openPairedEvent(
+          envelope,
+          route,
+          grant.ownerPrismId,
+          this.readThread(threadId),
+          (sealed) => this.getStudioAdapter().tryOpenEncryptedChat(sealed),
+        );
+        if (!active()) throw new Error('Chat authorization changed');
+        this.appendThreadEvent(threadId, event);
+      },
+    });
+    this.pairedPush = { route, active, close: peer.close };
+  }
+
+  async stopPairedChatPush(): Promise<void> {
+    const peer = this.pairedPush;
+    this.pairedPush = null;
+    await peer?.close();
+  }
   readonly cwd: string;
   readonly dataDir: string;
   readonly custodyDir: string;
@@ -1628,7 +1710,7 @@ export class VerdantMcpRuntime {
             bytes: blockBytes,
             urgency: 'high',
           })) as { transport?: string; accepted?: number; blocks?: number; status?: number };
-          const accepted = sendRes.transport === 'accepted' || (typeof sendRes.accepted === 'number' && sendRes.accepted > 0);
+          const accepted = sendRes.transport === 'accepted' || (typeof sendRes.blocks === 'number' && sendRes.blocks > 0 && sendRes.accepted === sendRes.blocks);
           return {
             delivered: false,
             transportAccepted: accepted,
@@ -2082,6 +2164,7 @@ export class VerdantMcpRuntime {
   }
 
   dispose(): void {
+    void this.stopPairedChatPush();
     if (this.subscriptionTimer) {
       clearInterval(this.subscriptionTimer);
       this.subscriptionTimer = null;
@@ -2266,7 +2349,28 @@ export class VerdantMcpRuntime {
     if (!existsSync(this.outboxPath)) return [];
     try {
       const parsed = JSON.parse(readFileSync(this.outboxPath, 'utf8')) as McpDurableOutboxEntry[];
-      return Array.isArray(parsed) ? parsed : [];
+      if (!Array.isArray(parsed)) return [];
+      const store = this.directClaimStore;
+      if (!(store instanceof NativeFileDirectRecipientClaimStore)) return parsed;
+      // A different MCP process may settle the receipt while this writer is still publishing the mailbox.
+      // Fenced verified claims remain authoritative even if a stale outbox snapshot is subsequently written.
+      return parsed.flatMap(entry => {
+        if (!entry.sealedChat || !entry.pendingRecipients?.length) return [entry];
+        let receipts: Record<string, McpOutboxReceipt> | undefined;
+        let sealedHash: string | undefined;
+        for (const pid of entry.pendingRecipients) {
+          const receipt = store.readClaim(entry.idempotencyKey, pid)?.verifiedReceipt;
+          if (!receipt || receipt.eventId !== entry.idempotencyKey || receipt.threadId !== entry.threadId ||
+              receipt.recipientPrismId !== pid || !entry.originalAudience.includes(pid)) continue;
+          sealedHash ??= createHash('sha256').update(canonicalJson({type: ENCRYPTED_CHAT_SCHEMA, sealedChat: entry.sealedChat})).digest('hex');
+          if (receipt.sealedHash !== sealedHash) continue;
+          (receipts ??= {...entry.receipts})[pid] = {at: receipt.issuedAt, via: 'direct-receipt'};
+        }
+        if (!receipts) return [entry];
+        const pendingRecipients = entry.intendedRecipients.filter(pid => !receipts[pid]);
+        if (!pendingRecipients.length && entry.publicationState === 'committed' && !entry.waitingForKeys.length) return [];
+        return [{...entry, receipts, pendingRecipients}];
+      });
     } catch {
       return [];
     }
@@ -3157,6 +3261,7 @@ export class VerdantMcpRuntime {
     threadId: string,
     inner: Readonly<Record<string, unknown>>,
     existing?: McpDurableOutboxEntry,
+    onSealed?: (sealed: SealedChatEnvelopePayload) => void,
   ): Promise<
     | { readonly state: 'sealed'; readonly committedWriterUrl?: string; readonly committedSeq?: number }
     | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }
@@ -3249,6 +3354,7 @@ export class VerdantMcpRuntime {
         at: existing?.at ?? new Date().toISOString(),
       };
       this.upsertOutboxEntry(workingEntry);
+      onSealed?.(sealed);
 
       // Parallel independent evaluation: mailbox publication/reconciliation + directRecipient dispatch!
       let pubRes: Awaited<ReturnType<VerdantMcpRuntime['publishRelayPayloadToPublicIpns']>> | null = null;
@@ -3430,7 +3536,7 @@ export class VerdantMcpRuntime {
   }
 
   private lastDelivery:
-    | { readonly state: 'sealed'; readonly committedWriterUrl?: string; readonly committedSeq?: number }
+    | { readonly state: 'sealed'; readonly push?: 'stored'; readonly committedWriterUrl?: string; readonly committedSeq?: number }
     | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }
     | { readonly state: 'queued'; readonly waitingForKeys: readonly string[]; readonly pendingRecipients?: readonly string[]; readonly failure?: TransportFailureDetail }
     | null = null;
@@ -3439,10 +3545,20 @@ export class VerdantMcpRuntime {
     id: PrismInstanceIdentity,
     event: UniversalThreadEvent,
   ): Promise<void> {
-    this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, {
-      type: 'verdant/thread-event/1',
-      event,
-    });
+    const inner = { type: 'verdant/thread-event/1', event };
+    const route = this.pairedPush;
+    if (event.kind !== 'message' || route?.route.threadId !== event.threadId || !route.active()) {
+      this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, inner);
+      return;
+    }
+    this.lastDelivery = await sendAlongsidePairedChat<NonNullable<VerdantMcpRuntime['lastDelivery']>>(
+      (onSealed) => this.publishThreadPayloadSealed(id, event.threadId, inner, undefined, onSealed),
+      async (sealed) => {
+        if (!route.active()) throw new Error('Chat authorization changed');
+        await postPairedChat(route.route, id, sealed, event.id);
+        return { state: 'sealed', push: 'stored' };
+      },
+    );
   }
 
   /** Mailboxes of the other participants in threads this node is a member of. */
@@ -4156,6 +4272,12 @@ export class VerdantMcpRuntime {
       body: params.body.trim(),
       ...(params.data ? { data: params.data } : {}),
     };
+    // Encrypted transport preserves the signed inner event. Apply the browser's
+    // key-order rule to those exact fields before this event enters local history.
+    const conflict = keyOrderConflict(unsigned);
+    if (conflict) {
+      throw new Error(`refused ERR_KEY_ORDER: locale-ambiguous key pair (${conflict[0]}, ${conflict[1]})`);
+    }
     const digest = blake3Digest(canonicalJson(unsigned));
     const signatureHex = await signBytesEcdsa(id, te.encode(canonicalJson({ ...unsigned, digest })));
     const event: UniversalThreadEvent = {
@@ -4176,7 +4298,7 @@ export class VerdantMcpRuntime {
     ) {
       await this.publishThreadGovernanceSnapshot(thread.id).catch(() => undefined);
     }
-    if (this.streamState?.doc.syncTopic) {
+    if (this.streamState?.doc.syncTopic && this.pairedPush?.route.threadId !== thread.id) {
       const relayUrl = this.streamState.doc.stitchRelay ?? '';
       const isRetiredNtfy =
         !this.customRelayInjected &&
@@ -4677,6 +4799,7 @@ export class VerdantMcpRuntime {
         dataDir: this.dataDir,
         custodyDir: this.custodyDir,
         fetchImpl: this.fetchImpl,
+        withPushOwnerLock: (fn) => this.reservationStore.runLocked("push-listener-ownership", fn),
         getIdentity: () => this.ensureInitialized(),
         getLocalIpnsName: async () => this.getLocalMailboxIpnsName(),
         isAuthorizedPeerKey: async (peer, signedBy) => {
@@ -4696,6 +4819,20 @@ export class VerdantMcpRuntime {
             { unlinkPrev: opts?.unlinkPrev, payloadKind: 'catalog-pin' },
           );
         },
+        getThreadAudience: threadId => this.readThread(threadId)?.participants.map(p => p.prismId),
+        onDirectReceipt: async receipt => {
+          if (typeof receipt.eventId !== 'string' || !isSafeThreadId(receipt.threadId) ||
+              typeof receipt.recipientPrismId !== 'string' || !receipt.publicKeyJwk ||
+              this.getRevokedHelperPrismIds().has(receipt.recipientPrismId)) return;
+          const expected = this.getStudioAdapter().readPeerProfiles()[receipt.recipientPrismId]?.publicKeyJwk;
+          if (!expected || p256KeyThumbprint(expected) !== p256KeyThumbprint(receipt.publicKeyJwk)) return;
+          if (!prismIdMatchesP256KeySync(receipt.recipientPrismId, expected)) {
+            const prior = this.readThreadEvents(receipt.threadId).find(e => e.senderPrismId === receipt.recipientPrismId);
+            if (!prior || p256KeyThumbprint(prior.publicKeyJwk) !== p256KeyThumbprint(expected)) return;
+          }
+          await this.settleDirectDeliveryReceipt({idempotencyKeyOrOutboxId: receipt.eventId, recipientPrismId: receipt.recipientPrismId,
+            receipt, expectedPublicKeyJwk: expected});
+        },
         getThreadEvents: (threadId) => {
           const thread = this.readThread(threadId);
           if (!thread) return null;
@@ -4705,7 +4842,7 @@ export class VerdantMcpRuntime {
         onForgeJobEnqueued: (job) => {
           this.studioAdapter?.launchBackgroundQueueExecutor(job);
         },
-        onEncryptedChatReceived: async (inner) => {
+        onEncryptedChatReceived: async (inner, direct) => {
           const msg = inner as {
             type?: string;
             thread?: UniversalThreadRecord;
@@ -4740,13 +4877,24 @@ export class VerdantMcpRuntime {
             }
           } else if (msg.type === 'verdant/thread-event/1' && msg.event?.threadId && isSafeThreadId(msg.event.threadId)) {
             const threadRec = this.readThread(msg.event.threadId) ?? undefined;
+            const pinnedKeys = new Map<string, string>();
+            if (direct) {
+              const self = await this.ensureInitialized();
+              if (!threadRec || !this.isThreadMember(threadRec, self.prismId) ||
+                  this.getRevokedHelperPrismIds().has(msg.event.senderPrismId)) return;
+              const prior = this.readThreadEvents(msg.event.threadId).find(e => e.senderPrismId === msg.event!.senderPrismId);
+              const pin = p256KeyThumbprint(prior?.publicKeyJwk);
+              if (pin) pinnedKeys.set(msg.event.senderPrismId, pin);
+              else if (!/^prism:(?:[a-z0-9-]+-)?[0-9a-f]{8}$/i.test(msg.event.senderPrismId)) return;
+            }
             const verdict = await verifyStitchThreadEvent({
               event: msg.event,
               thread: threadRec,
-              pinnedKeys: new Map(),
+              pinnedKeys,
             });
             if (verdict.ok) {
               this.appendThreadEvent(msg.event.threadId, msg.event);
+              return true;
             }
           }
         },
@@ -5307,9 +5455,25 @@ export class VerdantMcpRuntime {
       );
     }
 
-    // The steward's signed event ships with the release.
-    const grantFile = join(this.dataDir, 'release-grant.json');
-    writeFileSync(grantFile, `${JSON.stringify(sigEvent)}\n`);
+    // Governance signs the proposal revision; an independent pinned-owner grant binds the
+    // runtime bytes for fresh shim installations. Neither signature substitutes for the other.
+    if (!parsedExpected?.mcpSha256) {
+      throw new Error('refused ERR_UNSIGNED_RELEASE: build the runtime with npm run build:pages before requesting an owner grant');
+    }
+    const candidates = this.readThreads().flatMap((t) => this.readThreadEvents(t.id))
+      .filter((e) => e.data?.decision === 'grant' && e.data?.proposalDigest === expectedDigest);
+    let runtimeGrant: UniversalThreadEvent | undefined;
+    for (const candidate of candidates) {
+      if ((await verifyOwnerGrant(candidate, this.owners, expectedDigest)).ok) {
+        runtimeGrant = candidate;
+        break;
+      }
+    }
+    if (!runtimeGrant) {
+      throw new Error(`refused ERR_UNSIGNED_RELEASE: a pinned release owner must sign an approval or decision with decision=grant and proposalDigest=${expectedDigest}`);
+    }
+    const grantFile = join(this.dataDir, `release-grant-${runtimeGrant.id}.json`);
+    writeFileSync(grantFile, JSON.stringify(runtimeGrant) + '\n');
     const stage = params.stage === 'canary' ? 'canary' : 'production';
     const includeGitHubMirror = params.includeGitHubMirror !== false;
     const dryRun = params.dryRun === true;
@@ -5329,9 +5493,8 @@ export class VerdantMcpRuntime {
       ...(dryRun ? ['--dry-run'] : []),
       '--expect-commit',
       this.gitOut(['rev-parse', 'HEAD']),
-      ...(parseReleaseDigest(expectedDigest)?.mcpSha256
-        ? ['--expect-mcp-sha256', parseReleaseDigest(expectedDigest)!.mcpSha256!]
-        : []),
+      '--expect-mcp-sha256',
+      parsedExpected.mcpSha256,
       '--grant-file',
       grantFile,
     ];
@@ -5909,6 +6072,12 @@ export class VerdantMcpRuntime {
     }
     if (method === 'initialize') {
       await this.ensureInitialized();
+      void this.getStudioAdapter().restoreEnrolledListener().catch(e => console.error('Verdant push restore:', String(e)));
+      if (process.env.VERDANT_CHAT_PUSH_THREAD && process.env.VERDANT_CHAT_PUSH_PORT)
+        await this.startPairedChatPush(
+          process.env.VERDANT_CHAT_PUSH_THREAD,
+          process.env.VERDANT_CHAT_PUSH_PORT,
+        );
       const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']);
       const requestedVersion =
         typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion.trim() : '';
@@ -5921,6 +6090,13 @@ export class VerdantMcpRuntime {
         result: {
           protocolVersion,
           capabilities: {
+            ...(this.pairedPush
+              ? {
+                  experimental: {
+                    'verdant/paired-chat-push': { threadId: this.pairedPush.route.threadId },
+                  },
+                }
+              : {}),
             tools: { listChanged: false },
             resources: { subscribe: true, listChanged: true },
             logging: {},

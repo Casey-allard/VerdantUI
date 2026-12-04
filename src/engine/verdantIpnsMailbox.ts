@@ -19,6 +19,7 @@
 import { CHUNK, walkChunk } from '../generated/studio/history-walk.mjs';
 import { verifyEnvelope as studioVerifyEnvelope } from '../generated/studio/history-envelope.mjs';
 import type { PrismInstanceIdentity } from './stitchKernelCustody';
+import { commitVerifiedMailboxHead, readVerifiedMailboxHead } from './verdantVerifiedMailboxHead';
 import {
   createSignedEnvelopeV2,
   keyOrderConflict,
@@ -214,16 +215,19 @@ export interface RelayPayloadRef {
  * immutable and verified by its own key, so a failed read is retried once under a fresh cache key.
  */
 export async function fetchPartRecord(
-  routingBase: string,
+  route: string | IpnsReadGateway,
   ipnsName: string,
   fetchImpl: typeof fetch,
   via: string = IPNS_READ_VIA_BROWSER,
   nowMs: number = Date.now(),
 ): Promise<Uint8Array | null> {
+  const routingBase = (typeof route === 'string' ? route : route.url).replace(/\/+$/, '');
   if (isGatewayRateLimited(routingBase, nowMs)) {
     return null;
   }
-  const plain = ipnsRecordReadUrl(routingBase, ipnsName, via);
+  const plain = typeof route !== 'string' && route.kind === 'trustless-gateway'
+    ? `${routingBase}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`
+    : ipnsRecordReadUrl(routingBase, ipnsName, via);
   for (const url of [plain, `${plain}&r=${nowMs.toString(36)}`]) {
     try {
       const res = await fetchImpl(url, {
@@ -247,19 +251,24 @@ export async function fetchPartRecord(
 
 /** Reads and verifies kappa-addressed parts (each part's size and sha256, then the whole). */
 export async function readVerifiedParts(
-  routingUrl: string,
+  routingUrl: string | readonly IpnsReadGateway[],
   ref: { readonly sha256: string; readonly parts: readonly IpnsPartRef[] },
   fetchImpl: typeof fetch,
   via: string = IPNS_READ_VIA_BROWSER,
 ): Promise<Uint8Array | null> {
-  const base = routingUrl.replace(/\/+$/, '');
+  const routes = typeof routingUrl === 'string' ? [routingUrl] : routingUrl;
   const chunks: Uint8Array[] = [];
   for (const part of ref.parts) {
-    const bytes = await fetchPartRecord(base, part.ipns, fetchImpl, via);
-    if (!bytes) return null;
-    if (bytes.byteLength !== part.bytes) return null;
-    if ((await sha256HexBytes(bytes)) !== part.sha256) return null;
-    chunks.push(bytes);
+    let verified: Uint8Array | null = null;
+    for (const route of routes) {
+      const bytes = await fetchPartRecord(route, part.ipns, fetchImpl, via);
+      if (bytes && bytes.byteLength === part.bytes && (await sha256HexBytes(bytes)) === part.sha256) {
+        verified = bytes;
+        break;
+      }
+    }
+    if (!verified) return null;
+    chunks.push(verified);
   }
   const whole = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
   let off = 0;
@@ -842,9 +851,13 @@ export class VerdantIpnsMailboxClient {
   }
 
   /** Retries every kept envelope; returns those that now resolve (each once) and keeps the rest. */
-  async retryUnresolvedRelayPayloads<T = unknown>(): Promise<Array<{ envelope: VerdantEnvelopeV2; relayPayload: T }>> {
+  async retryUnresolvedRelayPayloads<T = unknown>(alreadyArchived?: (envelope: VerdantEnvelopeV2) => Promise<boolean>): Promise<Array<{ envelope: VerdantEnvelopeV2; relayPayload: T }>> {
     const out: Array<{ envelope: VerdantEnvelopeV2; relayPayload: T }> = [];
     for (const [digest, envelope] of [...this.unresolvedRelay]) {
+      if (alreadyArchived && await alreadyArchived(envelope)) {
+        this.unresolvedRelay.delete(digest);
+        continue;
+      }
       const relayPayload = await this.resolveRelayPayload<T>(envelope);
       if (relayPayload !== undefined) {
         this.unresolvedRelay.delete(digest);
@@ -1208,26 +1221,18 @@ export class VerdantIpnsMailboxClient {
     // Walk verified `prev` links to see if the target committed and was already superseded
     let cursorPrev = (headEnv.payload as { prev?: IpnsPrevLocator } | undefined)?.prev;
     const hops = Math.max(1, params.maxPrevHops ?? 16);
-    const readBase = race.winner.gatewayUrl;
+    // The head race already excludes divergent/lower heads. Look for each verified part at
+    // gateways that confirmed this exact highest-sequence head, fastest first.
+    const routesByUrl = new Map(gateways.map((g) => [g.url.replace(/\/+$/, ''), g]));
+    const confirmedRoutes = race.winner.confirmingGateways.flatMap((url) => {
+      const route = routesByUrl.get(url);
+      return route ? [route] : [];
+    });
     let earliestVerifiedSeq = headSeq;
     let reachedPrevExhaustion = !cursorPrev;
     for (let i = 0; i < hops && cursorPrev; i++) {
-      if (cursorPrev.id === params.envelopeId || cursorPrev.digest === params.envelopeDigest) {
-        return {
-          status: 'committed',
-          headSeq,
-          headEnvelopeId: headEnv.id,
-          headEnvelopeDigest: headEnv.digest,
-          headEnvelopeJson: headEnvJson,
-          matchedAtSeq: cursorPrev.seq,
-          completeHistoryVerified: !hasGatewayCoverageGap,
-          reservedRecordSuperseded: false,
-          hasGatewayCoverageGap,
-          conflictAtHighestSequence: false,
-        };
-      }
       const prevBytes = await readVerifiedParts(
-        readBase,
+        confirmedRoutes,
         cursorPrev,
         this.fetchImpl,
         this.via,
@@ -1248,7 +1253,8 @@ export class VerdantIpnsMailboxClient {
       try {
         const prevEnv = JSON.parse(td.decode(prevBytes)) as VerdantEnvelopeV2;
         const pv = await verifyEnvelopeV2(prevEnv);
-        if (!pv.ok) {
+        if (!pv.ok || prevEnv.id !== cursorPrev.id || prevEnv.digest !== cursorPrev.digest ||
+            !Number.isSafeInteger(cursorPrev.seq) || cursorPrev.seq < 0 || cursorPrev.seq !== earliestVerifiedSeq - 1) {
           return {
             status: 'indeterminate',
             headSeq,
@@ -1820,7 +1826,14 @@ export class VerdantIpnsMailboxClient {
    */
   async pollPeerMailbox(
     peerIpnsName: string,
-    opts?: { readonly maxPrevDepth?: number },
+    opts?: {
+      readonly maxPrevDepth?: number;
+      /** Inspect just the verified live head without consuming the history walk's cursor or digest. */
+      readonly headOnly?: boolean;
+      /** Durably account for a signed incoming wrapper before moving any history cursor past it. */
+      readonly beforeMarkVerified?: (envelope: VerdantEnvelopeV2) => Promise<void>;
+      readonly onVerifiedEnvelope?: (envelope: VerdantEnvelopeV2) => Promise<void>;
+    },
   ): Promise<IpnsMailboxPollResult> {
     const seenDigests = this.seenDigestsByPeer.get(peerIpnsName) ?? new Set<string>();
     this.seenDigestsByPeer.set(peerIpnsName, seenDigests);
@@ -1830,9 +1843,12 @@ export class VerdantIpnsMailboxClient {
     let headEmbeddedBytes: Uint8Array | null = null;
     let headWinnerGatewayUrl: string | null = null;
 
-    if (this.readGateways && this.readGateways.length > 0) {
-      const cachedBytes = this.cachedHeadBytesByPeer.get(peerIpnsName);
-      const race = await raceGatewaysForNewestIpnsRecord(peerIpnsName, this.readGateways, {
+    const durable = Boolean(opts?.beforeMarkVerified);
+    if (this.readGateways?.length || durable) {
+      const durableHead = durable ? await readVerifiedMailboxHead(peerIpnsName) : null;
+      const cachedBytes = durableHead ?? this.cachedHeadBytesByPeer.get(peerIpnsName);
+      const routes = this.readGateways?.length ? this.readGateways : [{ url: this.routingUrl }];
+      const race = await raceGatewaysForNewestIpnsRecord(peerIpnsName, routes, {
         fetchImpl: this.fetchImpl,
         ...(cachedBytes ? { cached: { recordBytes: cachedBytes } } : {}),
       });
@@ -1840,6 +1856,9 @@ export class VerdantIpnsMailboxClient {
         refused.push(`${r.url}: ${r.reason}`);
       }
       if (race.conflictAtHighestSequence) {
+        if (durable) {
+          for (const record of race.conflictingRecords ?? []) await commitVerifiedMailboxHead(peerIpnsName, record);
+        }
         refused.push(`conflict at highest sequence (${race.conflictingValues.length} distinct values)`);
         return {
           ipnsName: peerIpnsName,
@@ -1858,9 +1877,21 @@ export class VerdantIpnsMailboxClient {
           refused: refused.length > 0 ? refused : ['no valid IPNS V2 record across gateways'],
         };
       }
-      this.cachedHeadBytesByPeer.set(peerIpnsName, race.winner.rawBytes);
-      headDec = race.winner.record;
-      headEmbeddedBytes = race.winner.record.embeddedBytes;
+      const retained = durable
+        ? await commitVerifiedMailboxHead(peerIpnsName, race.winner.rawBytes)
+        : { bytes: race.winner.rawBytes, conflict: false };
+      if (!retained.bytes || retained.conflict) {
+        refused.push(retained.conflict ? 'conflict at highest retained sequence' : 'no unexpired retained head');
+        return { ipnsName: peerIpnsName, headSeq: this.lastSeqByPeer.get(peerIpnsName) ?? 0, envelopes: [], recoveredFromPrev: 0, refused };
+      }
+      // A concurrently receiving tab may already have committed a newer, independently verified head.
+      headDec = retained.bytes === race.winner.rawBytes
+        ? race.winner.record : await verifyAndDecodeIpnsV2Record(peerIpnsName, retained.bytes);
+      if (!headDec.ok || !headDec.embeddedBytes) {
+        throw new Error('Refused unverified durable mailbox head.');
+      }
+      this.cachedHeadBytesByPeer.set(peerIpnsName, retained.bytes);
+      headEmbeddedBytes = headDec.embeddedBytes;
       headWinnerGatewayUrl = race.winner.source === 'gateway' ? race.winner.gatewayUrl : null;
     } else {
       const cooldownMs = getGatewayCooldownRemainingMs(this.routingUrl);
@@ -1970,11 +2001,19 @@ export class VerdantIpnsMailboxClient {
       if (seenDigests.has(v.envelope.digest)) {
         return null;
       }
-      seenDigests.add(v.envelope.digest);
+      await opts?.beforeMarkVerified?.(v.envelope);
+      if (!opts?.headOnly) seenDigests.add(v.envelope.digest);
       return v.envelope;
     };
 
     const headEnv = await ingestRaw(headEmbeddedBytes);
+    if (headEnv && opts?.onVerifiedEnvelope) {
+      // A failed optional display attempt must never interrupt archival verification or advance its cursor.
+      await opts.onVerifiedEnvelope(headEnv).catch(() => {});
+    }
+    if (opts?.headOnly) {
+      return { ipnsName: peerIpnsName, headSeq, envelopes: [], recoveredFromPrev: 0, refused };
+    }
     // Unbounded `prev` hash-chain walk via Studio's `walkChunk` (chunks of CHUNK=16, no 16-item cap!)
     const maxDepth =
       typeof opts?.maxPrevDepth === 'number' && Number.isFinite(opts.maxPrevDepth)
@@ -2008,16 +2047,25 @@ export class VerdantIpnsMailboxClient {
         ) => {
           for (const item of events) {
             if (!seenDigests.has(item.digest)) {
+              try {
+                await opts?.beforeMarkVerified?.(item.envelope);
+              } catch (error) {
+                // With durable staging, each walker step is one locator. Keep this precise failure for retry.
+                if (cursor) this.resumePrevByPeer.set(peerIpnsName, cursor);
+                throw error;
+              }
               seenDigests.add(item.digest);
               collected.push(item.envelope);
               recoveredFromPrev += 1;
+              if (opts?.onVerifiedEnvelope) await opts.onVerifiedEnvelope(item.envelope).catch(() => {});
             }
           }
           cursor = nextAt;
         },
       };
       while (cursor && remaining > 0) {
-        const stepChunk = Number.isFinite(remaining) ? Math.min(CHUNK, remaining) : CHUNK;
+        // Surface a verified predecessor before fetching the next, possibly unavailable, link.
+        const stepChunk = Math.min(opts?.onVerifiedEnvelope || opts?.beforeMarkVerified ? 1 : CHUNK, remaining);
         const res = (await walkChunk({
           mailbox: { id: peerIpnsName, resolveHead: async () => cursor },
           store: walkStore,
@@ -2033,13 +2081,18 @@ export class VerdantIpnsMailboxClient {
         }
         if (res.state === 'stop') break;
       }
+      // A bounded walk pauses at its next locator. Reaching the read budget is not chain exhaustion.
+      if (cursor && remaining === 0) {
+        walkComplete = false;
+        return cursor;
+      }
       return null;
     };
 
     if (headEnv) {
       collected.push(headEnv);
       const startPrev = (headEnv.payload as { prev?: IpnsPrevLocator })?.prev;
-      if (startPrev && startPrev.parts?.length && maxDepth > 0) {
+      if (startPrev && startPrev.parts?.length) {
         const failedAt = await walkFrom(startPrev);
         if (failedAt) this.resumePrevByPeer.set(peerIpnsName, failedAt);
       }
@@ -2055,7 +2108,7 @@ export class VerdantIpnsMailboxClient {
 
     if (refused.length > refusedBefore) walkComplete = false;
     if (headSeq > prevSeq && walkComplete) {
-      this.lastSeqByPeer.set(peerIpnsName, headSeq);
+      this.lastSeqByPeer.set(peerIpnsName, Math.max(headSeq, this.lastSeqByPeer.get(peerIpnsName) ?? 0));
     }
 
     // Deliver oldest -> newest

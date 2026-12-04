@@ -13,10 +13,11 @@
  *      outward to GitHub strictly as a reproducible mirror.
  */
 
-import { type LedgerGate, writeReleaseLedger } from './release-ledger';
+import { type LedgerGate, RELEASE_LEDGER_PATH, writeReleaseLedger } from './release-ledger';
 import { execSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { ObserverStreamBus } from '../src/engine/observerStreamBus';
 import { type SignedTransportRoute } from '../src/engine/verdantGatewayRegistry';
 import { parseLiveBundleManifest } from '../src/engine/verdantLiveUpdater';
@@ -36,7 +37,9 @@ import {
 } from '../src/engine/verdantReleaseDeployer';
 import { VerdantHoloHost } from '../src/host/verdantHoloHost';
 import { isEntryModule } from './entry-module';
-import { MCP_GRANT_PATH } from './verdant-mcp-release';
+import { MCP_BUNDLE_PATH, MCP_GRANT_PATH, uiReleaseDigestOf, type OwnerKey } from './verdant-mcp-release';
+import { resolveRelease } from './verdant-mcp-shim';
+import { RELEASE_STEWARD_KEYS } from '../src/engine/verdantIpnsMailbox';
 
 export interface MirrorGateStep {
   readonly name: string;
@@ -397,7 +400,42 @@ export async function judgeMirrorPublish(params: {
   return { ok: res.ok, refused: res.refused, verdict: res.raw };
 }
 
+// Exercise the fresh-install path before changing any release target. Start with an empty
+// cache so resolveRelease must hash the actual runtime file even when its hash was seen before.
+export async function verifyStagedMcpRelease(
+  dist: string, grantBytes: Uint8Array, version: string, commit: string,
+  owners: readonly OwnerKey[] = RELEASE_STEWARD_KEYS,
+): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'verdant-mirror-shim-'));
+  try {
+    const source = 'https://staged.invalid/';
+    const fetchFile: typeof fetch = async (input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin !== new URL(source).origin) throw new Error('unexpected staged release source');
+      const path = url.pathname.slice(1);
+      if (path === MCP_GRANT_PATH) return new Response(Uint8Array.from(grantBytes));
+      if (path !== 'live-bundle.json' && path !== MCP_BUNDLE_PATH) throw new Error('unexpected staged release path');
+      return new Response(Uint8Array.from(readFileSync(join(dist, path))));
+    };
+    const { runtime, refusals } = await resolveRelease({ sources: [source], owners, home, fetchImpl: fetchFile });
+    if (!runtime) throw new Error(`refused ERR_UNSIGNED_RELEASE: fresh MCP install refused: ${refusals.join(', ')}`);
+    const expected = uiReleaseDigestOf(version, commit, runtime.sha256);
+    if (runtime.digest !== expected) throw new Error(`refused ERR_GRANT_MISMATCH: runtime grant must name ${expected}`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 async function runCli(): Promise<void> {
+  const snapshot = mkdtempSync(join(tmpdir(), 'verdant-mirror-dist-'));
+  try {
+    await publishSnapshot(snapshot);
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true });
+  }
+}
+
+async function publishSnapshot(dist: string): Promise<void> {
   const argv = process.argv.slice(2);
   const cwd = process.cwd();
   const dryRun = argv.includes('--dry-run');
@@ -480,6 +518,28 @@ async function runCli(): Promise<void> {
     ? (requestedTargetsRaw.split(',').map((s) => s.trim()).filter(Boolean) as DeploymentTargetId[])
     : defaultTargets;
 
+  // A concurrent build may replace dist while targets are deploying. Verify and
+  // publish a private snapshot of the candidate, including the same frozen grant.
+  cpSync(join(cwd, 'dist'), dist, { recursive: true, dereference: true });
+  // The rebuilt MCP runtime must be byte-identical to the one the owner granted.
+  const expectMcp = argVal('--expect-mcp-sha256');
+  if (expectMcp) {
+    const lbJson = JSON.parse(readFileSync(join(dist, 'live-bundle.json'), 'utf8')) as {
+      mcp?: { sha256?: string };
+    };
+    if (lbJson.mcp?.sha256 !== expectMcp) {
+      throw new Error(`refused: built MCP runtime ${lbJson.mcp?.sha256 ?? 'none'} is not the granted ${expectMcp}`);
+    }
+  }
+  const grantFile = argVal('--grant-file');
+  const grantPath = grantFile ?? join(dist, MCP_GRANT_PATH);
+  if (!existsSync(grantPath)) {
+    throw new Error('refused ERR_UNSIGNED_RELEASE: supply --grant-file with a pinned owner grant over the built MCP runtime');
+  }
+  const grantBytes = readFileSync(grantPath);
+  await verifyStagedMcpRelease(dist, grantBytes, pkg.version, approvedCommit);
+  if (grantFile && !dryRun) writeFileSync(join(dist, MCP_GRANT_PATH), grantBytes);
+
   if (!dryRun) {
     const dirtyAfter = dirtyPaths(cwd);
     if (dirtyAfter.length > 0 && !onlyGeneratedDirty(dirtyAfter)) {
@@ -494,25 +554,9 @@ async function runCli(): Promise<void> {
     }
   }
 
-  // The rebuilt MCP runtime must be byte-identical to the one the owner granted.
-  const expectMcp = argVal('--expect-mcp-sha256');
-  if (expectMcp) {
-    const lbJson = JSON.parse(readFileSync(join(cwd, 'dist', 'live-bundle.json'), 'utf8')) as {
-      mcp?: { sha256?: string };
-    };
-    if (lbJson.mcp?.sha256 !== expectMcp) {
-      throw new Error(`refused: built MCP runtime ${lbJson.mcp?.sha256 ?? 'none'} is not the granted ${expectMcp}`);
-    }
-  }
-  const grantFile = argVal('--grant-file');
-  if (grantFile && !dryRun) {
-    mkdirSync(join(cwd, 'dist', 'mcp'), { recursive: true });
-    cpSync(grantFile, join(cwd, 'dist', MCP_GRANT_PATH));
-  }
-
   const commit = execSync('git rev-parse HEAD', { cwd, encoding: 'utf8' }).trim();
-  const liveBundlePath = join(cwd, 'dist', 'live-bundle.json');
-  const frameCidPath = join(cwd, 'dist', 'verdant-frame-cid.json');
+  const liveBundlePath = join(dist, 'live-bundle.json');
+  const frameCidPath = join(dist, 'verdant-frame-cid.json');
   const bundle = existsSync(liveBundlePath)
     ? parseLiveBundleManifest(JSON.parse(readFileSync(liveBundlePath, 'utf8')))
     : null;
@@ -550,6 +594,11 @@ async function runCli(): Promise<void> {
     return;
   }
 
+  // Keep the local release output usable by the ordinary peer host too. Verify
+  // its generation before updating its two release files; mirror targets use the snapshot.
+  const output = join(cwd, 'dist');
+  await verifyStagedMcpRelease(output, grantBytes, pkg.version, approvedCommit);
+
   const releasesDir = join(cwd, '.verdant', 'releases');
   mkdirSync(releasesDir, { recursive: true });
   const pinId = releasePin?.pinId ?? `vrel-${commit.slice(0, 12)}`;
@@ -565,9 +614,13 @@ async function runCli(): Promise<void> {
     };
     writeFileSync(join(releasesDir, `${pinId}.json`), `${JSON.stringify(record, null, 2)}\n`);
   }
-  if (grantFile) cpSync(grantFile, join(releasesDir, `${pinId}-grant.json`));
+  writeFileSync(join(releasesDir, `${pinId}-grant.json`), grantBytes);
   // Earlier releases carry their final target states; this one is still being published.
-  writeReleaseLedger(releasesDir, join(cwd, 'dist'));
+  writeReleaseLedger(releasesDir, dist);
+  writeFileSync(join(output, MCP_GRANT_PATH), grantBytes);
+  mkdirSync(join(output, 'releases'), { recursive: true });
+  cpSync(join(dist, RELEASE_LEDGER_PATH), join(output, RELEASE_LEDGER_PATH));
+
 
   const receipts: DeploymentTargetReceipt[] = [];
   const pushReceipt = (
@@ -592,7 +645,6 @@ async function runCli(): Promise<void> {
     if (target === 'github-mirror') {
       try {
         console.log(`verdant-release: deploying verified dist directly to main /docs (zero GitHub Actions workflows)...`);
-        const distDir = join(cwd, 'dist');
         const docsDir = join(cwd, 'docs');
         mkdirSync(docsDir, { recursive: true });
         // Clear previous static bundle outputs in docs/ while preserving generated governance markdown docs (*.md)
@@ -601,9 +653,9 @@ async function runCli(): Promise<void> {
           rmSync(join(docsDir, entry), { recursive: true, force: true });
         }
         // Copy verified dist/ into docs/ (skipping Vite build metadata dir `.vite`)
-        for (const entry of readdirSync(distDir)) {
+        for (const entry of readdirSync(dist)) {
           if (entry === '.vite') continue;
-          cpSync(join(distDir, entry), join(docsDir, entry), { recursive: true });
+          cpSync(join(dist, entry), join(docsDir, entry), { recursive: true });
         }
         writeFileSync(join(docsDir, '.nojekyll'), '');
         execSync('git add docs', { cwd, stdio: 'inherit' });

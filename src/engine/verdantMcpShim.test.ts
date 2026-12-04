@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { blake3 as studioBlake3, jcs as studioJcs } from '../generated/studio/history-envelope.mjs';
 import { McpSessionProxy, resolveRelease } from '../../scripts/verdant-mcp-shim';
+import { verifyStagedMcpRelease } from '../../scripts/mirror-publish';
 import { buildMcpBundle } from '../../scripts/build-mcp-bundle';
 import {
   MCP_BUNDLE_PATH,
@@ -93,6 +94,37 @@ function fetchFrom(files: () => Map<string, Uint8Array>): typeof fetch {
 }
 
 describe('verdant-mcp shim', () => {
+  it('prevents staging a mirror a fresh shim cannot install, and binds the exact approved commit', async () => {
+    const dist = mkdtempSync(join(tmpdir(), 'verdant-mirror-'));
+    try {
+      mkdirSync(join(dist, 'mcp'));
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
+      const owner: OwnerKey = { publicKeyXY: [jwk.x!, jwk.y!] };
+      const version = '0.18.31';
+      const commit = 'a'.repeat(40);
+      const files = await release(keys, owner, version, stubRuntime(version));
+      for (const [name, data] of files) writeFileSync(join(dist, name), data);
+      const grant = files.get(MCP_GRANT_PATH)!;
+      const check = (candidate = grant) => verifyStagedMcpRelease(dist, candidate, version, commit, [owner]);
+      await check();
+      const spaceSignature = { schema: 'verdant/thread-event/1', kind: 'frame-update', data: {
+        schema: 'verdant-ui/space-proposal-signature/1', revisionDigest: 'blake3:revision',
+      } };
+      await assert.rejects(check(te.encode(JSON.stringify(spaceSignature))), /grant names no MCP runtime/);
+      await assert.rejects(verifyStagedMcpRelease(dist, grant, version, commit, []), /release steward key/);
+      await assert.rejects(verifyStagedMcpRelease(dist, grant, version, 'b'.repeat(40), [owner]), /ERR_GRANT_MISMATCH/);
+      const altered = JSON.parse(new TextDecoder().decode(grant));
+      altered.signatureHex = '0'.repeat(128);
+      await assert.rejects(check(te.encode(JSON.stringify(altered))), /invalid signature/);
+      writeFileSync(join(dist, MCP_BUNDLE_PATH), stubRuntime('unexpected'));
+      await assert.rejects(check(), /runtime bytes do not match/);
+      assert.deepEqual(readFileSync(join(dist, MCP_GRANT_PATH)), Buffer.from(grant));
+    } finally {
+      rmSync(dist, { recursive: true, force: true });
+    }
+  });
+
   it('runs only a runtime whose sha256 the pinned owner granted', async () => {
     const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
     const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);

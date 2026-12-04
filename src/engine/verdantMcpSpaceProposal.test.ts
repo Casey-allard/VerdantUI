@@ -1,12 +1,74 @@
 /** The MCP's verdant_space_proposal tool writes signed Space proposal steps that fold correctly. */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { VerdantMcpRuntime } from '../../scripts/verdant-mcp-server';
+import { verifyStitchThreadEvent } from './verdantStitchSync';
+import { VerdantMcpRuntime, type UniversalThreadEvent } from '../../scripts/verdant-mcp-server';
 
 describe('MCP verdant_space_proposal', () => {
+  it('preflights the browser key-order language before signing or announcing thread and proposal events', async (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'verdant-wire-preflight-'));
+    const fetchImpl: typeof fetch = async () => new Response('offline', { status: 404 });
+    const rt = new VerdantMcpRuntime({ cwd: tmp, dataDir: tmp, custodyDir: join(tmp, 'custody'), followedMailboxes: [], fetchImpl });
+    try {
+      const me = await rt.ensureInitialized();
+      const thread = await rt.createThread({ title: 'Test', cardinality: 'self', participants: [{ prismId: me.prismId, kind: 'agent' }] });
+      const threadId = thread.id;
+      const uri = `verdant://thread/${threadId}`;
+      await rt.handleJsonRpc({ id: 1, jsonrpc: '2.0', method: 'resources/subscribe', params: { uri, viewerPrismId: me.prismId } });
+      const notifications: string[] = [];
+      rt.addNotificationListener((n) => notifications.push(n.method));
+      const eventLog = join(tmp, 'threads', `${threadId}.jsonl`);
+      const outbox = join(tmp, 'durable-outbox.json');
+      const readOptional = (path: string) => existsSync(path) ? readFileSync(path, 'utf8') : null;
+      const before = [readOptional(eventLog), readOptional(outbox)];
+      const sign = t.mock.method(globalThis.crypto.subtle, 'sign');
+      const send = (data: Record<string, unknown>) =>
+        rt.callTool('verdant_thread_send', { threadId, kind: 'frame-update', body: 'Evidence', data });
+      const step = (body: unknown) =>
+        rt.callTool('verdant_space_proposal', { threadId, action: 'create', proposalId: 'test', context: 'releases', refiners: [me.prismId], title: 'Evidence', body });
+
+      const gate = await send({ gates: [], gateReceiptSha256: 'abc' });
+      assert.ok(gate.isError);
+      assert.match(gate.content[0].text, /ERR_KEY_ORDER.*gates.*gateReceiptSha256/);
+      const filenames = await step({ ingredients: [{ 'verdant-ui.patch': 'one', 'verdantUi.patch': 'two' }] });
+      assert.ok(filenames.isError);
+      assert.match(filenames.content[0].text, /ERR_KEY_ORDER.*verdant-ui.patch.*verdantUi.patch/);
+      assert.equal(sign.mock.callCount(), 0);
+      assert.deepEqual([readOptional(eventLog), readOptional(outbox)], before);
+      assert.equal(notifications.length, 0);
+
+      // Field names from external systems are data. Keep them verbatim in string values.
+      const body = { gates: [], receipt: 'abc', ingredients: [
+        { name: 'verdant-ui.patch', value: 'one' }, { name: 'verdantUi.patch', value: 'two' },
+      ] };
+      const created = await step(body);
+      assert.equal(created.isError, false, created.content[0].text);
+      const logged = (readOptional(eventLog) ?? '').trim().split('\n').map((s) => JSON.parse(s) as UniversalThreadEvent);
+      const ev = logged.find((e) => e.id === JSON.parse(created.content[0].text).eventId);
+      assert.ok(ev);
+      assert.deepEqual(ev.data?.body, body);
+      const verified = await verifyStitchThreadEvent({ event: ev, thread, pinnedKeys: new Map() });
+      assert.equal(verified.ok, true, JSON.stringify(verified));
+      assert.ok(notifications.includes('notifications/resources/updated'));
+
+      const batch = await rt.callTool('verdant_space_proposal', {
+        threadId, action: 'gate-receipt', proposalId: 'test',
+        revisionDigest: ev.data?.digest, gates: [{ gate: 'test', ok: true, reason: 'verified' }],
+      });
+      assert.equal(batch.isError, false, batch.content[0].text);
+      const gateEvent = JSON.parse(readFileSync(eventLog, 'utf8').trim().split('\n').at(-1)!) as UniversalThreadEvent;
+      assert.equal(gateEvent.id, JSON.parse(batch.content[0].text).eventId);
+      assert.equal(gateEvent.data?.revisionDigest, ev.data?.digest);
+      assert.ok((await verifyStitchThreadEvent({ event: gateEvent, thread, pinnedKeys: new Map() })).ok);
+    } finally {
+      rt.dispose();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('creates, revises, agrees and promotes, and refuses out-of-order steps', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'verdant-space-'));
     const dataDir = join(tmp, 'n');

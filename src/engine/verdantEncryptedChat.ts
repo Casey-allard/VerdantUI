@@ -116,6 +116,8 @@ const ARCHIVE_DB_NAME = 'verdant-encrypted-archive-v1';
 const ARCHIVE_STORE_NAME = 'sealed';
 const memoryArchive = new Map<string, SealedRecipientBox>();
 
+export class EncryptedArchiveConflict extends Error {}
+
 function openArchiveDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(ARCHIVE_DB_NAME, 1);
@@ -130,6 +132,23 @@ function openArchiveDb(): Promise<IDBDatabase> {
   });
 }
 
+function admissionMarkerKey(key: string): string {
+  return 'stitch-ipns-admitted-v1/' + key;
+}
+
+/** Markers are scoped to the identity, recipient key and signed outer digest in the pending key. */
+export async function hasArchivedIpnsPacket(key: string, hpke: JsonWebKey): Promise<boolean> {
+  const marker = await loadEncryptedChatArchive<{ admitted: string }>(admissionMarkerKey(key), hpke, true);
+  if (marker === null) return false;
+  if (marker.admitted !== key) throw new Error('Invalid encrypted mailbox admission marker.');
+  return true;
+}
+
+async function sealArchiveValue(data: unknown, pk: Uint8Array): Promise<SealedRecipientBox> {
+  const { enc, ct } = await PushEngine.sealOffer(pk, te.encode(JSON.stringify(data)));
+  return { enc: PushEngine.b64u(enc), ct: PushEngine.b64u(ct) };
+}
+
 /**
  * Persists encrypted chat history in IndexedDB sealed to the profile's own HPKE key.
  */
@@ -137,27 +156,72 @@ export async function saveEncryptedChatArchive(
   key: string,
   data: unknown,
   hpkePublicB64u: string,
+  options: {
+    readonly retireKeys?: readonly string[];
+    readonly admittedKeys?: readonly string[];
+    readonly guardAdmissionWith?: JsonWebKey;
+    readonly durability?: IDBTransactionDurability;
+    readonly expectedVersion?: string | null;
+    readonly committed?: (version: string) => void;
+  } = {},
 ): Promise<void> {
   const pk = PushEngine.unb64u(hpkePublicB64u);
-  const { enc, ct } = await PushEngine.sealOffer(pk, te.encode(JSON.stringify(data)));
-  const box: SealedRecipientBox = { enc: PushEngine.b64u(enc), ct: PushEngine.b64u(ct) };
+  const box = await sealArchiveValue(data, pk);
+  const markers = await Promise.all((options.admittedKeys ?? []).map(async admitted =>
+    [admissionMarkerKey(admitted), await sealArchiveValue({ admitted }, pk)] as const));
+  const guard = options.guardAdmissionWith;
+  const verifyGuard = async () => {
+    if (!guard || !await hasArchivedIpnsPacket(key, guard)) throw new Error('Missing encrypted mailbox admission marker.');
+  };
   if (typeof indexedDB === 'undefined') {
+    if (guard && memoryArchive.has(admissionMarkerKey(key))) return verifyGuard();
+    if (options.expectedVersion !== undefined && options.expectedVersion !== (memoryArchive.get(key)?.enc ?? null)) {
+      throw new EncryptedArchiveConflict('Encrypted archive changed before commit.');
+    }
     memoryArchive.set(key, box);
+    for (const [key, marker] of markers) memoryArchive.set(key, marker);
+    for (const old of options.retireKeys ?? []) memoryArchive.delete(old);
+    options.committed?.(box.enc);
     return;
   }
   const db = await openArchiveDb();
+  let alreadyAdmitted = false;
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(ARCHIVE_STORE_NAME, 'readwrite');
-    tx.objectStore(ARCHIVE_STORE_NAME).put(box, key);
+    const tx = db.transaction(ARCHIVE_STORE_NAME, 'readwrite', { durability: options.durability ?? 'default' });
+    const store = tx.objectStore(ARCHIVE_STORE_NAME);
+    let conflict = false;
+    const commit = () => {
+      store.put(box, key);
+      for (const [key, marker] of markers) store.put(marker, key);
+      for (const old of options.retireKeys ?? []) store.delete(old);
+    };
+    const checkVersion = () => {
+      if (options.expectedVersion === undefined) { commit(); return; }
+      const prior = store.get(key);
+      prior.onsuccess = () => {
+        if ((prior.result?.enc ?? null) === options.expectedVersion) commit();
+        else { conflict = true; tx.abort(); }
+      };
+    };
+    if (guard) {
+      const marker = store.getKey(admissionMarkerKey(key));
+      marker.onsuccess = () => {
+        if (marker.result !== undefined) alreadyAdmitted = true;
+        else checkVersion();
+      };
+    } else checkVersion();
     tx.oncomplete = () => {
       db.close();
       resolve();
     };
-    tx.onerror = () => {
+    tx.onabort = tx.onerror = () => {
       db.close();
-      reject(tx.error ?? new Error('IndexedDB archive put failed'));
+      reject(conflict ? new EncryptedArchiveConflict('Encrypted archive changed before commit.')
+        : tx.error ?? new Error('IndexedDB archive put failed'));
     };
   });
+  if (alreadyAdmitted) return verifyGuard();
+  options.committed?.(box.enc);
 }
 
 /**
@@ -166,6 +230,8 @@ export async function saveEncryptedChatArchive(
 export async function loadEncryptedChatArchive<T = unknown>(
   key: string,
   hpkePrivateJwk: JsonWebKey,
+  strict = false,
+  observedVersion?: (version: string | null) => void,
 ): Promise<T | null> {
   if (!hpkePrivateJwk?.d) return null;
   let box: SealedRecipientBox | null = null;
@@ -181,16 +247,59 @@ export async function loadEncryptedChatArchive<T = unknown>(
         req.onerror = () => reject(req.error ?? new Error('IndexedDB archive get failed'));
         tx.oncomplete = () => db.close();
       });
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return null;
     }
   }
-  if (!box?.enc || !box?.ct) return null;
+  if (!box) { observedVersion?.(null); return null; }
+  if (!box.enc || !box.ct) {
+    if (strict) throw new Error('Malformed encrypted chat archive.');
+    return null;
+  }
   try {
     const sk = await PushEngine.x25519Private(PushEngine.unb64u(hpkePrivateJwk.d));
     const pt = await PushEngine.openOffer(sk, PushEngine.unb64u(box.enc), PushEngine.unb64u(box.ct));
-    return JSON.parse(td.decode(pt)) as T;
-  } catch {
+    const decoded = JSON.parse(td.decode(pt)) as T;
+    observedVersion?.(box.enc);
+    return decoded;
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
+}
+
+/** Capture a finite upper bound for a recovery scan even when another tab keeps appending. */
+export async function lastEncryptedArchiveKey(prefix: string): Promise<string | undefined> {
+  if (typeof indexedDB === 'undefined') {
+    let last: string | undefined;
+    for (const key of memoryArchive.keys()) if (key.startsWith(prefix) && (!last || key > last)) last = key;
+    return last;
+  }
+  const db = await openArchiveDb();
+  try {
+    const range = IDBKeyRange.bound(prefix, prefix + '\uffff', true, true);
+    return await new Promise<string | undefined>((resolve, reject) => {
+      const request = db.transaction(ARCHIVE_STORE_NAME).objectStore(ARCHIVE_STORE_NAME).openKeyCursor(range, 'prev');
+      request.onsuccess = () => resolve(request.result ? String(request.result.key) : undefined);
+      request.onerror = () => reject(request.error);
+    });
+  } finally { db.close(); }
+}
+
+/** Enumerate one bounded page of local encrypted records without decrypting the other rooms. */
+export async function listEncryptedArchiveKeys(prefix: string, after = '', limit = 16): Promise<string[]> {
+  const lower = after.startsWith(prefix) ? after : prefix;
+  if (typeof indexedDB === 'undefined') {
+    return [...memoryArchive.keys()].filter(key => key.startsWith(prefix) && key > lower).sort().slice(0, limit);
+  }
+  const db = await openArchiveDb();
+  try {
+    const range = IDBKeyRange.bound(lower, prefix + '\uffff', true, true);
+    return await new Promise<string[]>((resolve, reject) => {
+      const read = db.transaction(ARCHIVE_STORE_NAME).objectStore(ARCHIVE_STORE_NAME).getAllKeys(range, limit);
+      read.onsuccess = () => resolve(read.result.map(String));
+      read.onerror = () => reject(read.error);
+    });
+  } finally { db.close(); }
 }

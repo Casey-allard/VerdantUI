@@ -19,6 +19,7 @@
  *     prove that a referenced release root CID is publicly retrievable or boots (verified separately).
  */
 
+import { readPrismIpnsRecord } from './prismIpnsRead';
 import bundledBootstrapManifest from '../../model/verdant-bootstrap.json';
 import {
   parseLiveBundleManifest,
@@ -461,6 +462,8 @@ export interface IpnsGatewayRaceResult {
   readonly verifiedCount: number;
   readonly conflictAtHighestSequence: boolean;
   readonly conflictingValues: readonly string[];
+  /** Two original records witnessing different values at the highest verified sequence. */
+  readonly conflictingRecords?: readonly Uint8Array[];
   readonly staleGateways: readonly { readonly url: string; readonly sequence: number }[];
   readonly refusedGateways: readonly { readonly url: string; readonly reason: string }[];
 }
@@ -957,13 +960,20 @@ export async function raceGatewaysForNewestIpnsRecord(
           : ipnsHeadReadUrl(base, ipnsName);
       const t0 = performance.now();
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const res = await fetchImpl(endpoint, {
-          headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-          cache: 'no-store',
-          ...(ctrl ? { signal: ctrl.signal } : {}),
-        });
+        const builtIn = DEFAULT_VERDANT_GATEWAYS.find(entry => entry.url === base && entry.kind === gw.kind);
+        let res = builtIn
+          ? await readPrismIpnsRecord(new URL(base).hostname, ipnsName, options?.timeoutMs)
+          : null;
+        if (res === null) {
+          if (ctrl) timer = setTimeout(() => ctrl.abort(), timeoutMs);
+          res = await fetchImpl(endpoint, {
+            headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+            cache: 'no-store',
+            ...(ctrl ? { signal: ctrl.signal } : {}),
+          });
+        }
         const latencyMs = Math.max(1, Math.round(performance.now() - t0));
         if (res.status === 429) {
           const recordedMs = markGatewayRateLimited(base, res.headers?.get?.('Retry-After') ?? null);
@@ -1029,6 +1039,7 @@ export async function raceGatewaysForNewestIpnsRecord(
       verifiedCount: validCandidates.length,
       conflictAtHighestSequence: true,
       conflictingValues: distinctValues,
+      conflictingRecords: distinctValues.slice(0, 2).map(value => atMaxSeq.find(c => c.value === value)!.rawBytes),
       staleGateways: validCandidates
         .filter((c) => c.sequence < maxSeq && c.source === 'gateway')
         .map((c) => ({ url: c.gatewayUrl, sequence: c.sequence })),

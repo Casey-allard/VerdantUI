@@ -105,3 +105,52 @@ Feature: verdant-ui
     Given user-facing TSX components under src/
     When npm run ratchet executes
     Then zero internal Verdant terms leak into user-facing copy
+
+  @VUI-PAIRED-CHAT-PUSH-01 @open
+  Scenario: A paired browser and MCP host exchange sealed messages with IPNS offline
+    Given a signed chat grant, a direct thread or a group with explicitly selected human guests, and an open foreground chat
+    When the browser sends a signed message and the host answers its MCP thread notification
+    Then the matching reply appears in the browser and its signed displayed receipt names that event
+    And reconnecting replays a queued reply exactly once in the thread
+    And each selected guest can decrypt its copy of the group reply
+    And a foreign signing key, a changed audience or grant, or a modified envelope is refused
+
+  @VUI-SCOPED-CHAT-INBOX-01 @open
+  Scenario: A scoped worker receives encrypted room chat while the browser is closed
+    Given an enrolled peer, a verified room roster and the receiver's durable identity
+    When inline or fragmented chat arrives through that peer's worker before or after the receiver opens
+    Then the signed event appears once after encrypted archive commit and an unauthorized sender scope is refused
+
+  @VUI-SCOPED-CHAT-INBOX-01 @open
+  Scenario: A receiver returns the same signed receipt for a retried delivery
+    Given both peers have enrolled a reverse push route
+    When the recipient archives a verified signed chat or receives a retry
+    Then it sends its durable signature over the exact ciphertext and the sender matches its original outbox entry before settlement
+
+  @VUI-MAILBOX-ROOM-RECOVERY-01 @open
+  Scenario: An enrolled receiver resumes an interrupted room delivery using its verified mailbox history
+    Given two unsigned transports present different valid sequences for one signed peer mailbox
+    When the browser restarts after verifying room wrappers and only the older head and referenced ciphertext remain reachable
+    Then it retains the higher valid head and verifies each pending room event before acknowledging admission
+    And each admitted original appears once in its room after reopening the encrypted archive
+
+  @VUI-MAILBOX-ROOM-RECOVERY-01 @open
+  Scenario: Old poll results arrive after another browser tab commits the same signed room event
+    Given two tabs of the same receiver and two distinct signed wrappers with detached ciphertext
+    When one tab commits the first wrapper before the other stages its descriptor or resolved wire
+    Then reopening with the parts offline has one original event and no pending work for that exact wrapper
+    And the distinct wrapper remains retrievable when its missing ciphertext returns
+
+  @VUI-MAILBOX-ROOM-RECOVERY-01 @open
+  Scenario: The visible Stitch room determines which peer mailboxes the browser reads first
+    Given a member has a saved room selection and additional rooms in the sidebar
+    When the member opens, restores or switches to a visible Stitch room
+    Then the room scheduler prioritizes the selected roster
+    And a local note, hidden timeline or unavailable room uses the normal background schedule
+
+  @VUI-MAILBOX-ROOM-RECOVERY-01 @open
+  Scenario: Unavailable payload parts do not prevent replay of other locally held room messages
+    Given an enrolled receiver has more than one page of signed pending room wrappers
+    When four older descriptors need unavailable network payloads
+    Then a single recovery pass admits all the other locally held messages once
+    And it retains the incomplete descriptors for bounded later retrieval

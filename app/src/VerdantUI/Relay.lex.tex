@@ -7,6 +7,28 @@
 \title{Text application model}
 \begin{semanticmodule}
 definition{
+  name: pairedDisplayReceipt,
+  parameters: [foreground : Nat, intersects : Nat, peerVerified : Nat, exactEvent : Nat],
+  result: Nat,
+  body: (if (foreground =? 0) then 0 else (if (intersects =? 0) then 0 else (if (peerVerified =? 0) then 0 else (if (exactEvent =? 0) then 0 else 1))))
+}
+
+definition{
+  name: breaks_hidden_document_cannot_acknowledge_display,
+  parameters: [intersects : Nat, peerVerified : Nat, exactEvent : Nat],
+  result: Bool,
+  body: (not ((pairedDisplayReceipt 0 intersects peerVerified exactEvent) =? 0))
+}
+
+theorem{
+  name: hidden_document_cannot_acknowledge_display,
+  parameters: [intersects : Nat, peerVerified : Nat, exactEvent : Nat],
+  statement: ((breaks_hidden_document_cannot_acknowledge_display intersects peerVerified exactEvent) = false),
+  proof: linear_arithmetic{definitions: [breaks_hidden_document_cannot_acknowledge_display, pairedDisplayReceipt]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: decideRelay,
   parameters: [assembled : Nat, checksOk : Nat, linked : Nat, audOk : Nat, unseen : Nat, skewMs : Nat, scopeOk : Nat],
   result: Nat,

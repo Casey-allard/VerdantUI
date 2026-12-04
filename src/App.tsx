@@ -845,6 +845,16 @@ export default function App() {
     messagingStore.subscribe,
     messagingStore.getSnapshot,
   );
+  const visibleStitchRoomId =
+    activeView.kind === 'thread' && surfaceMode === 'preview' && messagingSnap.activeThread?.source === 'stitch'
+      ? messagingSnap.activeThread.id
+      : null;
+  useEffect(() => {
+    const stitch = getVerdantStitchSyncClient();
+    stitch.setActiveThreadId(visibleStitchRoomId);
+    return () => stitch.setActiveThreadId(null);
+  }, [visibleStitchRoomId]);
+
   const messagingAttentionCount =
     messagingSnap.totalUnread + messagingSnap.totalPendingApprovals;
   const liveSurfaceTitle = liveSnap.state?.composition?.surface?.title || 'VerdantUI';

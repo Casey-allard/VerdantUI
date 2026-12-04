@@ -1183,13 +1183,15 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       const headCommit = git('rev-parse', 'HEAD');
 
       let publishCalls = 0;
+      let publishedGrantPath = '';
       const rt = new VerdantMcpRuntime({
         cwd: tmp,
         dataDir: join(tmp, 'mcp'),
         custodyDir: join(tmp, 'custody'),
         followedMailboxes: [],
         fetchImpl: async () => new Response('not found', { status: 404 }),
-        uiPublishRunner: () => {
+        uiPublishRunner: (args) => {
+          publishedGrantPath = args[args.indexOf('--grant-file') + 1]!;
           publishCalls += 1;
           return `verdant-release: LIVE · v0.18.30 · pin=vrel-1122334455667788 · live=[live-browser-peers,live-mcp-peers] · degradedOptional=[]`;
         },
@@ -1297,8 +1299,23 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       ) as { eventId: string; status: string; refusals: string[] };
       assert.equal(signedRes.status, 'signed');
 
+      const missingGrant = await rt.callTool('verdant_ui_publish', { signatureEventId: signedRes.eventId });
+      assert.equal(missingGrant.isError, true);
+      assert.match(missingGrant.content[0].text, /build the runtime/);
+      mkdirSync(join(tmp, 'dist'));
+      const runtimeSha = '7'.repeat(64);
+      writeFileSync(join(tmp, 'dist', 'live-bundle.json'), JSON.stringify({ mcp: { sha256: runtimeSha } }));
+      const missingOwner = await rt.callTool('verdant_ui_publish', { signatureEventId: signedRes.eventId });
+      assert.equal(missingOwner.isError, true);
+      assert.match(missingOwner.content[0].text, /pinned release owner must sign/);
+      assert.equal(publishCalls, 0);
+      const runtimeGrant = await rt.sendThreadEvent({
+        threadId: thr.id, kind: 'approval', body: 'Grant the staged runtime',
+        data: { decision: 'grant', proposalDigest: `verdantui-v0.18.30@${headCommit}+mcp.sha256-${runtimeSha}` },
+      });
       const pubRes = await rt.callTool('verdant_ui_publish', { signatureEventId: signedRes.eventId });
       assert.equal(pubRes.isError, false);
+      assert.deepEqual(JSON.parse(readFileSync(publishedGrantPath, 'utf8')), runtimeGrant);
       const receipt1 = JSON.parse(pubRes.content[0].text) as { ok: boolean; pin: string; signatureEventId: string; code?: string };
       assert.equal(receipt1.ok, true);
       assert.equal(receipt1.pin, 'vrel-1122334455667788');

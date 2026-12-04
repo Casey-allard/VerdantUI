@@ -25,3 +25,18 @@ statement = "On-device Qwen3 WASM SIMD TTFT, prefill tok/s, decode tok/s, and KV
 id = "MEAS-BROWSER-EVAL"
 level = "open"
 statement = "Automated held-out browser evaluation scorecard measured by scripts/eval-browser.ts over Chrome CDP + window.__VERDANT_OBSERVER__.otlpJson()"
+
+[[claim]]
+id = "MEAS-PAIRED-CHAT-VISIBLE"
+level = "open"
+statement = "Measure signed browser send to MCP thread notification and reply send to a signed visible-window receipt. Record model generation separately."
+
+[[claim]]
+id = "MEAS-SCOPED-CHAT-INBOX"
+level = "open"
+statement = "Measure isolated Chromium worker push delivery, persisted archive readback, replay after reopen, rejection of mismatched sender scopes, signed receipt return and exact outbox settlement."
+
+[[claim]]
+id = "MEAS-MAILBOX-ROOM-RECOVERY"
+level = "open"
+statement = "Check both orders of valid heads for one mailbox, same-sequence conflicts, concurrent tabs and interruption before room admission. Look up each original signed room event individually after reopening."

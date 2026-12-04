@@ -210,6 +210,19 @@ export function sealPart(params: {
 export const STEWARD_THRESHOLD_SCHEMA = 'verdant-ui/steward-threshold/1' as const;
 export const STEWARD_BOOTSTRAP_SCHEMA = 'verdant-ui/steward-bootstrap/1' as const;
 
+const GOVERNANCE_EVENT_SCHEMAS = new Set<string>([
+  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_ENROLLMENT_SCHEMA,
+  STEWARD_GRANT_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA,
+  PART_SEAL_SCHEMA,
+]);
+
+export function isStewardGovernanceEvent(ev: { readonly data?: Readonly<Record<string, unknown>> }): boolean {
+  const schema = ev.data?.schema;
+  return typeof schema === 'string' && GOVERNANCE_EVENT_SCHEMAS.has(schema);
+}
+
 export interface StewardshipEvent {
   readonly id: string;
   readonly senderPrismId: string;

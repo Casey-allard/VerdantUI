@@ -5,6 +5,7 @@ import { createPrismIdentity } from './stitchKernelCustody';
 import { createSignedEnvelopeV2 } from './verdantEnvelopeV2';
 import {
   DEFAULT_VERDANT_GATEWAYS,
+  getDiscoveryIpnsGateways,
   discoverGatewayEntriesFromAppManifest,
   resolveAppSiteMirrorsFromManifest,
   raceGatewaysForLatestBundle,
@@ -495,4 +496,83 @@ describe('verdantGatewayRegistry — multi-gateway parallel discovery & Codex ad
       resetGatewayCooldowns();
     }
   });
+});
+
+it('requests all four named Prism routes, verifies their bytes individually, and uses native reads when disabled', async () => {
+  resetGatewayCooldowns();
+  const key = await createEd25519IpnsKeypair();
+  const record = await createSignedIpnsV2Record({
+    privateKeyJwk: key.privateKeyJwk, value: '/ipfs/' + encodeIdentityCidV1(new Uint8Array([1])),
+    sequence: 7, ttlMs: 60_000, v2Only: true,
+  });
+  const gateways = getDiscoveryIpnsGateways(DEFAULT_VERDANT_GATEWAYS);
+  const requested: string[] = [], direct: string[] = [];
+  let disabled = false;
+  let silent = false;
+  const page = new class extends EventTarget {
+    get top() { return this; }
+    location = new URL('https://afflom.github.io/VerdantUI/');
+    document = { documentElement: { dataset: { prismIpnsBridge: '1' } } };
+    postMessage(msg: { source: string; type: string; gateway: string; name: string; requestId: string }, origin: string) {
+      assert.equal(origin, this.location.origin);
+      assert.equal(msg.type, 'prism-ipns-read');
+      assert.equal(msg.name, key.ipnsName);
+      requested.push(msg.gateway);
+      if (silent) return;
+      const body = { ...msg, source: 'prism-extension', type: 'prism-ipns-result', ok: true, status: 200,
+        contentType: 'application/vnd.ipfs.ipns-record', recordBase64: Buffer.from(record).toString('base64') };
+      if (msg.gateway === 'inbrowser.link') body.recordBase64 = Buffer.from(flipOneBitInSignatureV2(record)).toString('base64');
+      if (msg.gateway === 'dweb.link') Object.assign(body, { ok: false, status: 429, error: 'upstream' });
+      if (disabled) Object.assign(body, { ok: false, status: 0, error: 'disabled' });
+      queueMicrotask(() => {
+        // A different origin must never settle the request, even with the correct request ID.
+        this.dispatchEvent(Object.assign(new Event('message'), { origin: 'https://elsewhere.invalid',
+          source: this, data: { ...body, ok: false, error: 'unexpected' } }));
+        this.dispatchEvent(Object.assign(new Event('message'), { origin, source: this, data: body }));
+      });
+    }
+  }();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: page });
+  try {
+    const fetchImpl = async (url: RequestInfo | URL) => {
+      direct.push(new URL(String(url)).hostname);
+      return new Response(new Uint8Array(record));
+    };
+    const race = () => raceGatewaysForNewestIpnsRecord(key.ipnsName, gateways, { fetchImpl });
+    const result = await race();
+    const expected = gateways.map(g => new URL(g.url).hostname).sort();
+    assert.deepEqual(requested.sort(), expected);
+    assert.deepEqual(direct, []);
+    assert.equal(result.verifiedCount, 2);
+    assert.equal(result.winner?.sequence, 7);
+    assert.ok(result.refusedGateways.some(g => g.url === 'https://dweb.link' && g.reason.includes('429')));
+    assert.ok(result.refusedGateways.some(g => g.url === 'https://inbrowser.link' && /signature/i.test(g.reason)));
+    requested.length = 0;
+    const cooldown = await race();
+    assert.equal(requested.includes('dweb.link'), false);
+    assert.ok(cooldown.refusedGateways.some(g => g.reason.includes('429 cooldown')));
+    resetGatewayCooldowns();
+    const custom = await raceGatewaysForNewestIpnsRecord(key.ipnsName, [
+      { url: 'https://wick.example', kind: 'trustless-gateway' },
+      { url: 'https://dweb.link/custom', kind: 'trustless-gateway' },
+    ], { fetchImpl });
+    assert.equal(custom.verifiedCount, 2);
+    assert.deepEqual(direct.sort(), ['dweb.link', 'wick.example']);
+    direct.length = 0;
+    resetGatewayCooldowns();
+    disabled = true;
+    const next = await race();
+    assert.deepEqual(direct.sort(), expected);
+    assert.equal(next.verifiedCount, 4);
+    silent = true;
+    direct.length = 0;
+    const staleMarker = await raceGatewaysForNewestIpnsRecord(key.ipnsName, gateways, { fetchImpl, timeoutMs: 25 });
+    assert.equal(staleMarker.verifiedCount, 4);
+    assert.deepEqual(direct.sort(), expected);
+  } finally {
+    resetGatewayCooldowns();
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
 });

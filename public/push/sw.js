@@ -28,23 +28,15 @@ function openPushDb() {
 }
 
 async function persistIncomingFrame(frame) {
+  const db = await openPushDb();
   try {
-    const db = await openPushDb();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(PUSH_STORE, 'readwrite');
       tx.objectStore(PUSH_STORE).add(frame);
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error);
-      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error);
     });
-  } catch {
-    // Non-fatal if storage is restricted
-  }
+  } finally { db.close(); }
 }
 
 self.addEventListener('install', (event) => {
@@ -67,7 +59,9 @@ self.addEventListener('push', (event) => {
     (async () => {
       await persistIncomingFrame(frame);
       const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const app = new URL('../', self.location.href).href;
       for (const client of clientList) {
+        if (!client.url.startsWith(app)) continue;
         client.postMessage({ type: 'verdant/push-frame/1', frame });
       }
     })(),

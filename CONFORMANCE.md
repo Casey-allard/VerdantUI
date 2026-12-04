@@ -22,6 +22,7 @@ The three honesty levels (R2):
 | --- | --- | --- | --- |
 | `VUI-HOLO-01` | `build` | VerdantUI compiles as a verified zero-capability prism/holo/6 Core-Wasm guest whose command router refuses unknown routes explicitly | `App.unknown_route_refused`, refuses with `refused: unknown verdant command` |
 | `VUI-CLIENT-01` | `open` | 100% client-side runtime with zero external server or backend API dependencies |  |
+| `VUI-PAIRED-CHAT-PUSH-01` | `open` | An approved owner and helper can exchange sealed chat and acknowledge a visible reply in a direct thread or a group with explicitly selected human guests while IPNS is unavailable locally. |  |
 | `VUI-ENGINE-01` | `open` | Exclusive afflom/verdant-engine vTensor WASM SIMD substrate (zero WebGPU/foreign processor APIs) |  |
 | `VUI-MT-01` | `open` | Multi-threaded SharedArrayBuffer WASM SIMD pool with COOP/COEP isolation, watchdog failover, and saturation-safe worker sizing |  |
 | `VUI-OPFS-01` | `open` | Lock-free read-only OPFS model reads, UKV3 integrity-checked non-blocking KV persistence, pagehide teardown, and BroadcastChannel lease handover |  |
@@ -37,6 +38,8 @@ The three honesty levels (R2):
 | `VUI-LIFECYCLE-01` | `open` | Verdant Studio Product & Feature Lifecycle Governance: authoritative model/ registers, closed studio:* CLI, automated upstream engine/studio tracking, and deterministic semantic releases |  |
 | `VUI-PUBLIC-BENEFIT-01` | `open` | Free Public Benefit Service Charter: Apache-2.0 open service with zero tracking/analytics SDKs, zero paywalls, zero server telemetry, and enforced ISO-25010 performance budgets |  |
 | `VUI-UX-JARGON-01` | `open` | Plain-Language User Surface Invariant: zero exposure of internal Verdant constructs (Observer, OpenTelemetry, vTensor, LexLean, Holon, FK-07, Q10, REQ-D*) in user-facing UI surfaces |  |
+| `VUI-SCOPED-CHAT-INBOX-01` | `open` | A browser on the installed release drains enrolled sender-scoped push frames into the verified room archive and retains unresolved manifests across restarts. |  |
+| `VUI-MAILBOX-ROOM-RECOVERY-01` | `open` | An enrolled browser retains the highest verified IPNS mailbox head and reopens pending signed room wrappers across a restart, and records the exact admitted wrapper with the encrypted room archive. |  |
 
 ## consent
 
@@ -148,6 +151,9 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `W3C-TRACE-CONTEXT-1` | W3C Trace Context 1.0 — 55-byte lowercase hex traceparent (version-trace-id-parent-id-flags), rejecting version ff and all-zero trace/parent IDs | `VUI-TELEMETRY-01`, `VUI-TELEMETRY-VER-REFUSE-01`, `VUI-TELEMETRY-ZERO-REFUSE-01` |
 | `OTEL-SEMCONV-1.37.0` | OpenTelemetry Semantic Conventions 1.37.0 + OTLP 1.11.1 + OTel 1.60.0 File Exporter — standard service.*, user.id, error.type, monotonic span timing, and newline-delimited OTLP/JSON export | `VUI-TELEMETRY-01`, `VUI-TELEMETRY-TIMING-REFUSE-01` |
 | `MCP-SCHEMA-2026-07-28` | MCP-SCHEMA-2026-07-28 — closed tool input schemas, _meta instance audience binding, and CallToolResult isError refusal semantics | `VUI-RELAY-01`, `VUI-RELAY-02`, `VUI-RELAY-03` |
+| `WHATWG-SSE-PAIRED-CHAT` | HTML server-sent events, event stream format | `VUI-PAIRED-CHAT-PUSH-01` |
+| `W3C-PUSH-SCOPED-RECEIVE` | PushEvent.data carries user-agent-decrypted Web Push content to the subscription's worker | `VUI-SCOPED-CHAT-INBOX-01` |
+| `IPFS-IPNS-RECORD-V2` | A valid signed IPNS record binds its name to a value, sequence and validity. | `VUI-MAILBOX-ROOM-RECOVERY-01` |
 
 ## Claims that are not conformance IDs
 
@@ -157,3 +163,6 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `MEAS-BOOT-WARM` | `open` | Returning-visitor warm boot latency from page load to ready chat input measured via W3C OTEL app:init span |
 | `MEAS-INFERENCE-THROUGHPUT` | `open` | On-device Qwen3 WASM SIMD TTFT, prefill tok/s, decode tok/s, and KV prefix hit rate measured via W3C OTEL inference.turn spans |
 | `MEAS-BROWSER-EVAL` | `open` | Automated held-out browser evaluation scorecard measured by scripts/eval-browser.ts over Chrome CDP + window.__VERDANT_OBSERVER__.otlpJson() |
+| `MEAS-PAIRED-CHAT-VISIBLE` | `open` | Measure signed browser send to MCP thread notification and reply send to a signed visible-window receipt. Record model generation separately. |
+| `MEAS-SCOPED-CHAT-INBOX` | `open` | Measure isolated Chromium worker push delivery, persisted archive readback, replay after reopen, rejection of mismatched sender scopes, signed receipt return and exact outbox settlement. |
+| `MEAS-MAILBOX-ROOM-RECOVERY` | `open` | Check both orders of valid heads for one mailbox, same-sequence conflicts, concurrent tabs and interruption before room admission. Look up each original signed room event individually after reopening. |

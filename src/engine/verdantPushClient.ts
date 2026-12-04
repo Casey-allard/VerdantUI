@@ -783,7 +783,7 @@ export async function openAndEnrollPeerPushOffer(params: {
   readonly offer: { readonly enc: string; readonly ct: string };
   readonly localIdentity: PrismInstanceIdentity;
   readonly isAuthorizedKey?: (prismId: string, signedBy: string) => Promise<boolean> | boolean;
-  readonly registry: EnrolledPushSubscriptionRegistry;
+  readonly registry: { register(sub: EnrolledPeerPushSubscription): void | Promise<void> };
 }): Promise<EnrolledPeerPushSubscription | null> {
   if (!params.localIdentity.privateKeyJwk) return null;
   const derived = await studioDeriveKeys({ privateKeyJwk: params.localIdentity.privateKeyJwk });
@@ -816,14 +816,14 @@ export async function openAndEnrollPeerPushOffer(params: {
     revoked: false,
     updatedAt: new Date().toISOString(),
   };
-  params.registry.register(enrolled);
+  await params.registry.register(enrolled);
   return enrolled;
 }
 
 export function createVerdantPushDirectDeliverer(params: {
-  readonly getSubscription: (recipientPrismId: string) => EnrolledPeerPushSubscription | null | undefined;
+  readonly getSubscription: (recipientPrismId: string) => EnrolledPeerPushSubscription | null | undefined | Promise<EnrolledPeerPushSubscription | null | undefined>;
   readonly getSenderIdentity: () => PrismInstanceIdentity | null | undefined;
-  readonly onSubscriptionGone?: (recipientPrismId: string, status: number) => void;
+  readonly onSubscriptionGone?: (recipientPrismId: string, status: number, original: EnrolledPeerPushSubscription) => void | Promise<void>;
   readonly fetchImpl?: typeof fetch;
   readonly nowMsFn?: () => number;
 }) {
@@ -860,7 +860,7 @@ export function createVerdantPushDirectDeliverer(params: {
     readonly idempotencyKey: string;
     readonly sealedEnvelope: Readonly<Record<string, unknown>>;
     readonly originalAudience: readonly string[];
-  }): Promise<{
+  } | { readonly recipientPrismId: string; readonly receipt: SignedDirectDeliveryReceipt }): Promise<{
     readonly delivered: boolean;
     readonly transportAccepted?: boolean;
     readonly status?: number;
@@ -868,7 +868,8 @@ export function createVerdantPushDirectDeliverer(params: {
     readonly receiptAt?: string;
     readonly sealedBytesSha256?: string;
   }> => {
-    const sub = params.getSubscription(req.recipientPrismId);
+    const sender = params.getSenderIdentity();
+    const sub = await params.getSubscription(req.recipientPrismId);
     if (!sub || sub.authorized === false || sub.revoked) {
       return { delivered: false, transportAccepted: false, via: 'web-push' };
     }
@@ -882,20 +883,10 @@ export function createVerdantPushDirectDeliverer(params: {
     if (isGatewayRateLimited(originScope, nowMs) || getGatewayCooldownRemainingMs(originScope, nowMs) > 0) {
       return { delivered: false, transportAccepted: false, status: 429, via: 'web-push' };
     }
-    const sender = params.getSenderIdentity();
-    if (!sender) {
+    if (!sender || params.getSenderIdentity()?.prismId !== sender.prismId) {
       return { delivered: false, transportAccepted: false, via: 'web-push' };
     }
     const vapid = await resolveVapidSigner(sender);
-    const plainBytes = te.encode(canonicalJson({
-      schema: DIRECT_PUSH_BLOCK_SCHEMA,
-      eventId: req.idempotencyKey,
-      threadId: req.threadId,
-      originalAudience: req.originalAudience,
-      sealedEnvelope: req.sealedEnvelope,
-    }));
-    const sealedBytes = te.encode(canonicalJson(req.sealedEnvelope));
-    const sealedBytesSha256 = await sha256HexBytes(sealedBytes);
     const uaPub = PushEngine.unb64u(sub.keys.p256dh);
     const auth = PushEngine.unb64u(sub.keys.auth);
 
@@ -921,6 +912,25 @@ export function createVerdantPushDirectDeliverer(params: {
       });
     };
 
+    const revokeIfCurrent = (status: number) => {
+      if (params.getSenderIdentity()?.prismId === sender.prismId)
+        return params.onSubscriptionGone?.(req.recipientPrismId, status, sub);
+    };
+    if ('receipt' in req) {
+      const response = await postBlock(te.encode(canonicalJson(req.receipt)));
+      if (response.status === 429) markGatewayRateLimited(originScope, response.headers.get('Retry-After'), nowMsFn());
+      if ([401,403,404,410].includes(response.status)) await revokeIfCurrent(response.status);
+      return {delivered:false,transportAccepted:response.status === 201 || response.status === 202,status:response.status,via:'web-push'};
+    }
+    const plainBytes = te.encode(canonicalJson({
+      schema: DIRECT_PUSH_BLOCK_SCHEMA,
+      eventId: req.idempotencyKey,
+      threadId: req.threadId,
+      originalAudience: req.originalAudience,
+      sealedEnvelope: req.sealedEnvelope,
+    }));
+    const sealedBytes = te.encode(canonicalJson(req.sealedEnvelope));
+    const sealedBytesSha256 = await sha256HexBytes(sealedBytes);
     if (plainBytes.byteLength <= PushEngine.MAX_PLAINTEXT) {
       const res = await postBlock(plainBytes);
       if (res.status === 201 || res.status === 202) {
@@ -936,7 +946,7 @@ export function createVerdantPushDirectDeliverer(params: {
       if (res.status === 429) {
         markGatewayRateLimited(originScope, res.headers?.get?.('Retry-After') ?? null, nowMsFn());
       } else if (res.status === 404 || res.status === 410 || res.status === 401 || res.status === 403) {
-        params.onSubscriptionGone?.(req.recipientPrismId, res.status);
+        await revokeIfCurrent(res.status);
       }
       return {
         delivered: false,
@@ -979,7 +989,7 @@ export function createVerdantPushDirectDeliverer(params: {
         if (res.status === 429) {
           markGatewayRateLimited(originScope, res.headers?.get?.('Retry-After') ?? null, nowMsFn());
         } else if (res.status === 404 || res.status === 410 || res.status === 401 || res.status === 403) {
-          params.onSubscriptionGone?.(req.recipientPrismId, res.status);
+          await revokeIfCurrent(res.status);
         }
         return {
           delivered: false,

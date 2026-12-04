@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { VerdantIpnsMailboxClient } from './verdantIpnsMailbox';
+import { createEd25519IpnsKeypair } from './verdantOpenTransport';
+import { sealChatPayload } from './verdantEncryptedChat';
 import { createPrismIdentity, type PrismInstanceIdentity } from './stitchKernelCustody';
 import { blake3Digest, canonicalJson } from './studioGeneratorCatalog';
 import {
   VerdantStitchSyncClient,
   threadRecordRefusal,
+  type StitchRelayPayload,
   type StitchThread,
   type StitchThreadEvent,
 } from './verdantStitchSync';
+
+import { createSignedEnvelopeV2, verifyEnvelopeV2, type VerdantEnvelopeV2 } from './verdantEnvelopeV2';
+import { openChatPayload } from './verdantEncryptedChat';
+import { foldStewardship, signedByKeys, STEWARD_BOOTSTRAP_SCHEMA, STEWARD_THRESHOLD_SCHEMA } from './verdantStewardship';
 
 const te = new TextEncoder();
 
@@ -23,17 +31,21 @@ async function signTestEvent(
     readonly senderPrismId?: string;
     readonly senderKind?: 'human' | 'agent';
     readonly mlsEpoch?: number;
+    readonly at?: string;
+    readonly kind?: StitchThreadEvent['kind'];
+    readonly data?: StitchThreadEvent['data'];
   },
 ): Promise<StitchThreadEvent> {
   const unsigned = {
     schema: 'verdant/thread-event/1' as const,
     threadId: params.threadId,
-    kind: 'message' as const,
-    at: new Date().toISOString(),
+    kind: params.kind ?? 'message' as const,
+    at: params.at ?? new Date().toISOString(),
     senderPrismId: params.senderPrismId ?? identity.prismId,
     senderKind: params.senderKind ?? 'human',
     mlsEpoch: params.mlsEpoch ?? 1,
     body: params.body,
+    ...(params.data ? { data: params.data } : {}),
   };
   const digest = blake3Digest(canonicalJson(unsigned));
   const key = await crypto.subtle.importKey(
@@ -214,6 +226,122 @@ describe('VerdantStitchSyncClient live updates', () => {
     }
   });
 
+  it('GOV-1: human admission delivers the original signed governance history to a new browser', async () => {
+    async function browser(slug: string) {
+      const identity = await createPrismIdentity({ slug, carrier: 'browser' });
+      const pair = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']) as CryptoKeyPair;
+      const hpke = await crypto.subtle.exportKey('jwk', pair.privateKey);
+      const client = new VerdantStitchSyncClient();
+      const state = client as unknown as {
+        identity: PrismInstanceIdentity; bootedRoot: unknown; activeConfig: unknown; ipnsMailbox: unknown;
+        eventsMap: Map<string, StitchThreadEvent[]>; peerProfilesMap: Map<string, unknown>;
+        revokedHelpersMap: Map<string, unknown>; retryingHeldPayloads: boolean; retryHeldThreadPayloads(): Promise<void>;
+      };
+      state.identity = identity;
+      state.bootedRoot = { linked: [identity.prismId], keys: { hpke } };
+      return { client, state, identity, hpke };
+    }
+    const [owner, root, newcomer, outsider] = await Promise.all(['owner', 'root', 'newcomer', 'outsider'].map(browser));
+    const pid = (p: typeof owner) => p.identity.prismId;
+    const human = (p: typeof owner) => ({ prismId: pid(p), kind: 'human' as const });
+    const room: StitchThread = {
+      schema: 'verdant/universal-thread/1', id: 'thr-real-governance', title: 'Release routing', mlsEpoch: 1,
+      cardinality: 'dyadic', participants: [human(owner), human(root)], createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const admitted: StitchThread = { ...room, cardinality: 'multi-party', mlsEpoch: 2,
+      participants: [...room.participants, human(newcomer)] };
+    const history = async (threadId: string, schema: string, body: string) => signTestEvent(root.identity, {
+      threadId, body, kind: 'frame-update', at: schema === STEWARD_BOOTSTRAP_SCHEMA ? '2026-01-01T00:00:00Z' : '2026-01-01T00:01:00Z',
+      data: schema === STEWARD_BOOTSTRAP_SCHEMA
+        ? { schema, contexts: ['releases'] } : { schema, context: 'releases', threshold: 2 },
+    });
+    const bootstrap = await history(room.id, STEWARD_BOOTSTRAP_SCHEMA, 'original trusted declaration');
+    const threshold = await history(room.id, STEWARD_THRESHOLD_SCHEMA, 'quorum');
+    await owner.client.ingestRelayMessage({ type: 'verdant/thread-created/1', thread: room });
+    for (const event of [bootstrap, threshold]) {
+      assert.equal((await owner.client.ingestRelayMessage({ type: 'verdant/thread-event/1', event })).accepted, true);
+    }
+    const foreign = await history('thr-unrelated', STEWARD_BOOTSTRAP_SCHEMA, 'foreign governance');
+    const ordinary = await signTestEvent(owner.identity, { threadId: room.id, body: 'private old conversation' });
+    const forged = { ...await history(room.id, STEWARD_BOOTSTRAP_SCHEMA, 'forged'), signatureHex: '00'.repeat(64) };
+    owner.state.eventsMap.get(room.id)!.push(foreign, ordinary, forged, bootstrap);
+    owner.state.peerProfilesMap.set(pid(root), { hpkePublicKey: root.hpke.x });
+
+    async function drainOwnerOutbox() {
+      while (owner.state.retryingHeldPayloads) await new Promise<void>(resolve => setImmediate(resolve));
+      await owner.state.retryHeldThreadPayloads();
+    }
+    const wire: VerdantEnvelopeV2[] = [];
+    owner.state.ipnsMailbox = {
+      publishEnvelope: async (id: PrismInstanceIdentity, msg: Omit<Parameters<typeof createSignedEnvelopeV2>[1], 'deliveryClass'>) => {
+        const envelope = await createSignedEnvelopeV2(id, { ...msg, deliveryClass: 'persistent' });
+        wire.push(envelope);
+        return { envelope, seq: wire.length };
+      },
+    };
+    const sealed = (i: number) => (wire[i]!.payload.relayPayload as StitchRelayPayload).sealedChat!;
+    const opened = (i: number, recipient: typeof owner) => openChatPayload<StitchRelayPayload>({
+      sealed: sealed(i), recipientPrismIds: [pid(recipient)], hpkePrivateJwk: recipient.hpke,
+    });
+    assert.equal((await owner.client.updateThread(admitted)).ok, true);
+    assert.equal(wire.length, 1);
+    assert.deepEqual(Object.keys(sealed(0).recipients).sort(), [pid(owner), pid(root)].sort());
+    assert.equal(await opened(0, newcomer), null);
+    assert.doesNotMatch(JSON.stringify(wire[0]), /original trusted declaration|private old conversation|foreign governance/);
+    assert.deepEqual(owner.client.getSnapshot().heldDrafts[0]?.waitingFor, [pid(newcomer)]);
+    await drainOwnerOutbox();
+    owner.state.peerProfilesMap.set(pid(newcomer), { hpkePublicKey: newcomer.hpke.x });
+    await drainOwnerOutbox();
+    assert.equal(wire.length, 2);
+    assert.equal(wire[1]!.payloadKind, 'mls-ciphertext');
+    assert.deepEqual(Object.keys(sealed(1).recipients).sort(), admitted.participants.map(p => p.prismId).sort());
+    assert.equal(await opened(1, outsider), null);
+    const admission = await opened(1, newcomer);
+    assert.equal(admission?.type, 'verdant/thread-updated/1');
+    assert.deepEqual(admission?.governanceEvents, [bootstrap, threshold]);
+
+    // Only the mailbox carrier is a fixture. Verify the outer P-256 signature, then use the new
+    // browser's ordinary polling, HPKE, roster admission, event verification and stewardship fold.
+    newcomer.state.activeConfig = { ipnsPeerMailboxes: ['k51ownermailbox'] };
+    newcomer.state.ipnsMailbox = {
+      getLocalIpnsName: () => null,
+      pollPeerMailbox: async () => {
+        const key = owner.identity.publicKeyJwk;
+        const verified = await verifyEnvelopeV2(wire[1], {
+          knownKeyThumbprints: new Map([[pid(owner), `${key.x}.${key.y}`]]), requireKnownKey: true,
+        });
+        assert.ok(verified.ok);
+        return { headSeq: 2, envelopes: [verified.envelope] };
+      },
+    };
+    assert.equal(await newcomer.client.pollIpnsMailboxesNow(), 3);
+    const snap = newcomer.client.getSnapshot();
+    assert.deepEqual(snap.threads.find(t => t.id === room.id)?.participants, admitted.participants);
+    const received = snap.eventsByThread[room.id]!;
+    assert.deepEqual(received, [bootstrap, threshold]);
+    const stewardship = foldStewardship(received, signedByKeys([{ publicKeyXY: [root.identity.publicKeyJwk.x!, root.identity.publicKeyJwk.y!] }]));
+    assert.equal(stewardship.thresholds.releases, 2);
+    assert.deepEqual(stewardship.grants.map(g => g.subject), [pid(root)]);
+
+    assert.equal((await owner.client.updateThread({ ...admitted, title: 'Renamed' })).ok, true);
+    assert.equal((await opened(2, newcomer))?.governanceEvents, undefined, 'renames do not rebroadcast history');
+    const extended: StitchThread = { ...admitted, mlsEpoch: 3, participants: [...admitted.participants, human(outsider)] };
+    assert.equal((await owner.client.updateThread(extended)).ok, true);
+    assert.deepEqual(owner.client.getSnapshot().heldDrafts[0]?.waitingFor, [pid(outsider)]);
+    await drainOwnerOutbox();
+    const revoked = { ...extended, mlsEpoch: 4, participants: admitted.participants };
+    assert.equal((await owner.client.updateThread(revoked)).ok, true);
+    owner.state.peerProfilesMap.set(pid(outsider), { hpkePublicKey: outsider.hpke.x });
+    await drainOwnerOutbox();
+    assert.equal(wire.length, 5, 'the superseded admission never reseals to the removed member');
+    assert.ok(owner.client.getSnapshot().heldDrafts[0]?.needsReview);
+    owner.state.revokedHelpersMap.set(pid(outsider), {});
+    const denied = await owner.client.updateThread({ ...extended, mlsEpoch: 5 });
+    assert.match(denied.error ?? '', /ERR_REVOKED_MEMBER_READMISSION/);
+    assert.equal(wire.length, 5);
+  });
+
   it('a member without a key never holds a message: it goes sealed to held keys now and to the rest later', async () => {
     const client = new VerdantStitchSyncClient();
     const published: Array<{ payloadKind: string; payload: unknown }> = [];
@@ -359,4 +487,428 @@ describe('VerdantStitchSyncClient live updates', () => {
     await c.pollIpnsMailboxesNow().catch(() => 0);
     assert.deepEqual(polled, ['k51friendmailbox']);
   });
+});
+
+it('recovers a member message delivered in a poll before the human membership record', async () => {
+  const helper = await createPrismIdentity({ slug: 'helper', carrier: 'browser' });
+  const owner = await createPrismIdentity({ slug: 'owner', carrier: 'browser' });
+  const member = await createPrismIdentity({ slug: 'member', carrier: 'browser' });
+  const id = 'thr-receive-order';
+  const early = await signTestEvent(helper, { threadId: id, body: 'hello', senderKind: 'agent' });
+  const thread: StitchThread = {
+    id, title: 'Existing room', schema: 'verdant/universal-thread/1',
+    cardinality: 'multi-party', mlsEpoch: 1, createdAt: early.at, updatedAt: early.at,
+    participants: [helper, owner, member].map(person => ({
+      prismId: person.prismId, kind: person === helper ? 'agent' : 'human', label: person.prismId,
+    })),
+  };
+  const client = new VerdantStitchSyncClient();
+  const first = { senderPrismId: helper.prismId, payload: { relayPayload: { type: 'verdant/thread-event/1', event: early } } };
+  const second = { senderPrismId: owner.prismId, payload: { relayPayload: { type: 'verdant/thread-updated/1', thread } } };
+  let envelopes: Array<typeof first | typeof second> = [first];
+  Object.assign(client, { ipnsMailbox: {
+    setReadGateways() {}, getLocalIpnsName: () => 'fixture',
+    pollPeerMailbox: async () => ({ headSeq: 1, envelopes }),
+    retryUnresolvedRelayPayloads: async () => [],
+  } });
+  await client.pollIpnsMailboxesNow();
+  assert.equal(client.getSnapshot().threads.some(t => t.id === id), false);
+  envelopes = [second];
+  await client.pollIpnsMailboxesNow();
+  assert.deepEqual(client.getSnapshot().threads.find(t => t.id === id)?.participants, thread.participants);
+  envelopes = [first, second];
+  await client.pollIpnsMailboxesNow();
+  assert.deepEqual(client.getSnapshot().eventsByThread[id].map(e => e.id), [early.id]);
+});
+
+it('restores an archived epoch-32 sender preview and replays its history once', async () => {
+  const { saveEncryptedChatArchive } = await import('./verdantEncryptedChat');
+  const sender = await createPrismIdentity({ slug: 'archive-helper', carrier: 'browser' });
+  const owner = await createPrismIdentity({ slug: 'archive-owner', carrier: 'browser' });
+  const id: string = 'thr-saved-room';
+  const event = await signTestEvent(sender, { threadId: id, body: 'saved', mlsEpoch: 32, senderKind: 'agent' });
+  const preview: StitchThread = {
+    schema: 'verdant/universal-thread/1', id, title: id, cardinality: 'multi-party',
+    createdAt: event.at, updatedAt: event.at, mlsEpoch: 32,
+    participants: [{ prismId: sender.prismId, kind: 'agent', label: 'Helper' }],
+  };
+  const sample = {
+    archive: { threads: [preview], eventsByThread: { [id]: [event] } },
+    canonical: { ...preview, title: 'Bootstrap', participants: [...preview.participants,
+      { prismId: owner.prismId, kind: 'human' as const, label: 'Owner' }] },
+  };
+  // An optional local fixture exercises the same assertions with signed production events.
+  const fixture: typeof sample = process.env.VERDANT_ARCHIVE_TEST_FIXTURE
+    ? JSON.parse((await import('node:fs')).readFileSync(process.env.VERDANT_ARCHIVE_TEST_FIXTURE, 'utf8'))
+    : sample;
+  const room = fixture.canonical;
+  const history = fixture.archive.eventsByThread[room.id];
+  const keys = await crypto.subtle.generateKey('X25519', true, ['deriveBits']) as CryptoKeyPair;
+  const hpke = await crypto.subtle.exportKey('jwk', keys.privateKey);
+  await saveEncryptedChatArchive('stitch-history-v1', fixture.archive, hpke.x!);
+  const client = new VerdantStitchSyncClient();
+  Object.assign(client, { bootedRoot: { keys: { hpke }, linked: [room.participants.find(p => p.kind === 'human')!.prismId] } });
+  await client['restoreEncryptedArchive']();
+  assert.equal(client['threadsMap'].has(room.id), false);
+  assert.equal(client['rosterPages'].get(room.id)?.size, Math.ceil(history.length / 128));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await client.ingestRelayMessage({ type: 'verdant/thread-updated/1', thread: room });
+    assert.equal(result.accepted, true, result.reason);
+    assert.deepEqual(client.getSnapshot().threads.find(t => t.id === room.id), room);
+    assert.deepEqual(client.getSnapshot().eventsByThread[room.id].map(e => e.id), history.map(e => e.id));
+  }
+});
+
+
+it('renders signed addressed messages while another peer and a predecessor are blocked, and catches up without duplicates', { timeout: 10000 }, async () => {
+  const alice = await createPrismIdentity({ slug: 'alice', carrier: 'browser' });
+  const bob = await createPrismIdentity({ slug: 'bob', carrier: 'browser' });
+  const hpke = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']) as CryptoKeyPair;
+  const receiverKey = await crypto.subtle.exportKey('jwk', hpke.privateKey);
+  const aliceMailbox = await createEd25519IpnsKeypair();
+  const slowPeer = await createEd25519IpnsKeypair();
+  const records = new Map<string, Uint8Array>();
+  const route = 'https://test.invalid';
+  let unblock!: () => void;
+  const held = new Promise<void>((resolve) => { unblock = resolve; });
+  const requests = new Set<string>();
+  const heldParts = new Set<string>();
+  const router: typeof fetch = async (input, init) => {
+    const name = new URL(String(input)).pathname.split('/').pop()!;
+    if (init?.method === 'PUT') {
+      records.set(name, new Uint8Array(init.body as ArrayBuffer));
+      return new Response(null, { status: 200 });
+    }
+    const bytes = records.get(name);
+    return bytes ? new Response(bytes.slice()) : new Response(null, { status: 404 });
+  };
+  const writer = new VerdantIpnsMailboxClient({
+    routingUrl: route, fetchImpl: router,
+    initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: aliceMailbox, sequence: 0 },
+  });
+  const reader = new VerdantIpnsMailboxClient({ routingUrl: route, fetchImpl: async (input, init) => {
+    const name = new URL(String(input)).pathname.split('/').pop()!;
+    requests.add(name);
+    if (name === slowPeer.ipnsName || heldParts.has(name)) await held;
+    return router(input, init);
+  }});
+  const client = new VerdantStitchSyncClient();
+  const ctl = client as unknown as {
+    identity: PrismInstanceIdentity; bootedRoot: unknown; profilePublished: boolean;
+    activeConfig: unknown; ensureMailboxClient(): VerdantIpnsMailboxClient;
+  };
+  ctl.identity = bob;
+  ctl.bootedRoot = { keys: { hpke: receiverKey }, linked: [bob.prismId] };
+  ctl.profilePublished = true;
+  ctl.activeConfig = { ipnsPeerMailboxes: [slowPeer.ipnsName, aliceMailbox.ipnsName] };
+  ctl.ensureMailboxClient = () => reader;
+  const thread: StitchThread = {
+    schema: 'verdant/universal-thread/1', id: 'thr-live-has-history', title: 'live', cardinality: 'dyadic',
+    participants: [{ prismId: alice.prismId, kind: 'human', label: 'Alice' }, { prismId: bob.prismId, kind: 'human', label: 'Bob' }],
+    mlsEpoch: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  await client.ingestRelayMessage({ type: 'verdant/thread-created/1', thread });
+  async function publish(body: string) {
+    const event = await signTestEvent(alice, { threadId: thread.id, body });
+    const sealedChat = await sealChatPayload({ threadId: thread.id, senderPrismId: alice.prismId,
+      innerPayload: { type: 'verdant/thread-event/1', event }, recipientHpkeKeys: { [bob.prismId]: receiverKey.x! } });
+    const pub = await writer.publishEnvelope(alice, { destinationKeyId: thread.id, payloadKind: 'mls-ciphertext',
+      payload: { relayPayload: { type: sealedChat.schema, sealedChat } } });
+    if (body === 'live head on cold start') {
+      const prev = pub.envelope.payload.prev as { parts: { ipns: string }[] };
+      for (const part of prev.parts) heldParts.add(part.ipns);
+    }
+    return event.id;
+  }
+  function waitFor(id: string) {
+    return new Promise<void>((resolve) => {
+      const check = () => {
+        if (client.getSnapshot().eventsByThread[thread.id]?.some((ev) => ev.id === id)) {
+          unsubscribe();
+          resolve();
+        }
+      };
+      const unsubscribe = client.subscribe(check);
+      check();
+    });
+  }
+  const archived = await publish('archived');
+  const first = await publish('live head on cold start');
+  let subsequent: Promise<number> | undefined;
+  const rendering = waitFor(first);
+  let drained = false;
+  const initial = client.pollIpnsMailboxesNow().then(() => { drained = true; });
+  try {
+    await rendering;
+    assert.ok(requests.has(slowPeer.ipnsName));
+    assert.equal(drained, false);
+    const next = await publish('new head during the same blocked walk');
+    const secondRendering = waitFor(next);
+    subsequent = client.pollIpnsMailboxesNow();
+    await secondRendering;
+    assert.equal(drained, false);
+  } finally { unblock(); }
+  await Promise.all([initial, subsequent]);
+  await client.pollIpnsMailboxesNow();
+  const rows = client.getSnapshot().eventsByThread[thread.id]!;
+  assert.equal(rows.length, 3);
+  assert.ok(rows.some((ev) => ev.id === archived));
+  assert.equal(new Set(rows.map((ev) => ev.id)).size, 3);
+});
+
+it('every active room participant gets a mailbox read when the roster exceeds one cycle', async () => {
+  const client = new VerdantStitchSyncClient();
+  const names = await Promise.all(Array.from({ length: 10 }, async () => (await createEd25519IpnsKeypair()).ipnsName));
+  const polled = new Set<string>();
+  const ctl = client as unknown as {
+    activeConfig: unknown; threadsMap: Map<string, unknown>;
+    ensureMailboxClient(): unknown;
+  };
+  ctl.activeConfig = { ipnsPeerMailboxes: names };
+  ctl.threadsMap.set('large-room', { id: 'large-room', participants: names.map((mb, i) => ({
+    prismId: 'prism:peer-' + i, ipnsMailbox: mb, kind: 'human',
+  })) });
+  ctl.ensureMailboxClient = () => ({
+    getLocalIpnsName: () => null,
+    pollPeerMailbox: async (mb: string) => {
+      polled.add(mb);
+      return { headSeq: 0, envelopes: [], refused: [] };
+    },
+    retryUnresolvedRelayPayloads: async () => [],
+  });
+  await client.pollIpnsMailboxesNow({ activeThreadId: 'large-room' });
+  assert.equal(polled.size, 8);
+  await client.pollIpnsMailboxesNow({ activeThreadId: 'large-room' });
+  assert.equal(polled.size, names.length);
+});
+
+it('preserves every signed ID across two archived rooms larger than 1024 in total, restarts and duplicate addressed rosters', async () => {
+  const { saveEncryptedChatArchive, loadEncryptedChatArchive } = await import('./verdantEncryptedChat');
+  const { createSignedEnvelopeV2, verifyEnvelopeV2 } = await import('./verdantEnvelopeV2');
+  const owner = await createPrismIdentity({ slug: 'history-owner', carrier: 'browser' });
+  const member = await createPrismIdentity({ slug: 'history-reader', carrier: 'browser' });
+  const foreign = await createPrismIdentity({ slug: 'history-nonmember', carrier: 'browser' });
+  const hpkePair = await crypto.subtle.generateKey('X25519', true, ['deriveBits']) as CryptoKeyPair;
+  const hpke = await crypto.subtle.exportKey('jwk', hpkePair.privateKey);
+  const topics = await Promise.all(['archive-a', 'archive-b'].map(async (id) => {
+    const author = await createPrismIdentity({ slug: id, carrier: 'browser' });
+    const events = await Promise.all(Array.from({ length: 525 }, (_, i) =>
+      signTestEvent(author, { threadId: id, body: id + '-' + i, senderKind: 'agent', mlsEpoch: 32 })));
+    const preview: StitchThread = { schema: 'verdant/universal-thread/1', id, title: id, cardinality: 'multi-party',
+      mlsEpoch: 32, participants: [{ prismId: author.prismId, kind: 'agent', label: id }],
+      createdAt: events[0].at, updatedAt: events[events.length - 1].at };
+    const canonical: StitchThread = { ...preview, title: 'Canonical ' + id, mlsEpoch: 34,
+      participants: [...preview.participants, { prismId: owner.prismId, kind: 'human', label: 'Owner' },
+        { prismId: member.prismId, kind: 'human', label: 'Reader' }] };
+    const sealed = await sealChatPayload({ threadId: id, senderPrismId: owner.prismId,
+      recipientHpkeKeys: { [member.prismId]: hpke.x! },
+      innerPayload: { type: 'verdant/thread-updated/1', thread: canonical } });
+    const signed = await createSignedEnvelopeV2(owner, { destinationKeyId: id, deliveryClass: 'persistent',
+      payloadKind: 'mls-ciphertext', payload: { relayPayload: { type: sealed.schema, sealedChat: sealed } } });
+    const checked = await verifyEnvelopeV2(signed);
+    assert.ok(checked.ok);
+    return { id, preview, canonical, events, signed };
+  }));
+  await saveEncryptedChatArchive('stitch-history-v1', { threads: topics.map(t => t.preview),
+    eventsByThread: Object.fromEntries(topics.map(t => [t.id, t.events])) }, hpke.x!);
+  async function restored() {
+    const client = new VerdantStitchSyncClient();
+    Object.assign(client, { identity: member, profilePublished: true, bootedRoot: { keys: { hpke }, linked: [member.prismId] } });
+    await client['restoreEncryptedArchive']();
+    return client;
+  }
+  const first = await restored();
+  assert.equal(first.getSnapshot().threads.length, 0);
+  await first['persistEncryptedArchive']();
+  const second = await restored();
+  assert.equal(second.getSnapshot().threads.length, 0);
+  const outsider = await createSignedEnvelopeV2(foreign, { deliveryClass: 'persistent', payloadKind: 'mls-ciphertext',
+    destinationKeyId: topics[0].id, payload: topics[0].signed.payload });
+  assert.ok((await verifyEnvelopeV2(outsider)).ok);
+  const envelopes = [outsider];
+  Object.assign(second, { ipnsMailbox: { setReadGateways() {}, getLocalIpnsName: () => 'fixture',
+    pollPeerMailbox: async () => ({ headSeq: 2, envelopes }), retryUnresolvedRelayPayloads: async () => [] } });
+  await second.pollIpnsMailboxesNow();
+  assert.equal(second.getSnapshot().threads.length, 0, 'authentic outsider cannot release a pending room');
+  envelopes.splice(0, envelopes.length, ...topics.map(t => t.signed));
+  await second.pollIpnsMailboxesNow();
+  await second.pollIpnsMailboxesNow();
+  function assertHistory(client: VerdantStitchSyncClient) {
+    for (const t of topics) {
+      assert.deepEqual(client.getSnapshot().threads.find(th => th.id === t.id)?.participants, t.canonical.participants);
+      const ids = (client.getSnapshot().eventsByThread[t.id] ?? []).map(e => e.id);
+      assert.equal(ids.length, t.events.length, 'all original events in ' + t.id);
+      assert.deepEqual([...ids].sort(), t.events.map(e => e.id).sort());
+    }
+  }
+  assertHistory(second);
+  const wrong = await signTestEvent(foreign, { threadId: topics[0].id, body: 'not a member' });
+  const tampered = { ...topics[1].events[0], body: 'modified in transit' };
+  for (const event of [wrong, tampered]) {
+    const verdict = await second.ingestRelayMessage({ type: 'verdant/thread-event/1', event });
+    assert.equal(verdict.accepted, false);
+  }
+  await second['persistEncryptedArchive']();
+  assertHistory(await restored());
+
+  // A paused tab must not restore its superseded page pointers or replace the committed event sets.
+  await first['persistEncryptedArchive']();
+  assertHistory(await restored());
+
+  // Exercise a failed migration separately, retaining the encrypted source until the retry can commit.
+  await saveEncryptedChatArchive('stitch-history-v1', { threads: topics.map(t => t.preview),
+    eventsByThread: Object.fromEntries(topics.map(t => [t.id, t.events])) }, hpke.x!);
+  const interrupted = await restored();
+  // Interrupt the migration's final write; the previous encrypted archive must still contain all originals.
+  const idbDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  try {
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: {
+      open: () => { throw new Error('injected storage failure'); },
+    } });
+    await interrupted['persistEncryptedArchive']();
+    assert.match(interrupted.getSnapshot().lastRefusal ?? '', /could not be saved/);
+  } finally {
+    if (idbDescriptor) Object.defineProperty(globalThis, 'indexedDB', idbDescriptor);
+    else Reflect.deleteProperty(globalThis, 'indexedDB');
+  }
+  const retained = await loadEncryptedChatArchive<{ eventsByThread: Record<string, StitchThreadEvent[]> }>('stitch-history-v1', hpke);
+  for (const t of topics) assert.deepEqual(retained?.eventsByThread[t.id].map(e => e.id), t.events.map(e => e.id));
+  await interrupted['persistEncryptedArchive']();
+  assert.equal((await restored()).getSnapshot().threads.length, 0);
+
+  const bounded = new VerdantStitchSyncClient();
+  const signed = topics.flatMap(t => t.events);
+  for (const event of signed.slice(0, 1024)) assert.equal(bounded['holdUntilRoster'](event), true);
+  assert.equal(bounded['holdUntilRoster'](signed[1024]), false);
+  assert.equal(bounded['pendingRosterEvents'].size, 1024);
+  assert.ok(bounded['pendingRosterEvents'].has(signed[0].id));
+  assert.ok(bounded.getSnapshot().lastRefusal?.includes(signed[1024].id));
+});
+
+it('recovers a signed addressed IPNS event after a crash before archive commit, offline and exactly once', async () => {
+  const { listEncryptedArchiveKeys, loadEncryptedChatArchive, saveEncryptedChatArchive } = await import('./verdantEncryptedChat');
+  const { sha256HexBytes } = await import('./verdantPushClient');
+  const author = await createPrismIdentity({slug: 'journal-author', carrier: 'browser'});
+  const reader = await createPrismIdentity({slug: 'journal-reader', carrier: 'browser'});
+  const kp = await crypto.subtle.generateKey('X25519', true, ['deriveBits']) as CryptoKeyPair;
+  const hpke = await crypto.subtle.exportKey('jwk', kp.privateKey);
+  const at = new Date().toISOString();
+  const room: StitchThread = {schema:'verdant/universal-thread/1',id:'thr-commit-before-seen',title:'original room',cardinality:'dyadic',
+    mlsEpoch:1,createdAt:at,updatedAt:at,participants:[author,reader].map(i=>({prismId:i.prismId,kind:'human',label:i.prismId}))};
+  const previous = await signTestEvent(author,{threadId:room.id,body:'original'});
+  const event = await signTestEvent(author,{threadId:room.id,kind:'proposal',mlsEpoch:2,body:'proposal'});
+  const newClient = () => {
+    const c = new VerdantStitchSyncClient();
+    Object.assign(c,{identity:reader, bootedRoot:{keys:{hpke},linked:[reader.prismId]}});
+    return c;
+  };
+  const prefix=`stitch-ipns-incoming-v1/${reader.prismId}/${hpke.x}/`;
+  await saveEncryptedChatArchive('stitch-history-v1',{threads:[room],eventsByThread:{[room.id]:[previous]}},hpke.x!);
+  const wire={type:'verdant/encrypted-chat/1',sealedChat:await sealChatPayload({threadId:room.id,senderPrismId:author.prismId,
+    recipientHpkeKeys:{[reader.prismId]:hpke.x!},innerPayload:{type:'verdant/thread-event/1',event}})};
+  const bytes=te.encode(JSON.stringify(wire));
+  const envelope=await createSignedEnvelopeV2(author,{destinationKeyId:room.id,deliveryClass:'persistent',payloadKind:'mls-ciphertext',
+    payload:{relayPayloadRef:{sha256:await sha256HexBytes(bytes),bytes:bytes.length,parts:[]}}});
+  const unavailable={resolveRelayPayload:async()=>undefined} as unknown as VerdantIpnsMailboxClient;
+  const online={resolveRelayPayload:async()=>wire} as unknown as VerdantIpnsMailboxClient;
+  const initial=newClient();
+  await initial['restoreEncryptedArchive']();
+  await initial['retainIpnsPacket'](envelope);
+  await initial['displayVerifiedIpnsMessage'](online,envelope);
+  assert.deepEqual(initial.getSnapshot().eventsByThread[room.id].map(e=>e.id),[previous.id], 'future epoch waits');
+  assert.deepEqual(await listEncryptedArchiveKeys(prefix),[prefix+envelope.digest]);
+
+  const restarted=newClient();
+  await restarted['restoreEncryptedArchive']();
+  await restarted.ingestRelayMessage({type:'verdant/thread-updated/1',thread:{...room,mlsEpoch:2}});
+  await restarted['persistEncryptedArchive'](true);
+  Object.assign(restarted,{persistEncryptedArchive:async()=>{throw new Error('simulated transaction abort');}});
+  await restarted['replayIpnsPackets'](unavailable);
+  assert.ok(restarted.getSnapshot().eventsByThread[room.id].some(e=>e.id===event.id),'in-memory render');
+  assert.deepEqual(await listEncryptedArchiveKeys(prefix),[prefix+envelope.digest],'render cannot retire intent on failed archive');
+  const before=await loadEncryptedChatArchive<{eventsByThread:Record<string,StitchThreadEvent[]>}>('stitch-history-v1',hpke,true);
+  assert.ok(!before!.eventsByThread[room.id].some(e=>e.id===event.id),'failed write left disk intact');
+
+  const recovered=newClient();
+  await recovered['restoreEncryptedArchive']();
+  await recovered['replayIpnsPackets'](unavailable);
+  await recovered['replayIpnsPackets'](unavailable);
+  assert.deepEqual(await listEncryptedArchiveKeys(prefix),[],'retire only with encrypted archive');
+  const after=await loadEncryptedChatArchive<{eventsByThread:Record<string,StitchThreadEvent[]>}>('stitch-history-v1',hpke,true);
+  assert.deepEqual(after!.eventsByThread[room.id].map(e=>e.id).sort(),[previous.id,event.id].sort());
+
+  // An old tab may arrive after the winning transaction, with either the descriptor or its resolved wire.
+  await initial['retainIpnsPacket'](envelope);
+  await saveEncryptedChatArchive(prefix+envelope.digest,{envelope,wire},hpke.x!,{guardAdmissionWith:hpke});
+  const noReads={resolveRelayPayload:async()=>{throw new Error('already admitted wrapper requested detached parts');}} as unknown as VerdantIpnsMailboxClient;
+  const next=newClient();
+  await next['restoreEncryptedArchive']();
+  await next['displayVerifiedIpnsMessage'](noReads,envelope);
+  assert.deepEqual(await listEncryptedArchiveKeys(prefix),[],'both stale writes are suppressed');
+  assert.deepEqual(next.getSnapshot().eventsByThread[room.id].map(e=>e.id).sort(),[previous.id,event.id].sort());
+
+  const later=await signTestEvent(author,{threadId:room.id,mlsEpoch:2,body:'another signed event'});
+  const laterWire={type:'verdant/encrypted-chat/1',sealedChat:await sealChatPayload({threadId:room.id,senderPrismId:author.prismId,
+    recipientHpkeKeys:{[reader.prismId]:hpke.x!},innerPayload:{type:'verdant/thread-event/1',event:later}})};
+  const laterBytes=te.encode(JSON.stringify(laterWire));
+  const other=await createSignedEnvelopeV2(author,{destinationKeyId:room.id,deliveryClass:'persistent',payloadKind:'mls-ciphertext',
+    payload:{relayPayloadRef:{sha256:await sha256HexBytes(laterBytes),bytes:laterBytes.length,parts:[]}}});
+  await next['retainIpnsPacket'](other);
+  await next['displayVerifiedIpnsMessage'](unavailable,other);
+  assert.deepEqual(await listEncryptedArchiveKeys(prefix),[prefix+other.digest]);
+  await next['replayIpnsPackets']({resolveRelayPayload:async()=>laterWire} as unknown as VerdantIpnsMailboxClient);
+  assert.deepEqual(await listEncryptedArchiveKeys(prefix),[]);
+  assert.deepEqual(next.getSnapshot().eventsByThread[room.id].map(e=>e.id).sort(),[previous.id,event.id,later.id].sort());
+});
+
+it('drains every local ciphertext page while four unrelated detached reads are stalled', {timeout:10000}, async () => {
+  const {saveEncryptedChatArchive, loadEncryptedChatArchive, listEncryptedArchiveKeys} = await import('./verdantEncryptedChat');
+  const {sha256HexBytes} = await import('./verdantPushClient');
+  const owner = await createPrismIdentity({slug:'scan-owner',carrier:'browser'});
+  const reader = await createPrismIdentity({slug:'scan-reader',carrier:'browser'});
+  const kp = await crypto.subtle.generateKey('X25519',true,['deriveBits']) as CryptoKeyPair;
+  const hpke = await crypto.subtle.exportKey('jwk',kp.privateKey);
+  const at = new Date().toISOString();
+  const room: StitchThread = {schema:'verdant/universal-thread/1', id:'thr-pending-scan',title:'Scan',cardinality:'dyadic',
+    mlsEpoch:1,createdAt:at,updatedAt:at,participants:[owner,reader].map(i=>({prismId:i.prismId,kind:'human',label:i.prismId}))};
+  const client = new VerdantStitchSyncClient();
+  Object.assign(client,{identity:reader,bootedRoot:{keys:{hpke},linked:[reader.prismId]}});
+  await saveEncryptedChatArchive('stitch-history-v1',{threads:[room],eventsByThread:{[room.id]:[]}},hpke.x!);
+  await client['restoreEncryptedArchive']();
+  const prefix = client['ipnsPacketPrefix']();
+  async function makePacket(i:number) {
+    const event=await signTestEvent(owner,{threadId:room.id,body:'test '+i});
+    const wire={type:'verdant/encrypted-chat/1',sealedChat:await sealChatPayload({threadId:room.id,senderPrismId:owner.prismId,
+      recipientHpkeKeys:{[reader.prismId]:hpke.x!},innerPayload:{type:'verdant/thread-event/1',event}})};
+    const bytes=te.encode(JSON.stringify(wire));
+    const envelope=await createSignedEnvelopeV2(owner,{destinationKeyId:room.id,deliveryClass:'persistent',payloadKind:'mls-ciphertext',
+      payload:{relayPayloadRef:{sha256:await sha256HexBytes(bytes),bytes:bytes.length,parts:[]}}});
+    return {event,wire,envelope};
+  }
+  const packets = await Promise.all(Array.from({length:24},(_,i)=>makePacket(i)));
+  packets.sort((a,b)=>a.envelope.digest<b.envelope.digest?-1:1);
+  for (const [index,packet] of packets.entries()) {
+    await saveEncryptedChatArchive(prefix+packet.envelope.digest,index<4?{envelope:packet.envelope}:packet,hpke.x!);
+  }
+  let start!:()=>void, release!:()=>void, active=0;
+  const started=new Promise<void>(yes=>{start=yes}), paused=new Promise<void>(yes=>{release=yes});
+  const mailbox={resolveRelayPayload:async()=>{if(++active===4)start();await paused;return undefined;}} as unknown as VerdantIpnsMailboxClient;
+  const first=client['replayIpnsPackets'](mailbox);
+  let second:Promise<void>|undefined;
+  try {
+    await started;
+    const archived=async()=>(await loadEncryptedChatArchive<{eventsByThread:Record<string,StitchThreadEvent[]>}>('stitch-history-v1',hpke,true))!.eventsByThread[room.id].map(e=>e.id).sort();
+    const wanted=packets.slice(4).map(p=>p.event.id).sort();
+    assert.deepEqual(await archived(),wanted,'all local pages committed before unrelated network reads finish');
+    const later=await makePacket(24);
+    await saveEncryptedChatArchive(prefix+later.envelope.digest,later,hpke.x!);
+    second=client['replayIpnsPackets'](mailbox);
+    await client['ipnsReplay'];
+    assert.deepEqual(await archived(),[...wanted,later.event.id].sort(),'new local work remains independent of the previous stalled pool');
+    assert.equal(active,4,'overlapping local scans never create extra detached fetches');
+  } finally {
+    release();
+    await Promise.all([first,second]);
+  }
+  assert.deepEqual(await listEncryptedArchiveKeys(prefix),packets.slice(0,4).map(p=>prefix+p.envelope.digest));
 });

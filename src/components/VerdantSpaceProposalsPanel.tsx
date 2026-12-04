@@ -4,7 +4,7 @@
  * context. Stewards are contextual: they come from signed Space events, starting from a bootstrap
  * declaration by a signer this build already trusts as a release root. Nothing here names a person.
  */
-import { useMemo, useState, useSyncExternalStore, type FC } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type FC } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -19,7 +19,8 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
-import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
+import { getVerdantStitchSyncClient, verifyStitchEventSignature, type StitchThreadEvent } from '../engine/verdantStitchSync';
+import { stewardBootstrapDeclarations, stewardEnrollmentRoute } from '../engine/verdantStewardEnrollmentRoute';
 import { releaseGrantKeys } from '../engine/verdantUiProgram';
 import {
   REQUIRED_RELEASE_GATES,
@@ -171,6 +172,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
     onSelectProposal?.(id);
   };
 
+  const isRootKey = useMemo(() => signedByKeys(rootGrantKeys ?? releaseGrantKeys()), [rootGrantKeys]);
   const { allEvents, proposals, stewardship, threadOf, roots, spaceThread } = useMemo(() => {
     const threadOf = new Map<string, string>();
     const events = Object.entries(snap.eventsByThread).flatMap(([threadId, evs]) =>
@@ -179,7 +181,6 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
         return e;
       }),
     );
-    const isRootKey = signedByKeys(rootGrantKeys ?? releaseGrantKeys());
     const stewardship = foldStewardship(events, isRootKey);
     // Prism IDs seen signing with a release steward key (the viewer included, once it has signed).
     const roots = new Set(events.filter((e) => isRootKey(e)).map((e) => e.senderPrismId));
@@ -197,7 +198,19 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
     );
     const firstProposalThread = proposals.length ? threadOf.get(proposals[0]!.revisions[0]!.eventId) ?? null : null;
     return { allEvents: events, proposals, stewardship, threadOf, roots, spaceThread: boot ? threadOf.get(boot.id) ?? null : firstProposalThread };
-  }, [snap]);
+  }, [snap, isRootKey]);
+
+  const declarations = useMemo(() => stewardBootstrapDeclarations(snap, isRootKey), [snap, isRootKey]);
+  const [signatures, setSignatures] = useState<ReadonlyMap<StitchThreadEvent, boolean>>(new Map());
+  useEffect(() => {
+    const unchecked = declarations.filter(event => !signatures.has(event));
+    if (!unchecked.length) return;
+    let current = true;
+    void Promise.all(unchecked.map(async event => [event, await verifyStitchEventSignature(event).then(v => v.ok, () => false)] as const))
+      .then(results => { if (current) setSignatures(previous => new Map([...previous, ...results])); });
+    return () => { current = false; };
+  }, [declarations, signatures]);
+  const enrollmentRoute = stewardEnrollmentRoute(snap, context, declarations, signatures);
 
   const me = snap.localPrismId;
   const contexts = [...new Set(stewardship.grants.filter((g) => !g.revokedAt).map((g) => g.context))].sort();
@@ -580,7 +593,13 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
           onSubmit={(e) => {
             e.preventDefault();
             if (!me || !context.trim() || !work.trim()) return;
-            void send('enroll', spaceThread, `Steward enrollment request for ${context.trim()}`, {
+            const latest = client.getSnapshot();
+            const destination = stewardEnrollmentRoute(latest, context, stewardBootstrapDeclarations(latest, isRootKey), signatures);
+            if (!destination.threadId || destination.threadId !== enrollmentRoute.threadId || latest.localPrismId !== me) {
+              setNote(destination.threadId ? 'The enrollment destination changed. Review it and submit again.' : destination.message);
+              return;
+            }
+            void send('enroll', destination.threadId, `Steward enrollment request for ${context.trim()}`, {
               schema: STEWARD_ENROLLMENT_SCHEMA,
               applicant: me,
               context: context.trim(),
@@ -597,9 +616,10 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
             Work you can take on there
             <input value={work} onChange={(e) => setWork(e.target.value)} className="mt-0.5 h-8 rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-[#141B26]" />
           </label>
-          <button type="submit" disabled={busy !== null || !me} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-800 disabled:opacity-50 dark:border-slate-600 dark:text-slate-100">
+          <button type="submit" disabled={busy !== null || !enrollmentRoute.threadId || !work.trim()} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-800 disabled:opacity-50 dark:border-slate-600 dark:text-slate-100">
             <UserPlus className="h-3.5 w-3.5" /> Ask to be a steward
           </button>
+          <p role="status" className="w-full text-xs text-slate-600 dark:text-slate-300">{enrollmentRoute.message}</p>
         </form>
         {note && <p className="text-xs text-slate-600 dark:text-slate-300">{note}</p>}
       </section>

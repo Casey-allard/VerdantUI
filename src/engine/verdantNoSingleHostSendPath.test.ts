@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { VerdantSpaceProposalsPanel } from '../components/VerdantSpaceProposalsPanel';
+import { stewardBootstrapDeclarations, stewardEnrollmentRoute } from './verdantStewardEnrollmentRoute';
 import { VerdantMcpRuntime, verifyCandidateManifestAndMediaInventory } from '../../scripts/verdant-mcp-server';
 import { probeIpfsGatewayRoutes } from '../../scripts/mirror-publish';
 import { evaluateVerdantRatchet, loadRatchetSnapshot } from '../../scripts/ratchet-gate';
@@ -51,10 +52,10 @@ import {
   SPACE_STEWARD_SIGNATURE_SCHEMA,
 } from './verdantSpaceProposals';
 import {
-  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_BOOTSTRAP_SCHEMA, signedByKeys,
 } from './verdantStewardship';
 import {
-  VerdantStitchSyncClient,
+  VerdantStitchSyncClient, verifyStitchEventSignature,
   type StitchOutboxEntry,
   type StitchOutboxStore,
   type StitchThread,
@@ -938,6 +939,43 @@ describe('sp-no-single-host-send-path-v1 r2 (NS-1..NS-8) & Proposal Card Signed-
     }
   });
 
+  it('steward enrollment waits for an authenticated context and an admitted room, in either arrival order', async () => {
+    const root = await createPrismIdentity({ slug: 'root', carrier: 'browser' });
+    const applicant = await createPrismIdentity({ slug: 'applicant', carrier: 'browser' });
+    const trust = signedByKeys([{ publicKeyXY: [root.publicKeyJwk.x!, root.publicKeyJwk.y!] }]);
+    const declare = (threadId: string, contexts: string[], signer = root) => signThreadEvent(signer, {
+      threadId, kind: 'frame-update', body: 'Bootstrap governance', data: { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts },
+    });
+    const accepted = await declare('gov-a', ['releases']);
+    const different = await declare('gov-b', ['design']);
+    const conflict = await declare('gov-b', ['releases']);
+    const outsider = await declare('proposal-room', ['releases'], applicant);
+    const forged = { ...accepted, signatureHex: '00'.repeat(64) };
+    const makeRoom = (id: string, joined = false): StitchThread => ({
+      schema: 'verdant/universal-thread/1', id, title: 'A room', cardinality: 'multi-party', mlsEpoch: 2,
+      participants: (joined ? [root, applicant] : [root]).map(p => ({ prismId: p.prismId, kind: 'human' })),
+      createdAt: accepted.at, updatedAt: accepted.at,
+    });
+    const route = async (eventsByThread: Record<string, StitchThreadEvent[]>, threads: StitchThread[], name = 'releases') => {
+      const snapshot = { localPrismId: applicant.prismId, linkedPrismIds: [], threads, eventsByThread };
+      const declarations = stewardBootstrapDeclarations(snapshot, trust);
+      const signatures = new Map(await Promise.all(declarations.map(async e => [e, (await verifyStitchEventSignature(e)).ok] as const)));
+      return stewardEnrollmentRoute(snapshot, name, declarations, signatures);
+    };
+    const proposalRoom = makeRoom('proposal-room');
+    const canonical = makeRoom('gov-a', true);
+    assert.match((await route({ 'proposal-room': [outsider, accepted] }, [proposalRoom])).message, /signed governance snapshot/);
+    assert.equal((await route({ 'gov-a': [forged] }, [canonical])).threadId, null, 'copying the trusted public key cannot authenticate the declaration');
+    assert.match((await route({ 'gov-a': [accepted] }, [proposalRoom])).message, /gov-a.*signed roster/);
+    assert.equal((await route({ 'gov-a': [accepted] }, [makeRoom('gov-a')])).threadId, null);
+    assert.equal((await route({}, [canonical])).threadId, null, 'a room roster alone is insufficient');
+    assert.equal((await route({ 'gov-b': [different], 'gov-a': [accepted, accepted] }, [proposalRoom, canonical])).threadId, 'gov-a');
+    assert.equal((await route({ 'gov-a': [accepted] }, [canonical], 'design')).threadId, null);
+    const first = await route({ 'gov-a': [accepted], 'gov-b': [conflict] }, [canonical]);
+    const second = await route({ 'gov-b': [conflict], 'gov-a': [accepted] }, [canonical]);
+    assert.equal(first.threadId, null); assert.match(first.message, /gov-a, gov-b/); assert.deepEqual(first, second);
+  });
+
   it('Proposal Card UI: visibly renders green "Signed by you" badge, signer summary, and Stewards threshold guidance when promoted and signed without threshold', async () => {
     const rootSteward = await createPrismIdentity({ slug: 'ui-steward', carrier: 'browser' });
     const refiner = await createPrismIdentity({ slug: 'ui-refiner', carrier: 'local' });
@@ -1024,6 +1062,11 @@ describe('sp-no-single-host-send-path-v1 r2 (NS-1..NS-8) & Proposal Card Signed-
       }),
     );
 
+    const firstRoot = renderToStaticMarkup(createElement(VerdantSpaceProposalsPanel, {
+      stitchClient: { ...mockClient, getSnapshot: () => ({ ...mockSnap, eventsByThread: { [threadId]: [propEv, agreeEv, promoteEv, signEv] } }) as never },
+      rootGrantKeys: [{ publicKeyXY: [String(rootSteward.publicKeyJwk.x), String(rootSteward.publicKeyJwk.y)] }],
+    }));
+    assert.match(firstRoot, /Declare myself first steward of engineering/, 'first trusted root can still bootstrap an unstewarded context');
     assert.ok(html.includes(`data-testid="proposal-signed-by-you-${propId}"`), 'must render green Signed by you badge');
     assert.ok(html.includes('Signed by you'), 'badge text must say Signed by you');
     assert.ok(html.includes(`data-testid="proposal-signer-summary-${propId}"`), 'must render signer summary');

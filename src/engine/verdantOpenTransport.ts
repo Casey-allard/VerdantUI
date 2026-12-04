@@ -1423,6 +1423,7 @@ function decodeCborMap(bytes: Uint8Array): Record<string, unknown> {
 export async function verifyAndDecodeIpnsV2Record(
   ipnsName: string,
   recordBytes: Uint8Array,
+  options?: { readonly requireSignedFields?: boolean },
 ): Promise<VerifiedIpnsV2Record> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return { ok: false, reason: 'WebCrypto unavailable', ipnsName };
@@ -1508,6 +1509,11 @@ export async function verifyAndDecodeIpnsV2Record(
     return { ok: false, reason: err instanceof Error ? err.message : 'malformed IPNS V2 CBOR data', ipnsName };
   }
 
+  if (options?.requireSignedFields &&
+      (!(cborMap.Value instanceof Uint8Array) || !(cborMap.Validity instanceof Uint8Array) ||
+       cborMap.ValidityType !== 0 || !Number.isSafeInteger(cborMap.Sequence) || Number(cborMap.Sequence) < 0)) {
+    return {ok: false, reason: 'missing or invalid signed IPNS value, sequence or end of life', ipnsName};
+  }
   const cborVal = cborMap.Value;
   const effectiveValueBytes =
     cborVal instanceof Uint8Array

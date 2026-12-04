@@ -279,3 +279,86 @@ describeCdn('lastSeqByPeer guard: an unfinished prev walk is resumed, never skip
     }
   });
 });
+
+import { createSignedEnvelopeV2 } from './verdantEnvelopeV2';
+import { prepareV2OnlyPartsSigned } from './verdantIpnsMailbox';
+import { createSignedIpnsV2Record, encodeIdentityCidV1 } from './verdantOpenTransport';
+
+itCdn('reconciles only the verified predecessor of the highest agreed head across confirming routes', async () => {
+  const mailbox = await guardKeypair();
+  const sender = await createPrismIdentity({ slug: 'archive-owner', carrier: 'browser' });
+  const makeEnvelope = (payload: Record<string, unknown>) => createSignedEnvelopeV2(sender, {
+    destinationKeyId: 'history-test', deliveryClass: 'persistent', payloadKind: 'catalog-pin',
+    payload: { ...payload, ipnsMailbox: mailbox.ipnsName },
+  });
+  const encode = (x: unknown) => new TextEncoder().encode(JSON.stringify(x));
+  const record = (env: unknown, seq: number) => createSignedIpnsV2Record({
+    privateKeyJwk: mailbox.privateKeyJwk, value: '/ipfs/' + encodeIdentityCidV1(encode(env)),
+    sequence: seq, ttlMs: 30000, validityMs: 3600000, v2Only: true,
+  });
+  const prior = await makeEnvelope({ note: 'archived'.repeat(680) });
+  const alt = await makeEnvelope({ note: 'other signed envelope' });
+  const parts = await prepareV2OnlyPartsSigned(encode(prior), 'prev');
+  assert.ok(parts.parts.length > 1);
+  const locator = { seq: 1, id: prior.id, digest: prior.digest, sha256: parts.sha256, parts: parts.parts };
+  const head = await record(await makeEnvelope({ prev: locator }), 2);
+  const low = await record(prior, 1);
+  const fork = await record(alt, 2);
+  const wrong = await record(await makeEnvelope({ prev: { ...locator, id: alt.id, digest: alt.digest } }), 2);
+  const badSequence = await record(await makeEnvelope({ prev: { ...locator, seq: 2 } }), 2);
+  const broken = await prepareV2OnlyPartsSigned(encode({ ...prior, signatures: { ...prior.signatures, p256Hex: '00' } }), 'prev');
+  const badSignature = await record(await makeEnvelope({ prev: { ...locator, sha256: broken.sha256, parts: broken.parts } }), 2);
+  for (const scenario of ['alternate', 'split', 'present', 'corrupt', 'conflict', 'older', 'wrong-chain', 'bad-sequence', 'bad-signature'] as const) {
+    const partFetches: string[] = [];
+    const highest = scenario === 'wrong-chain' ? wrong : scenario === 'bad-sequence' ? badSequence : scenario === 'bad-signature' ? badSignature : head;
+    const archive = scenario === 'bad-signature' ? broken : parts;
+    const read: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      const slower = url.hostname === 'second.example';
+      const name = url.pathname.split('/').pop()!;
+      if (name === mailbox.ipnsName) {
+        if (slower) await new Promise((resolve) => setTimeout(resolve, 30));
+        const bytes = slower && scenario === 'conflict' ? fork : slower && scenario === 'older' ? low : highest;
+        return new Response(bytes.slice());
+      }
+      const index = archive.signedRecords.findIndex((a) => a.ipnsName === name);
+      if (index < 0) return new Response(null, { status: 404 });
+      partFetches.push(url.hostname);
+      if (slower && !url.pathname.startsWith('/ipns/')) return new Response(null, { status: 404 });
+      if (scenario === 'corrupt') return new Response(new Uint8Array([1, 2]));
+      if (scenario === 'split' ? slower === (index === 0) : !slower) return new Response(null, { status: 404 });
+      return new Response(archive.signedRecords[index].recordBytes.slice());
+    };
+    const client = new GuardClient({
+      routingUrl: 'https://first.example', fetchImpl: read,
+      readGateways: [
+        { url: 'https://first.example', kind: 'delegated-routing' },
+        { url: 'https://second.example', kind: 'trustless-gateway' },
+      ],
+      initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mailbox, sequence: 1 },
+    });
+    const state = await client.reconcileHead({
+      envelopeId: scenario === 'present' ? prior.id : alt.id,
+      envelopeDigest: scenario === 'present' ? prior.digest : alt.digest, candidateSeq: 2,
+    });
+    if (scenario === 'present') {
+      assert.equal(state.status, 'committed');
+      assert.equal(state.matchedAtSeq, 1);
+      assert.ok(partFetches.includes('second.example'));
+    } else if (scenario === 'alternate' || scenario === 'split') {
+      assert.equal(state.status, 'absent', scenario);
+      assert.equal(state.reservedRecordSuperseded, true, scenario);
+      assert.equal(state.completeHistoryVerified, true, scenario);
+      assert.ok(partFetches.includes('second.example'));
+    } else {
+      assert.equal(state.status, 'indeterminate', scenario);
+      assert.equal(state.reservedRecordSuperseded, false, scenario);
+      assert.equal(state.completeHistoryVerified, false, scenario);
+    }
+    if (scenario === 'conflict') {
+      assert.equal(state.conflictAtHighestSequence, true);
+      assert.equal(partFetches.length, 0);
+    }
+    if (scenario === 'older') assert.ok(!partFetches.includes('second.example'), 'stale head must not authorize archive reads');
+  }
+});

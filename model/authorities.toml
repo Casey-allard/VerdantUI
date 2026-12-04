@@ -140,3 +140,30 @@ source = "https://modelcontextprotocol.io/specification"
 citation = "MCP-SCHEMA-2026-07-28 — closed tool input schemas, _meta instance audience binding, and CallToolResult isError refusal semantics"
 scope = "Verified MCP agent surface (surface/mcp-tools.json) and 2-stage Stitch sealed relay admission (VerdantUI.Relay)"
 realized_by = ["VUI-RELAY-01", "VUI-RELAY-02", "VUI-RELAY-03"]
+
+[[authority]]
+id = "WHATWG-SSE-PAIRED-CHAT"
+name = "HTML server-sent events"
+edition = "Living Standard"
+source = "https://html.spec.whatwg.org/multipage/server-sent-events.html"
+citation = "HTML server-sent events, event stream format"
+scope = "UTF-8 event stream framing of encrypted replies to a paired browser"
+realized_by = ["VUI-PAIRED-CHAT-PUSH-01"]
+
+[[authority]]
+id = "W3C-PUSH-SCOPED-RECEIVE"
+name = "Push API"
+edition = "W3C Working Draft"
+source = "https://www.w3.org/TR/push-api/"
+citation = "PushEvent.data carries user-agent-decrypted Web Push content to the subscription's worker"
+scope = "Per-peer scoped delivery into the existing browser event admission and encrypted archive"
+realized_by = ["VUI-SCOPED-CHAT-INBOX-01"]
+
+[[authority]]
+id = "IPFS-IPNS-RECORD-V2"
+name = "IPNS Record and Protocol"
+edition = "IPNS V2"
+source = "https://specs.ipfs.tech/ipns/ipns-record/"
+citation = "A valid signed IPNS record binds its name to a value, sequence and validity."
+scope = "Validate and order signed IPNS records before selecting a mailbox head."
+realized_by = ["VUI-MAILBOX-ROOM-RECOVERY-01"]
