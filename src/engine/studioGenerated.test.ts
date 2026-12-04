@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createFixtureAssessor } from './releaseQualification.fixture.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -781,6 +782,11 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
         git('init', '-q', '-b', 'main');
         git('add', 'package.json');
         git('commit', '-q', '-m', 'seed');
+        const assessor = await createFixtureAssessor();
+        const thread = runtime.updateThreadParticipants(thr.id,[{prismId:rtId.prismId,kind:'human',label:'Test steward'},assessor.member]);
+        const authority = assessor.attach(runtime,thread,rtId.prismId);
+        const commit=git('commit-tree','HEAD^{tree}','-p','HEAD','-m','Qualified earlier version').toString().trim();
+        const tree=git('rev-parse',commit+'^{tree}').toString().trim();
         const { REQUIRED_RELEASE_GATES } = await import('./verdantSpaceProposals');
         const { STEWARD_BOOTSTRAP_SCHEMA, STEWARD_THRESHOLD_SCHEMA } = await import('./verdantStewardship');
         await runtime.sendThreadEvent({
@@ -803,18 +809,15 @@ describe('Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (3
           refiners: [rtId.prismId],
           title: 'Stale',
           summary: 'Stale commit',
-          body: { releaseDigest: 'verdantui-v9.9.9@0000000' },
+          body: { releaseDigest:'verdantui-v9.9.9@'+commit,commit,tree },
         });
         await runtime.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'cutover-stale' });
         await runtime.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'cutover-stale' });
-        await runtime.callTool('verdant_space_proposal', {
-          action: 'gate-receipt',
-          threadId: thr.id,
-          proposalId: 'cutover-stale',
-          gates: REQUIRED_RELEASE_GATES.map((g) => ({ gate: g, ok: true })),
-        });
+        const job = await authority.job('cutover-stale',commit,tree);
+        await job.report(REQUIRED_RELEASE_GATES);
+        const signingRequestId = await job.request();
         const stale = JSON.parse(
-          (await runtime.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'cutover-stale' })).content[0].text,
+          (await runtime.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'cutover-stale',signingRequestId })).content[0].text,
         ) as { eventId: string };
         const stalePub = await runtime.callTool('verdant_ui_publish', {
           signatureEventId: stale.eventId,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createFixtureAssessor } from './releaseQualification.fixture.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1200,11 +1201,14 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       (rt as unknown as { owners: unknown }).owners = [
         { role: 'verdantui-release-steward', publicKeyXY: [id.publicKeyJwk.x, id.publicKeyJwk.y] },
       ];
+      const assessor = await createFixtureAssessor();
       const thr = await rt.createThread({
         title: 'VerdantUI Releases Space',
-        cardinality: 'self',
-        participants: [{ prismId: id.prismId, kind: 'agent', label: 'Steward' }],
+        cardinality: 'dyadic',
+        participants: [{ prismId: id.prismId, kind: 'agent', label: 'Steward' }, assessor.member],
       });
+
+      const authority = assessor.attach(rt, thr, id.prismId);
 
       // SG-11: verdant_ui_release_propose is retired with ERR_DEPRECATED_USE_STEWARD_SIGNATURE
       const depRes = await rt.callTool('verdant_ui_release_propose', { threadId: thr.id, why: 'test' });
@@ -1254,7 +1258,7 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         refiners: [id.prismId],
         title: 'Release v0.18.30',
         summary: 'Test release',
-        body: { version: '0.18.30', commit: headCommit },
+        body: {version:'0.18.30', commit:headCommit, tree:git('rev-parse','HEAD^{tree}')},
       });
       const unpromotedSig = await rt.sendThreadEvent({
         threadId: thr.id,
@@ -1269,33 +1273,27 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       // Agree & promote rev 1, attach only 11/12 gates -> refused with ERR_UNSIGNED_RELEASE
       await rt.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'rel-v01830' });
       await rt.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'rel-v01830' });
-      await rt.callTool('verdant_space_proposal', {
-        action: 'gate-receipt',
-        threadId: thr.id,
-        proposalId: 'rel-v01830',
-        gates: REQUIRED_RELEASE_GATES.slice(0, 11).map((g) => ({ gate: g, ok: true, ms: 50 })),
-      });
-      // Even if a signature event is appended manually while 12th gate is missing, publish refuses ERR_UNSIGNED_RELEASE
-      const preGateSign = JSON.parse(
-        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-v01830' })).content[0].text,
-      ) as { eventId: string; refusals: string[] };
-      assert.ok(preGateSign.refusals.some((r) => /ERR_UNSIGNED_RELEASE/.test(r)));
-      const incompleteRes = await rt.callTool('verdant_ui_publish', { signatureEventId: preGateSign.eventId });
+      const job = await authority.job('rel-v01830', headCommit, git('rev-parse','HEAD^{tree}'));
+      await job.report(REQUIRED_RELEASE_GATES.slice(0,11));
+      const tooEarly = await rt.callTool('verdant_space_proposal', { action:'sign', threadId:thr.id, proposalId:'rel-v01830' });
+      assert.equal(tooEarly.isError,true);
+      assert.match(tooEarly.content[0].text,/QUALIFICATION_PENDING/);
+      // A manually appended signature still cannot publish an 11/12 revision.
+      const preGateSign = await rt.sendThreadEvent({threadId:thr.id,kind:'frame-update',body:'Premature signature',
+        data:{schema:SPACE_STEWARD_SIGNATURE_SCHEMA,proposalId:'rel-v01830',revisionDigest:job.revisionDigest}});
+      const incompleteRes = await rt.callTool('verdant_ui_publish', {signatureEventId:preGateSign.id});
       assert.equal(incompleteRes.isError, true);
       assert.match(incompleteRes.content[0].text, /ERR_UNSIGNED_RELEASE/);
       assert.equal(publishCalls, 0);
 
       // SG-1: record the 12th gate receipt, sign properly, and publish!
-      await rt.callTool('verdant_space_proposal', {
-        action: 'gate-receipt',
-        threadId: thr.id,
-        proposalId: 'rel-v01830',
-        gate: REQUIRED_RELEASE_GATES[11],
-        ok: true,
-        ms: 120,
-      });
+      await job.report(REQUIRED_RELEASE_GATES.slice(11));
+      const signingRequestId = await job.request();
+      const wrongRequest = await rt.callTool('verdant_space_proposal',{action:'sign',threadId:thr.id,proposalId:'rel-v01830',signingRequestId:'another-fixture-request'});
+      assert.equal(wrongRequest.isError,true);
+      assert.match(wrongRequest.content[0].text,/ERR_SIGNING_REQUEST_MISMATCH/);
       const signedRes = JSON.parse(
-        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-v01830' })).content[0].text,
+        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-v01830', signingRequestId })).content[0].text,
       ) as { eventId: string; status: string; refusals: string[] };
       assert.equal(signedRes.status, 'signed');
 
@@ -1339,6 +1337,7 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.equal(replayObj.signatureEventId, signedRes.eventId);
       assert.equal(publishCalls, 1);
 
+      const otherCommit = git('commit-tree','HEAD^{tree}','-p',headCommit,'-m','Other test release');
       // SG-10: commit mismatch refuses with ERR_GRANT_MISMATCH (0 publish calls)
       await rt.callTool('verdant_space_proposal', {
         action: 'create',
@@ -1348,18 +1347,15 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         refiners: [id.prismId],
         title: 'Wrong commit',
         summary: 'Mismatch',
-        body: { version: '0.18.30', commit: '0'.repeat(40) },
+        body: {version:'0.18.30', commit:otherCommit, tree:git('rev-parse',otherCommit+'^{tree}')},
       });
       await rt.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'rel-mismatch' });
       await rt.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'rel-mismatch' });
-      await rt.callTool('verdant_space_proposal', {
-        action: 'gate-receipt',
-        threadId: thr.id,
-        proposalId: 'rel-mismatch',
-        gates: REQUIRED_RELEASE_GATES.map((g) => ({ gate: g, ok: true })),
-      });
+      const other = await authority.job('rel-mismatch', otherCommit, git('rev-parse',otherCommit+'^{tree}'));
+      await other.report(REQUIRED_RELEASE_GATES);
+      const otherRequest = await other.request();
       const mismatchSig = JSON.parse(
-        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-mismatch' })).content[0].text,
+        (await rt.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'rel-mismatch', signingRequestId:otherRequest })).content[0].text,
       ) as { eventId: string };
       const mismatchPub = await rt.callTool('verdant_ui_publish', { signatureEventId: mismatchSig.eventId });
       assert.equal(mismatchPub.isError, true);
@@ -1438,7 +1434,8 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       adapterOf(rtA).storePeerProfile(prof(idS.prismId, pkS));
       adapterOf(rtS).storePeerProfile(prof(idA.prismId, pkA));
 
-      // Epoch 1: [A, Steward S] only (late-joiner B is NOT in the thread yet!)
+      const assessor = await createFixtureAssessor(idA);
+      // Root A produces the assessor receipts; S signs and B joins after signature.
       const thr = await rtA.createThread({
         title: 'GOV-1 Space',
         cardinality: 'dyadic',
@@ -1497,6 +1494,11 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       assert.ok(readSchemas.has(STEWARD_ENROLLMENT_SCHEMA));
       assert.ok(readSchemas.has(STEWARD_GRANT_SCHEMA));
 
+      const git = (...args: string[]) => execFileSync('git',['-c','user.name=test','-c','user.email=test@example.invalid',...args],{cwd:tmp,encoding:'utf8'}).trim();
+      git('init','-q','-b','main');
+      git('commit','--allow-empty','-q','-m','Synthetic governance release');
+      const commit = git('rev-parse','HEAD');
+      const tree = git('rev-parse','HEAD^{tree}');
       // Proposal promoted + gated + signed by Steward S at epoch 1 (BEFORE B joins!)
       await rtA.callTool('verdant_space_proposal', {
         action: 'create',
@@ -1506,19 +1508,17 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         refiners: [idA.prismId],
         title: 'GOV-1 Release',
         summary: 'Signed before B joined',
-        body: {},
+        body: {commit,tree},
       });
       await rtA.callTool('verdant_space_proposal', { action: 'agree', threadId: thr.id, proposalId: 'gov-rel-1' });
       await rtA.callTool('verdant_space_proposal', { action: 'promote', threadId: thr.id, proposalId: 'gov-rel-1' });
-      await rtA.callTool('verdant_space_proposal', {
-        action: 'gate-receipt',
-        threadId: thr.id,
-        proposalId: 'gov-rel-1',
-        gates: REQUIRED_RELEASE_GATES.map((g) => ({ gate: g, ok: true })),
-      });
       await rtS.syncFromPublicIpnsMailboxes();
+      const authority = assessor.attach(rtS, thr, idS.prismId);
+      const job = await authority.job('gov-rel-1',commit,tree);
+      await job.report(REQUIRED_RELEASE_GATES,rtA);
+      const request = await job.request();
       const sSigned = JSON.parse(
-        (await rtS.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'gov-rel-1' })).content[0].text,
+        (await rtS.callTool('verdant_space_proposal', { action: 'sign', threadId: thr.id, proposalId: 'gov-rel-1', signingRequestId:request })).content[0].text,
       ) as { eventId: string; status: string };
       assert.equal(sSigned.status, 'signed');
       await rtA.syncFromPublicIpnsMailboxes();
