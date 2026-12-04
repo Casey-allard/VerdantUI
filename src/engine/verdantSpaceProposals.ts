@@ -13,6 +13,7 @@ export const SPACE_REVISION_SCHEMA = 'verdant-ui/space-proposal-revision/1' as c
 export const SPACE_AGREEMENT_SCHEMA = 'verdant-ui/space-proposal-agreement/1' as const;
 export const SPACE_PROMOTION_SCHEMA = 'verdant-ui/space-proposal-promotion/1' as const;
 export const SPACE_GATE_RECEIPT_SCHEMA = 'verdant-ui/space-gate-receipt/1' as const;
+export const SPACE_QUALIFICATION_STATUS_SCHEMA = 'verdant-ui/space-qualification-status/1' as const;
 export const SPACE_STEWARD_SIGNATURE_SCHEMA = 'verdant-ui/space-proposal-signature/1' as const;
 export const SPACE_WITHDRAWAL_SCHEMA = 'verdant-ui/space-proposal-withdrawal/1' as const;
 
@@ -51,6 +52,28 @@ export interface Revision {
   readonly body: unknown;
 }
 
+export type QualificationBindingName = 'executableRegistration' | 'executorGrant' | 'assessorAppointment';
+
+export type QualificationRunState = 'pending' | 'running' | 'passed' | 'refused';
+
+export interface QualificationRunStatus {
+  readonly runId: string;
+  readonly revisionDigest: string;
+  readonly state: QualificationRunState;
+  readonly eventId: string;
+  readonly signer: string;
+  readonly at: string;
+  readonly candidateCommit?: string;
+  readonly candidateTree?: string;
+  readonly missingBindings: readonly QualificationBindingName[];
+  readonly executableRegistrationId?: string;
+  readonly executorGrantId?: string;
+  readonly assessorBindingId?: string;
+  readonly assessorBindingSha256?: string;
+  readonly dispatchCount?: number;
+  readonly reason?: string;
+}
+
 export interface GateReceipt {
   readonly gate: string;
   readonly revisionDigest: string;
@@ -60,7 +83,19 @@ export interface GateReceipt {
   readonly at: string;
   readonly ms?: number;
   readonly reason?: string;
+  readonly runId?: string;
+  readonly candidateCommit?: string;
+  readonly candidateTree?: string;
+  readonly assessorBindingId?: string;
+  readonly assessorBindingSha256?: string;
+  readonly executableRegistrationId?: string;
+  readonly executorGrantId?: string;
+  readonly chromiumCases?: readonly string[];
 }
+
+export type GateReceiptVerificationResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: string; readonly reason: string };
 
 export type GateStatusState = 'passed' | 'failed' | 'missing';
 
@@ -93,6 +128,7 @@ export interface SpaceProposal {
   readonly signatures?: readonly AdmittedSignature[];
   readonly requiredGates: readonly string[];
   readonly gateReceipts: readonly GateReceipt[];
+  readonly qualificationRun?: QualificationRunStatus;
   readonly refusals: readonly string[];
 }
 
@@ -110,6 +146,7 @@ export interface ProposalSignState {
   readonly threshold: number | undefined;
   readonly thresholdMet: boolean;
   readonly canSign: boolean;
+  readonly qualificationRun?: QualificationRunStatus;
   readonly refusalCode: string | null;
   readonly refusalReason: string | null;
 }
@@ -128,8 +165,19 @@ function extractRequiredGates(d: Data): string[] | null {
   return null;
 }
 
-function parseGateEntries(d: Data): Array<{ readonly gate: string; readonly ok: boolean; readonly ms?: number; readonly reason?: string }> {
-  const out: Array<{ readonly gate: string; readonly ok: boolean; readonly ms?: number; readonly reason?: string }> = [];
+const VALID_MISSING_BINDINGS = new Set<QualificationBindingName>(['executableRegistration', 'executorGrant', 'assessorAppointment']);
+
+function parseChromiumCases(v: unknown): readonly string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const list = [...new Set(v.map(str).filter(Boolean))];
+  return list.length > 0 ? list : undefined;
+}
+
+function parseGateEntries(
+  d: Data,
+): Array<{ readonly gate: string; readonly ok: boolean; readonly ms?: number; readonly reason?: string; readonly chromiumCases?: readonly string[] }> {
+  const out: Array<{ readonly gate: string; readonly ok: boolean; readonly ms?: number; readonly reason?: string; readonly chromiumCases?: readonly string[] }> = [];
+  const topChromium = parseChromiumCases(d.chromiumCases);
   if (Array.isArray(d.gates)) {
     for (const item of d.gates) {
       if (!item || typeof item !== 'object') continue;
@@ -139,7 +187,8 @@ function parseGateEntries(d: Data): Array<{ readonly gate: string; readonly ok: 
       const ok = rec.ok === true || rec.passed === true || rec.state === 'passed';
       const ms = typeof rec.ms === 'number' && Number.isFinite(rec.ms) ? rec.ms : undefined;
       const reason = str(rec.reason) || undefined;
-      out.push({ gate, ok, ...(ms !== undefined ? { ms } : {}), ...(reason ? { reason } : {}) });
+      const chromiumCases = parseChromiumCases(rec.chromiumCases) ?? (gate === 'test' ? topChromium : undefined);
+      out.push({ gate, ok, ...(ms !== undefined ? { ms } : {}), ...(reason ? { reason } : {}), ...(chromiumCases ? { chromiumCases } : {}) });
     }
     return out;
   }
@@ -148,7 +197,7 @@ function parseGateEntries(d: Data): Array<{ readonly gate: string; readonly ok: 
   const ok = d.ok === true || d.passed === true || d.state === 'passed';
   const ms = typeof d.ms === 'number' && Number.isFinite(d.ms) ? d.ms : undefined;
   const reason = str(d.reason) || undefined;
-  out.push({ gate, ok, ...(ms !== undefined ? { ms } : {}), ...(reason ? { reason } : {}) });
+  out.push({ gate, ok, ...(ms !== undefined ? { ms } : {}), ...(reason ? { reason } : {}), ...(topChromium ? { chromiumCases: topChromium } : {}) });
   return out;
 }
 
@@ -163,6 +212,24 @@ export function foldSpaceProposals(
     readonly threshold: (context: string) => number | undefined;
     readonly requiredGates?: (context: string, proposal: { readonly id: string; readonly declaredGates: readonly string[]; readonly body: unknown }) => readonly string[];
     readonly maySign?: (signer: string, context: string, at: number) => boolean;
+    /** When true, signing refuses empty 0/0 gate lists with ERR_NO_REQUIRED_GATES. */
+    readonly requireNonEmptyGates?: boolean;
+    /** Optional verifier hooking installed assessor binding & candidate provenance into gate-receipt admission. */
+    readonly verifyGateReceipt?: (receipt: {
+      readonly proposalId: string;
+      readonly context: string;
+      readonly revisionDigest: string;
+      readonly signer: string;
+      readonly eventId: string;
+      readonly at: string;
+      readonly runId?: string;
+      readonly candidateCommit?: string;
+      readonly candidateTree?: string;
+      readonly assessorBindingId?: string;
+      readonly assessorBindingSha256?: string;
+      readonly executableRegistrationId?: string;
+      readonly executorGrantId?: string;
+    }) => GateReceiptVerificationResult;
   },
 ): SpaceProposal[] {
   const ordered = [...events].sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1));
@@ -172,6 +239,7 @@ export function foldSpaceProposals(
     signatures: Map<string, AdmittedSignature>;
     requiredGates: string[];
     gateReceiptsByRev: Map<string, Map<string, GateReceipt>>;
+    qualificationRunByRev: Map<string, QualificationRunStatus>;
     refusals: string[];
   }>();
   for (const e of ordered) {
@@ -188,7 +256,7 @@ export function foldSpaceProposals(
         : declaredGates;
       byId.set(id, {
         id, context, proposer: e.senderPrismId, refiners, agreements: new Map(), status: 'refining',
-        signatures: new Map(), requiredGates, gateReceiptsByRev: new Map(), refusals: [],
+        signatures: new Map(), requiredGates, gateReceiptsByRev: new Map(), qualificationRunByRev: new Map(), refusals: [],
         revisions: [{ number: 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title), summary: str(d.summary), body: d.body }],
       });
       continue;
@@ -215,11 +283,69 @@ export function foldSpaceProposals(
       if (!p.refiners.includes(e.senderPrismId)) { refuse('agreement by a non-refiner'); continue; }
       if (str(d.revisionDigest) !== latest.digest) { refuse('agreement names a superseded revision'); continue; }
       p.agreements.set(e.senderPrismId, latest.digest);
+    } else if (schema === SPACE_QUALIFICATION_STATUS_SCHEMA) {
+      if (p.status === 'withdrawn') { refuse('qualification status after withdrawal'); continue; }
+      if (str(d.revisionDigest) !== latest.digest) { refuse('qualification status names a superseded revision'); continue; }
+      const runId = str(d.runId);
+      const st = str(d.state) as QualificationRunState;
+      if (!runId || !['pending', 'running', 'passed', 'refused'].includes(st)) {
+        refuse('malformed qualification status');
+        continue;
+      }
+      const missingBindings = Array.isArray(d.missingBindings)
+        ? [...new Set(d.missingBindings.map(str).filter((b): b is QualificationBindingName => VALID_MISSING_BINDINGS.has(b as QualificationBindingName)))]
+        : [];
+      const dispatchCount = typeof d.dispatchCount === 'number' && Number.isFinite(d.dispatchCount) ? d.dispatchCount : undefined;
+      p.qualificationRunByRev.set(latest.digest, {
+        runId,
+        revisionDigest: latest.digest,
+        state: st,
+        eventId: e.id,
+        signer: e.senderPrismId,
+        at: e.at,
+        ...(str(d.candidateCommit) ? { candidateCommit: str(d.candidateCommit) } : {}),
+        ...(str(d.candidateTree) ? { candidateTree: str(d.candidateTree) } : {}),
+        missingBindings,
+        ...(str(d.executableRegistrationId) ? { executableRegistrationId: str(d.executableRegistrationId) } : {}),
+        ...(str(d.executorGrantId) ? { executorGrantId: str(d.executorGrantId) } : {}),
+        ...(str(d.assessorBindingId) ? { assessorBindingId: str(d.assessorBindingId) } : {}),
+        ...(str(d.assessorBindingSha256) ? { assessorBindingSha256: str(d.assessorBindingSha256) } : {}),
+        ...(dispatchCount !== undefined ? { dispatchCount } : {}),
+        ...(str(d.reason) ? { reason: str(d.reason) } : {}),
+      });
     } else if (schema === SPACE_GATE_RECEIPT_SCHEMA) {
       if (p.status === 'withdrawn') { refuse('gate receipt after withdrawal'); continue; }
       if (str(d.revisionDigest) !== latest.digest) { refuse('gate receipt names a superseded revision'); continue; }
       const entries = parseGateEntries(d);
       if (entries.length === 0) { refuse('gate receipt names no gate'); continue; }
+      const runId = str(d.runId) || undefined;
+      const candidateCommit = str(d.candidateCommit) || undefined;
+      const candidateTree = str(d.candidateTree) || undefined;
+      const assessorBindingId = str(d.assessorBindingId) || undefined;
+      const assessorBindingSha256 = str(d.assessorBindingSha256) || undefined;
+      const executableRegistrationId = str(d.executableRegistrationId) || undefined;
+      const executorGrantId = str(d.executorGrantId) || undefined;
+      if (opts.verifyGateReceipt) {
+        const verified = opts.verifyGateReceipt({
+          proposalId: p.id,
+          context: p.context,
+          revisionDigest: latest.digest,
+          signer: e.senderPrismId,
+          eventId: e.id,
+          at: e.at,
+          ...(runId ? { runId } : {}),
+          ...(candidateCommit ? { candidateCommit } : {}),
+          ...(candidateTree ? { candidateTree } : {}),
+          ...(assessorBindingId ? { assessorBindingId } : {}),
+          ...(assessorBindingSha256 ? { assessorBindingSha256 } : {}),
+          ...(executableRegistrationId ? { executableRegistrationId } : {}),
+          ...(executorGrantId ? { executorGrantId } : {}),
+        });
+        if (!verified.ok) {
+          refuse(`${verified.code}: ${verified.reason}`);
+          continue;
+        }
+      }
       let map = p.gateReceiptsByRev.get(latest.digest);
       if (!map) {
         map = new Map<string, GateReceipt>();
@@ -235,6 +361,14 @@ export function foldSpaceProposals(
           at: e.at,
           ...(entry.ms !== undefined ? { ms: entry.ms } : {}),
           ...(entry.reason ? { reason: entry.reason } : {}),
+          ...(runId ? { runId } : {}),
+          ...(candidateCommit ? { candidateCommit } : {}),
+          ...(candidateTree ? { candidateTree } : {}),
+          ...(assessorBindingId ? { assessorBindingId } : {}),
+          ...(assessorBindingSha256 ? { assessorBindingSha256 } : {}),
+          ...(executableRegistrationId ? { executableRegistrationId } : {}),
+          ...(executorGrantId ? { executorGrantId } : {}),
+          ...(entry.chromiumCases ? { chromiumCases: entry.chromiumCases } : {}),
         });
       }
     } else if (schema === SPACE_PROMOTION_SCHEMA) {
@@ -250,6 +384,10 @@ export function foldSpaceProposals(
       const signedAtMs = Date.parse(e.at);
       if (!opts.stewardsOf(p.context, signedAtMs).includes(e.senderPrismId) || (opts.maySign && !opts.maySign(e.senderPrismId, p.context, signedAtMs))) {
         refuse(`signer is not a steward of ${p.context}`);
+        continue;
+      }
+      if (opts.requireNonEmptyGates && p.requiredGates.length === 0) {
+        refuse(`ERR_NO_REQUIRED_GATES: cannot admit steward signature with 0/0 required gates for ${latest.digest}`);
         continue;
       }
       if (p.requiredGates.length > 0) {
@@ -292,6 +430,7 @@ export function foldSpaceProposals(
       ...(signatureList.length ? { signedBy: signatureList.map((s) => s.signer), signatures: signatureList } : {}),
       requiredGates: p.requiredGates,
       gateReceipts,
+      ...(p.qualificationRunByRev.get(latest.digest) ? { qualificationRun: p.qualificationRunByRev.get(latest.digest) } : {}),
       refusals: p.refusals,
     };
   });
@@ -309,6 +448,8 @@ export function evaluateProposalSignState(
     readonly mayPublish?: boolean;
     readonly threshold: number | undefined;
     readonly requiredGates?: readonly string[];
+    /** When true, 0/0 gate lists are refused with ERR_NO_REQUIRED_GATES (FG-SIGN-01..05). */
+    readonly requireNonEmptyGates?: boolean;
   },
 ): ProposalSignState {
   const latest = proposal.revisions[proposal.revisions.length - 1]!;
@@ -325,7 +466,10 @@ export function evaluateProposalSignState(
   });
   const missingGates = gateStatuses.filter((g) => g.state === 'missing').map((g) => g.gate);
   const failedGates = gateStatuses.filter((g) => g.state === 'failed').map((g) => g.gate);
-  const allRequiredGatesPassed = missingGates.length === 0 && failedGates.length === 0;
+  const hasZeroGatesRefusal = opts.requireNonEmptyGates === true && gateList.length === 0;
+  const qualRun = proposal.qualificationRun?.revisionDigest === latest.digest ? proposal.qualificationRun : undefined;
+  const hasMissingBindings = Boolean(qualRun && qualRun.state === 'pending' && qualRun.missingBindings.length > 0);
+  const allRequiredGatesPassed = !hasZeroGatesRefusal && !hasMissingBindings && missingGates.length === 0 && failedGates.length === 0;
   const admittedSignatures = proposal.signatures ?? [];
   const alreadySignedByViewer =
     !!opts.viewerPrismId && admittedSignatures.some((s) => s.signer === opts.viewerPrismId);
@@ -343,6 +487,12 @@ export function evaluateProposalSignState(
   } else if (proposal.status === 'refining') {
     refusalCode = 'ERR_NOT_PROMOTED';
     refusalReason = `All refiners agreed on revision ${latest.number}; waiting for promotion before steward signature.`;
+  } else if (hasZeroGatesRefusal) {
+    refusalCode = 'ERR_NO_REQUIRED_GATES';
+    refusalReason = `Signing requires at least one verified gate receipt for revision ${latest.number}; 0/0 gate lists are refused.`;
+  } else if (hasMissingBindings && qualRun) {
+    refusalCode = 'ERR_MISSING_BINDINGS';
+    refusalReason = `Qualification run ${qualRun.runId} is pending missing Studio bindings: ${qualRun.missingBindings.join(', ')}.`;
   } else if (failedGates.length > 0) {
     refusalCode = 'ERR_GATE_FAILED';
     refusalReason = `Required gate(s) failed for revision ${latest.number}: ${failedGates.join(', ')}.`;
@@ -384,6 +534,7 @@ export function evaluateProposalSignState(
     threshold: opts.threshold,
     thresholdMet,
     canSign,
+    ...(qualRun ? { qualificationRun: qualRun } : {}),
     refusalCode,
     refusalReason,
   };

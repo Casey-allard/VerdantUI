@@ -1160,6 +1160,7 @@ export const VERDANT_MCP_TOOLS = [
         action: { type: 'string', enum: ['create', 'revise', 'agree', 'gate-receipt', 'promote', 'sign', 'withdraw', 'comment'] },
         text: { type: 'string', description: 'The comment, for action comment.' },
         revisionDigest: { type: 'string', description: 'For action comment or gate-receipt: the digest of the revision.' },
+        signingRequestId: { type: 'string', minLength: 1, description: 'For a release signature, the request ID shown to the steward.' },
         threadId: { type: 'string', minLength: 1 },
         proposalId: { type: 'string', minLength: 1 },
         context: { type: 'string' },
@@ -1903,10 +1904,335 @@ export class VerdantMcpRuntime {
     return updated;
   }
 
+  private preSignDriver?: InstalledPreSignDriver;
+  private readonly preSignDirty = new Set<string>();
+  private preSignScheduled = false;
+  private preSignFreshWrites = 0;
+
+  attachInstalledPreSignDriver(driver: InstalledPreSignDriver): void {
+    if (this.preSignDriver === driver) return;
+    if (this.preSignDriver) throw new Error('pre-sign driver already attached');
+    this.preSignDriver = driver;
+    driver.onWake((id) => this.wakePreSign(id));
+    driver.onQualified((t, p, r) => this.issueQualifiedRequest(t, p, r));
+    for (const thread of this.readThreads()) this.wakePreSign(thread.id);
+  }
+
+  private isPreSignDeclaration(ev: UniversalThreadEvent): boolean {
+    const op = ev.data?.operation;
+    return ev.kind === 'proposal' && (op === 'stage-bindings' || op === 'prism-update');
+  }
+
+  private retryPreSign(driver: InstalledPreSignDriver, threadId: string): void {
+    try { driver.retry(threadId); }
+    catch { console.error('Verdant pre-sign retry pending at the issuer'); }
+  }
+
+  private observePreSign(threadId: string, event: UniversalThreadEvent): void {
+    const driver = this.preSignDriver;
+    if (!driver) return;
+    if (this.isPreSignDeclaration(event) && this.preSignFreshWrites < 16) {
+      this.preSignFreshWrites++;
+      void Promise.resolve().then(() => driver.offerFresh(threadId, event))
+        .catch(() => this.retryPreSign(driver, threadId))
+        .finally(() => { this.preSignFreshWrites--; this.wakePreSign(threadId); });
+    }
+    if (event.kind === 'proposal' || event.kind === 'approval' || event.kind === 'decision') {
+      this.wakePreSign(threadId);
+    }
+  }
+
+  private wakePreSign(threadId: string): void {
+    if (!this.preSignDriver || !isSafeThreadId(threadId)) return;
+    this.preSignDirty.add(threadId);
+    if (this.preSignScheduled) return;
+    this.preSignScheduled = true;
+    setImmediate(() => { void this.pumpPreSign(); });
+  }
+
+  private async pumpPreSign(): Promise<void> {
+    const threadId: string | undefined = this.preSignDirty.values().next().value;
+    const driver = this.preSignDriver;
+    try {
+      if (threadId && driver) {
+        this.preSignDirty.delete(threadId);
+        const thread = this.readThread(threadId);
+        if (thread) {
+          let more = false;
+          for (const lane of ['fresh', 'history'] as const) {
+            const work = await driver.claim(threadId, lane, 4);
+            for (const item of work) {
+              try {
+                const result = await this.reconcilePreSign(driver, thread, item.declaration);
+                await driver.settle(item.token, result);
+              } catch {
+                await driver.settle(item.token, 'retry');
+              }
+            }
+            if (work.length === 4) more = true;
+          }
+          this.queuePreSignPage(driver, threadId);
+          if (more) this.preSignDirty.add(threadId);
+        }
+      }
+    } catch {
+      if (driver && threadId) this.retryPreSign(driver, threadId);
+    } finally {
+      this.preSignScheduled = false;
+      const next: string | undefined = this.preSignDirty.values().next().value;
+      if (next) this.wakePreSign(next);
+    }
+  }
+
+  private readonly preSignScans = new Map<string, { file: string; recordStart: number; scanned: number }>();
+  private readonly preSignPageQueue = new Set<string>();
+  private readonly preSignPagesActive = new Set<string>();
+
+  private queuePreSignPage(driver: InstalledPreSignDriver, threadId: string): void {
+    this.preSignPageQueue.add(threadId);
+    for (const id of this.preSignPageQueue) {
+      if (this.preSignPagesActive.size >= 2) break;
+      if (this.preSignPagesActive.has(id)) continue;
+      this.preSignPageQueue.delete(id);
+      this.preSignPagesActive.add(id);
+      void this.pagePreSign(driver, id).then((more) => {
+        if (more) this.wakePreSign(id);
+      }).catch(() => this.retryPreSign(driver, id)).finally(() => {
+        this.preSignPagesActive.delete(id);
+        const next: string | undefined = this.preSignPageQueue.values().next().value;
+        if (next) this.queuePreSignPage(driver, next);
+      });
+    }
+  }
+
+  private async pagePreSign(driver: InstalledPreSignDriver, threadId: string): Promise<boolean> {
+    const before = await driver.cursor(threadId);
+    const { open } = await import('node:fs/promises');
+    const path = this.threadEventsPath(threadId);
+    const handle = await open(path, 'r').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!handle) return false;
+    try {
+      const stat = await handle.stat();
+      const file = String(stat.dev) + '/' + String(stat.ino);
+      const start = before?.file === file && before.offset <= stat.size ? before.offset : 0;
+      const saved = this.preSignScans.get(threadId);
+      let pos = saved?.file === file && saved.recordStart === start && saved.scanned <= stat.size ? saved.scanned : start;
+      let recordStart = start;
+      const limit = Math.min(stat.size, pos + 65536);
+      const ranges: Array<[number, number]> = [];
+      while (pos < limit && ranges.length < 32) {
+        const chunk = Buffer.allocUnsafe(Math.min(16384, limit - pos));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, pos);
+        if (!bytesRead) break;
+        const block = chunk.subarray(0, bytesRead);
+        let index = 0;
+        const base = pos;
+        while (index < bytesRead && ranges.length < 32) {
+          const newline = block.indexOf(10, index);
+          if (newline < 0) { pos = base + bytesRead; break; }
+          pos = base + newline + 1;
+          ranges.push([recordStart, pos]);
+          recordStart = pos;
+          index = newline + 1;
+        }
+      }
+      if (ranges.length) {
+        const refs = await classifyPreSignRecords(path, file, threadId, ranges);
+        if (!await driver.storePage(threadId, before, { file, offset: recordStart }, refs)) {
+          this.retryPreSign(driver, threadId);
+          return false;
+        }
+      }
+      if (pos > recordStart) this.preSignScans.set(threadId, { file, recordStart, scanned: pos });
+      else this.preSignScans.delete(threadId);
+      // A trailing incomplete line stays in the log until the writer supplies its newline.
+      return pos < stat.size || ranges.length > 0;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  private async reconcilePreSign(driver: InstalledPreSignDriver, thread: UniversalThreadRecord,
+    declaration: UniversalThreadEvent): Promise<'admitted' | 'irrelevant' | 'retry'> {
+    if (declaration.threadId !== thread.id || !this.isPreSignDeclaration(declaration)) return 'irrelevant';
+    const data = declaration.data!;
+    if (typeof data.title !== 'string' || typeof data.citation !== 'string' ||
+        !data.payload || typeof data.payload !== 'object' || Array.isArray(data.payload)) return 'irrelevant';
+    const digest = blake3Digest(canonicalJson({
+      operation: data.operation, title: data.title, citation: data.citation, payload: data.payload,
+    }));
+    if (digest !== data.proposalDigest) return 'irrelevant';
+    const binding = await driver.resolve(thread.id, declaration);
+    if (binding === 'irrelevant') return 'irrelevant';
+    if (!binding || binding.subject !== 'stitch://verdant/verdant-ui' || !binding.checkpoint ||
+        ![binding.inputDigest, binding.audienceDigest, binding.occurrenceDigest].every(
+          (id) => typeof id === 'string' && /^(?:(?:blake3|sha256):)?[0-9a-f]{64}$/.test(id)
+        )) return 'retry';
+    if (binding.effect !== (data.operation === 'prism-update' ? 'generate-space-card' : 'assess-product')) return 'retry';
+    const verdict = await matchPreSignApproval(thread, binding.grantProposal, binding.approvalEvent, binding.approval);
+    if (verdict !== 'matched') return 'retry';
+    const key = blake3Digest(canonicalJson({
+      threadId: thread.id, subject: binding.subject, effect: binding.effect, declaration: digest,
+      inputs: binding.inputDigest, audience: binding.audienceDigest, occurrence: binding.occurrenceDigest,
+    }));
+    return driver.reserveOrRecover({
+      key, threadId: thread.id, declarationId: declaration.id, declarationDigest: declaration.digest, binding,
+    });
+  }
+
+  private releaseQualification(threadId: string | undefined, proposalId: string, revision: string): ReleaseQualification {
+    const pending = { status: 'pending' as const, reason: 'awaiting an authenticated qualification run' };
+    if (!threadId || !this.preSignDriver) return pending;
+    const view = this.preSignDriver.qualification(threadId, proposalId, revision);
+    if (!view || view.status !== 'passed') return view ?? pending;
+    if (view.threadId !== threadId || view.proposalId !== proposalId || view.revisionDigest !== revision ||
+        !view.runId || !view.candidateCommit || !view.candidateTree || !view.assessorBindingId ||
+        !view.assessorBindingSha256 || !view.executableRegistrationId || !view.executorGrantId ||
+        !view.requiredGates.length || new Set(view.requiredGates).size !== view.requiredGates.length) {
+      return { status: 'refused', reason: 'qualification identity or gate inventory mismatch' };
+    }
+    const seen = new Set<string>();
+    for (const r of view.results) {
+      if (!r.ok || !r.gate || !r.eventId || !r.signer || seen.has(r.gate) || !view.requiredGates.includes(r.gate) ||
+          r.context !== 'releases' || r.proposalId !== proposalId || r.revisionDigest !== revision ||
+          r.runId !== view.runId || r.candidateCommit !== view.candidateCommit || r.candidateTree !== view.candidateTree ||
+          r.assessorBindingId !== view.assessorBindingId || r.assessorBindingSha256 !== view.assessorBindingSha256 ||
+          r.executableRegistrationId !== view.executableRegistrationId || r.executorGrantId !== view.executorGrantId) {
+        return { status: 'refused', reason: 'qualified gate results disagree on their origin or scope' };
+      }
+      seen.add(r.gate);
+    }
+    return seen.size === view.requiredGates.length ? view : pending;
+  }
+
+  private verifyReleaseReceipt(threadId: string | undefined, r: ReleaseGateReceipt): ReleaseGateVerdict {
+    if (r.context !== 'releases') return { ok: true };
+    const run = this.releaseQualification(threadId, r.proposalId, r.revisionDigest);
+    if (run.status !== 'passed') return { ok: false, code: 'QUALIFICATION_' + run.status.toUpperCase(), reason: run.reason };
+    const ok = run.results.some((g) => g.eventId === r.eventId && g.signer === r.signer && g.at === r.at &&
+      g.runId === r.runId && g.candidateCommit === r.candidateCommit && g.candidateTree === r.candidateTree &&
+      g.assessorBindingId === r.assessorBindingId && g.assessorBindingSha256 === r.assessorBindingSha256 &&
+      g.executableRegistrationId === r.executableRegistrationId && g.executorGrantId === r.executorGrantId);
+    return ok ? { ok: true } : { ok: false, code: 'QUALIFICATION_REFUSED', reason: 'receipt differs from the authenticated result' };
+  }
+
+  private requireQualifiedRelease(threadId: string, proposalId: string, revision: string, policyGates: readonly string[],
+    receipts: readonly { readonly revisionDigest: string; readonly gate: string; readonly ok: boolean; readonly eventId: string }[]): QualifiedRun {
+    const run = this.releaseQualification(threadId, proposalId, revision);
+    if (run.status !== 'passed') throw new Error('QUALIFICATION_' + run.status.toUpperCase() + ' ' + run.reason);
+    const selected = new Map(receipts.filter((r) => r.revisionDigest === revision).map((r) => [r.gate, r] as const));
+    for (const name of new Set([...policyGates, ...run.requiredGates])) {
+      const actual = selected.get(name);
+      const qualified = run.results.find((r) => r.gate === name);
+      if (!actual?.ok || !qualified || actual.eventId !== qualified.eventId) {
+        throw new Error('QUALIFICATION_PENDING missing matching admitted result for ' + name);
+      }
+    }
+    return run;
+  }
+
+  private preSignReader?: InstalledPreSignStatusReader;
+
+  /** Issuer boot may install this read-only service independently of the executor. */
+  attachPreSignStatusReader(reader: InstalledPreSignStatusReader): void {
+    if (this.preSignReader && this.preSignReader !== reader) throw new Error('pre-sign status reader already attached');
+    this.preSignReader = reader;
+  }
+
+  private preSignStatus(threadId: string, declarationId?: string, claimedViewer?: string) {
+    const reader = this.preSignReader;
+    if (!reader) return null;
+    try {
+      const viewer = reader.authenticatedViewer();
+      const thread = this.readThread(threadId);
+      if (!viewer || (claimedViewer && claimedViewer !== viewer) || !thread || !this.isThreadMember(thread, viewer)) return null;
+      const state = reader.read(threadId, viewer, declarationId);
+      if (!state || state.threadId !== threadId || state.viewer !== viewer || !state.revision) return null;
+      if (declarationId && (state.declarations.length !== 1 || state.declarations[0].declarationId !== declarationId)) return null;
+      return {
+        revision: state.revision,
+        declarations: state.declarations.map((d) => ({
+          declarationId: d.declarationId, pendingId: d.pendingId, ...(d.runId ? { runId: d.runId } : {}),
+          state: d.state, missingBindings: [...d.missingBindings],
+          ...this.preSignPrompt(threadId, viewer, d),
+        })),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private preSignPrompt(threadId: string, viewer: string, declaration: {
+    readonly proposalId?: string; readonly revisionDigest?: string; readonly runId?: string;
+  }) {
+    if (!declaration.proposalId || !declaration.revisionDigest || !declaration.runId) return {};
+    try {
+      const run = this.releaseQualification(threadId, declaration.proposalId, declaration.revisionDigest);
+      if (run.status !== 'passed' || run.runId !== declaration.runId) return {};
+      const id = this.deliveredSigningRequest(run, viewer, true);
+      return { signingRequest: {
+        id, proposalId: run.proposalId, revisionDigest: run.revisionDigest, runId: run.runId,
+        candidateCommit: run.candidateCommit, candidateTree: run.candidateTree,
+      } };
+    } catch { return {}; }
+  }
+
+  private mayReceiveSigningRequest(threadId: string, steward: string): boolean {
+    const lookup = this.stewardLookups(threadId);
+    const now = Date.now();
+    const threshold = lookup.threshold('releases');
+    return Number.isInteger(threshold) && threshold > 0 && lookup.maySign(steward, 'releases', now);
+  }
+
+  private async issueQualifiedRequest(threadId: string, proposalId: string, revision: string): Promise<'admitted' | 'retry' | 'irrelevant'> {
+    const driver = this.preSignDriver;
+    if (!driver) return 'retry';
+    const thread = this.readThread(threadId);
+    if (!thread) return 'retry';
+    const [state] = foldSpaceProposals(
+      this.readThreadEvents(threadId).filter((ev) => ev.data?.proposalId === proposalId),
+      this.stewardLookups(threadId),
+    );
+    if (!state || state.context !== 'releases') return 'irrelevant';
+    const latest = state.revisions[state.revisions.length - 1];
+    if (!latest || latest.digest !== revision || state.status !== 'promoted') return 'retry';
+    const run = this.requireQualifiedRelease(threadId, proposalId, revision,
+      [...new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])], state.gateReceipts);
+    const target = driver.signingTarget(threadId, proposalId, revision);
+    if (!target || !target.steward || !target.audienceDigest || !target.checkpoint ||
+        (!this.isThreadMember(thread, target.steward) || !this.mayReceiveSigningRequest(threadId, target.steward))) return 'retry';
+    const key = blake3Digest(canonicalJson({
+      threadId, proposalId, revision, commit: run.candidateCommit, tree: run.candidateTree,
+      steward: target.steward, audience: target.audienceDigest, effect: 'request-release-signature',
+    }));
+    return driver.ensureSigningRequest({ key, run, target });
+  }
+
+  private deliveredSigningRequest(run: QualifiedRun, steward: string, requireOpen = false): string {
+    const driver = this.preSignDriver;
+    const target = driver?.signingTarget(run.threadId, run.proposalId, run.revisionDigest);
+    const request = driver?.deliveredRequest(run.threadId, run.proposalId, run.revisionDigest);
+    if (requireOpen && (!this.mayReceiveSigningRequest(run.threadId, steward) || request?.completed)) {
+      throw new Error('QUALIFICATION_REFUSED signing request is closed or authority changed');
+    }
+    if (!target || !request) throw new Error('QUALIFICATION_PENDING awaiting the signing request delivery');
+    if (!request.id || !request.sendReceiptId || request.steward !== steward || target.steward !== steward ||
+        !target.audienceDigest || target.audienceDigest !== request.audienceDigest ||
+        request.runId !== run.runId || request.revisionDigest !== run.revisionDigest ||
+        request.commit !== run.candidateCommit || request.tree !== run.candidateTree) {
+      throw new Error('QUALIFICATION_REFUSED signing request scope or addressee mismatch');
+    }
+    return request.id;
+  }
+
   private appendThreadEvent(threadId: string, ev: UniversalThreadEvent): void {
     const existing = this.readThreadEvents(threadId);
     if (existing.some((e) => e.id === ev.id)) return;
     appendFileSync(this.threadEventsPath(threadId), `${JSON.stringify(ev)}\n`);
+    this.observePreSign(threadId, ev);
     const t = this.readThread(threadId);
     if (t) {
       writeFileSync(
@@ -3593,13 +3919,14 @@ export class VerdantMcpRuntime {
     return foldStewardship(events as never, signedByKeys(this.owners));
   }
 
-  private stewardLookups() {
+  private stewardLookups(threadId?: string) {
     const s = this.heldStewardship();
     return {
       stewardsOf: (context: string, at: number) => stewardsOf(s.grants, context, at),
       threshold: (context: string) => s.thresholds[context],
       maySign: (signer: string, context: string, at: number) =>
         mayAct(s.grants, signer, context, 'publish', at).ok,
+      verifyGateReceipt: (r: ReleaseGateReceipt) => this.verifyReleaseReceipt(threadId, r),
       requiredGates: (
         context: string,
         proposal: { readonly declaredGates: readonly string[] },
@@ -3697,7 +4024,7 @@ export class VerdantMcpRuntime {
     const self = (await this.ensureInitialized()).prismId;
     const [state] = foldSpaceProposals(
       events.filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
-      this.stewardLookups(),
+      this.stewardLookups(threadId),
     );
     const latest = state?.revisions[state.revisions.length - 1];
     const digestOf = (title: string, summary: string, body: unknown, parent: string | null) =>
@@ -3749,8 +4076,20 @@ export class VerdantMcpRuntime {
             `refused ERR_REVISION_DIGEST_MISMATCH: supplied revisionDigest does not match latest revision (${latest.digest})`,
           );
         }
+        let signingRequestId: string | undefined;
+        if (action === 'sign' && state?.context === 'releases') {
+          const run = this.requireQualifiedRelease(threadId, proposalId, latest.digest,
+            [...new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])], state.gateReceipts);
+          signingRequestId = this.deliveredSigningRequest(run, self, true);
+          if (typeof args.signingRequestId !== 'string' || args.signingRequestId.length === 0) {
+            throw new Error('QUALIFICATION_PENDING awaiting the request shown to the steward');
+          }
+          if (args.signingRequestId !== signingRequestId) {
+            throw new Error('ERR_SIGNING_REQUEST_MISMATCH: refresh the release request before signing');
+          }
+        }
         const schema = action === 'agree' ? SPACE_AGREEMENT_SCHEMA : action === 'promote' ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
-        data = { schema, proposalId, revisionDigest: latest.digest };
+        data = { schema, proposalId, revisionDigest: latest.digest, ...(signingRequestId ? { signingRequestId } : {}) };
         text = `${action === 'agree' ? 'Agree to' : action === 'promote' ? 'Promote' : 'Steward signature on'} ${proposalId} revision ${latest.number}`;
       } else if (action === 'gate-receipt') {
         const revisionDigest = typeof args.revisionDigest === 'string' && args.revisionDigest ? args.revisionDigest : latest.digest;
@@ -3792,7 +4131,7 @@ export class VerdantMcpRuntime {
     const event = await this.sendThreadEvent({ threadId, kind, body: text, data });
     const [after] = foldSpaceProposals(
       [...events, event].filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
-      this.stewardLookups(),
+      this.stewardLookups(threadId),
     );
     return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
   }
@@ -4347,6 +4686,7 @@ export class VerdantMcpRuntime {
     const kernelCatalog = createKernelCatalog(kcFile.lineage);
 
     for (const thread of threads) {
+      this.wakePreSign(thread.id);
       const events = this.readThreadEvents(thread.id);
       const proposals = new Map<string, UniversalThreadEvent>();
       const applied = new Set<string>();
@@ -5364,6 +5704,7 @@ export class VerdantMcpRuntime {
         stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
         threshold: (ctx) => stewardship.thresholds[ctx],
         maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, 'publish', at).ok,
+        verifyGateReceipt: (r: ReleaseGateReceipt) => this.verifyReleaseReceipt(thread.id, r),
         requiredGates: (ctx, p) =>
           ctx === 'releases'
             ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])]
@@ -5400,6 +5741,10 @@ export class VerdantMcpRuntime {
 
     // Verify every required gate receipt exists, passed, and passes cryptographic thread-event verification.
     const requiredGates = [...new Set([...REQUIRED_RELEASE_GATES, ...proposal.requiredGates])];
+    const run = this.requireQualifiedRelease(thread.id, proposalId, latest.digest, requiredGates, proposal.gateReceipts);
+    if (sigEvent.data?.signingRequestId !== this.deliveredSigningRequest(run, sigEvent.senderPrismId)) {
+      throw new Error('QUALIFICATION_REFUSED steward signature references another signing request');
+    }
     const receiptsByGate = new Map(
       proposal.gateReceipts.filter((r) => r.revisionDigest === latest.digest).map((r) => [r.gate, r]),
     );
@@ -5724,9 +6069,12 @@ export class VerdantMcpRuntime {
           }
           break;
         }
-        case 'verdant_thread_event':
-          out = await this.getStudioAdapter().handleThreadEvent(args);
+        case 'verdant_thread_event': {
+          const original = await this.getStudioAdapter().handleThreadEvent(args);
+          const status = this.preSignStatus(String(args.threadId ?? ''), String(args.eventId ?? ''));
+          out = status && original && typeof original === 'object' ? { ...original, execution: status } : original;
           break;
+        }
         case 'verdant_push_send': {
           // Bytes come from the call, or from this host's own custody by path, so no agent has to
           // hand-encode a file; anything over one push record goes as CID-addressed chunks.
@@ -6347,6 +6695,8 @@ export class VerdantMcpRuntime {
             ? [...preRetainedGovernance, ...retained]
             : retained.filter((ev) => ev.eventSeq > parsedAfterSeq);
         const cursor = `cur-${threadId}-${latestSeq}`;
+        const execution = this.preSignStatus(threadId, undefined, viewerPrismId);
+        const statusEtag = execution ? blake3Digest(canonicalJson({ latestSeq, execution })) : String(latestSeq);
         return {
           jsonrpc: '2.0',
           id,
@@ -6355,7 +6705,7 @@ export class VerdantMcpRuntime {
               {
                 uri,
                 mimeType: 'application/json',
-                _meta: { sequence: latestSeq, etag: String(latestSeq) },
+                _meta: { sequence: latestSeq, etag: statusEtag },
                 text: JSON.stringify(
                   {
                     seq: this.notificationSeq,
@@ -6366,6 +6716,7 @@ export class VerdantMcpRuntime {
                     snapshotRequired: gapDetected,
                     thread,
                     events,
+                    ...(execution ? { execution } : {}),
                     governanceEvents,
                   },
                   null,
@@ -6564,4 +6915,183 @@ if (isMain) {
     subscriptionPollIntervalMs: Number(process.env.VERDANT_MCP_POLL_MS || '15000'),
   });
   runStdioServer(runtime);
+}
+
+/** Checks an existing approval against the exact grant proposal selected by installed policy. */
+export async function matchPreSignApproval(
+  thread: UniversalThreadRecord,
+  grantProposal: UniversalThreadEvent | undefined,
+  approval: UniversalThreadEvent | undefined,
+  expected: {
+    readonly approvalEventId: string;
+    readonly grantProposalEventId: string;
+    readonly grantPayload: Readonly<Record<string, unknown>>;
+    readonly grantProposalDigest: string;
+    readonly stewardPrismId: string;
+    readonly stewardKeyThumbprint: string;
+  },
+): Promise<'missing' | 'mismatch' | 'matched'> {
+  if (!approval || !grantProposal) return 'missing';
+  const data = grantProposal.data;
+  if (
+    grantProposal.threadId !== thread.id ||
+    grantProposal.id !== expected.grantProposalEventId ||
+    grantProposal.kind !== 'proposal' ||
+    !data ||
+    typeof data.operation !== 'string' ||
+    typeof data.title !== 'string' ||
+    typeof data.citation !== 'string' ||
+    !data.payload || typeof data.payload !== 'object' || Array.isArray(data.payload) ||
+    canonicalJson(data.payload) !== canonicalJson(expected.grantPayload)
+  ) return 'mismatch';
+  const digest = blake3Digest(canonicalJson({
+    operation: data.operation, title: data.title, citation: data.citation, payload: data.payload,
+  }));
+  if (digest !== data.proposalDigest || digest !== expected.grantProposalDigest) return 'mismatch';
+  if (
+    !/^blake3:[0-9a-f]{64}$/.test(expected.grantProposalDigest) ||
+    !expected.stewardKeyThumbprint ||
+    approval.threadId !== thread.id ||
+    approval.id !== expected.approvalEventId ||
+    approval.kind !== 'approval' ||
+    approval.senderKind !== 'human' ||
+    approval.senderPrismId !== expected.stewardPrismId ||
+    approval.data?.decision !== 'grant' ||
+    approval.data?.proposalDigest !== expected.grantProposalDigest
+  ) return 'mismatch';
+  const verdict = await verifyStitchThreadEvent({
+    event: approval,
+    thread,
+    pinnedKeys: new Map([[expected.stewardPrismId, expected.stewardKeyThumbprint]]),
+  });
+  return verdict.ok && verdict.keyThumbprint === expected.stewardKeyThumbprint
+    ? 'matched'
+    : 'mismatch';
+}
+
+type PreSignCursor = { readonly file: string; readonly offset: number };
+type PreSignClaim = { readonly token: string; readonly declaration: UniversalThreadEvent };
+export interface InstalledPreSignBinding {
+  readonly subject: string;
+  readonly effect: 'generate-space-card' | 'assess-product';
+  readonly inputDigest: string;
+  readonly audienceDigest: string;
+  readonly occurrenceDigest: string;
+  readonly checkpoint: string;
+  readonly approval: Parameters<typeof matchPreSignApproval>[3];
+  readonly grantProposal?: UniversalThreadEvent;
+  readonly approvalEvent?: UniversalThreadEvent;
+}
+
+/** Trusted issuer capability. None of these operations is an MCP client argument. */
+export interface InstalledPreSignDriver {
+  /** Re-arm from durable state on restart, authority changes and due retries. */
+  /** Replay durable due qualifications on boot. Retry a rejected or pending callback through the issuer scheduler. */
+  onQualified(attempt: (threadId: string, proposalId: string, revision: string) =>
+    Promise<'admitted' | 'retry' | 'irrelevant'>): void;
+  signingTarget(threadId: string, proposalId: string, revision: string): SigningTarget | null;
+  /** At commit recheck current signing authority, threshold, qualified candidate and completed solicitations.
+   * Reserve one solicitation and outbox entry atomically; an existing or completed solicitation keeps its identity.
+   * Redeliver the same ID; an ambiguous send reconciles the target before another attempt. */
+  ensureSigningRequest(request: { readonly key: string; readonly run: QualifiedRun; readonly target: SigningTarget }):
+    Promise<'admitted' | 'retry'>;
+  deliveredRequest(threadId: string, proposalId: string, revision: string): {
+    readonly id: string; readonly sendReceiptId: string; readonly completed: boolean; readonly steward: string; readonly audienceDigest: string;
+    readonly runId: string; readonly revisionDigest: string; readonly commit: string; readonly tree: string;
+  } | null;
+  qualification(threadId: string, proposalId: string, revisionDigest: string): ReleaseQualification | null;
+  onWake(wake: (threadId: string) => void): void;
+  retry(threadId: string): void;
+  /** Idempotent, bounded intake. Overflow remains in the admitted thread log. */
+  offerFresh(threadId: string, declaration: UniversalThreadEvent): Promise<void>;
+  cursor(threadId: string): Promise<PreSignCursor | null>;
+  /** Compare-and-set the cursor and durably retain EVERY declaration in one transaction.
+   * Apply backpressure without advancing the cursor if there is insufficient capacity. */
+  storePage(threadId: string, before: PreSignCursor | null, after: PreSignCursor,
+    declarations: readonly PreSignRecordRef[]): Promise<boolean>;
+  /** Lease a bounded page fairly. Expired leases become eligible after a restart. */
+  claim(threadId: string, lane: 'fresh' | 'history', limit: number): Promise<readonly PreSignClaim[]>;
+  settle(token: string, status: 'admitted' | 'irrelevant' | 'retry'): Promise<void>;
+  /** Resolve admitted grant records and CURRENT trusted selectors; null means pending. */
+  resolve(threadId: string, declaration: UniversalThreadEvent): Promise<InstalledPreSignBinding | 'irrelevant' | null>;
+  /** Atomically validate current registration, audience, occurrence, checkpoint and grant at
+   * reservation/commit. Reconcile a previously issued effect at the target under the same key. */
+  reserveOrRecover(request: {
+    readonly key: string; readonly threadId: string; readonly declarationId: string;
+    readonly declarationDigest: string; readonly binding: InstalledPreSignBinding;
+  }): Promise<'admitted' | 'retry'>;
+}
+
+type ReleaseGateReceipt = Parameters<NonNullable<
+  NonNullable<Parameters<typeof foldSpaceProposals>[1]>['verifyGateReceipt']
+>>[0];
+type ReleaseGateVerdict = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly reason: string };
+type QualifiedGate = Required<ReleaseGateReceipt> & { readonly gate: string; readonly ok: boolean };
+type QualifiedRun = {
+  readonly status: 'passed'; readonly threadId: string; readonly proposalId: string; readonly revisionDigest: string;
+  readonly runId: string; readonly candidateCommit: string; readonly candidateTree: string;
+  readonly assessorBindingId: string; readonly assessorBindingSha256: string;
+  readonly executableRegistrationId: string; readonly executorGrantId: string;
+  readonly requiredGates: readonly string[]; readonly results: readonly QualifiedGate[];
+};
+type ReleaseQualification = QualifiedRun | { readonly status: 'pending' | 'refused'; readonly reason: string };
+
+export interface InstalledPreSignStatusReader {
+  /** Current request principal from authenticated transport/session context; never request JSON. */
+  authenticatedViewer(): string | null;
+  /** An audience-filtered projection of the durable claim registry. Read against current membership
+   * and authority in the same snapshot. The revision changes on status or audience changes. */
+  read(threadId: string, viewer: string, declarationId?: string): {
+    readonly threadId: string; readonly viewer: string; readonly revision: string;
+    readonly declarations: readonly {
+      readonly declarationId: string; readonly pendingId: string; readonly runId?: string;
+      readonly proposalId?: string; readonly revisionDigest?: string;
+      readonly state: 'pending' | 'running' | 'passed' | 'refused';
+      readonly missingBindings: readonly string[];
+    }[];
+  } | null;
+}
+
+type SigningTarget = { readonly steward: string; readonly audienceDigest: string; readonly checkpoint: string };
+
+type PreSignRecordRef = { readonly id: string; readonly digest: string; readonly start: number; readonly end: number };
+
+/** Parse admitted records off the stdio event loop. Only small locators cross the worker boundary. */
+async function classifyPreSignRecords(path: string, file: string, threadId: string,
+  ranges: Array<[number, number]>): Promise<PreSignRecordRef[]> {
+  const { Worker } = await import('node:worker_threads');
+  const program = `import { open } from 'node:fs/promises';
+import { parentPort, workerData } from 'node:worker_threads';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+const {path,file,threadId,ranges} = workerData;
+const fd = await open(path,'r');
+try {
+  const stat = await fd.stat();
+  if (String(stat.dev)+'/'+String(stat.ino) !== file) throw new Error('admitted log changed');
+  const found = [];
+  for (const [start,end] of ranges) {
+    const buf = Buffer.allocUnsafe(end-start);
+    for (let n=0;n<buf.length;) {
+      const {bytesRead} = await fd.read(buf,n,Math.min(65536,buf.length-n),start+n);
+      if (!bytesRead) throw new Error('incomplete admitted record');
+      n+=bytesRead;
+      if (n<buf.length) await yieldTurn();
+    }
+    const ev = JSON.parse(buf.toString('utf8'));
+    if (ev.threadId === threadId && ev.kind === 'proposal' &&
+        (ev.data?.operation === 'stage-bindings' || ev.data?.operation === 'prism-update')) {
+      if (typeof ev.id !== 'string' || typeof ev.digest !== 'string') throw new Error('invalid admitted record');
+      found.push({id:ev.id,digest:ev.digest,start,end});
+    }
+  }
+  parentPort.postMessage(found);
+} finally { await fd.close(); }`;
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(program)), {
+      execArgv: [], workerData: { path, file, threadId, ranges },
+    });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', () => reject(new Error('admitted-record worker exited before returning its page')));
+  });
 }

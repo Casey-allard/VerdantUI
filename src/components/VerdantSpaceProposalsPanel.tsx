@@ -188,6 +188,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
       stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
       threshold: (ctx) => stewardship.thresholds[ctx],
       maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, 'publish', at).ok,
+      requireNonEmptyGates: true,
       requiredGates: (ctx, p) =>
         ctx === 'releases'
           ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])]
@@ -276,6 +277,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
         stewardsOf: (ctx, at) => stewardsOf(postStewardship.grants, ctx, at),
         threshold: (ctx) => postStewardship.thresholds[ctx],
         maySign: (signer, ctx, at) => mayAct(postStewardship.grants, signer, ctx, 'publish', at).ok,
+        requireNonEmptyGates: true,
         requiredGates: (ctx, prop) =>
           ctx === 'releases'
             ? [...new Set([...REQUIRED_RELEASE_GATES, ...prop.declaredGates])]
@@ -325,7 +327,8 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                 isSteward,
                 mayPublish,
                 threshold: stewardship.thresholds[p.context],
-                requiredGates: p.context === 'releases' ? REQUIRED_RELEASE_GATES : undefined,
+                requireNonEmptyGates: true,
+                requiredGates: p.context === 'releases' ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.requiredGates])] : undefined,
               });
               const isSelected = activeSelectedId === p.id;
               const feedback = signFeedback[p.id];
@@ -393,12 +396,42 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                       className="mt-3 space-y-3 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-[#141B26]/70"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {signState.qualificationRun && (
+                        <div
+                          data-testid={`proposal-qualification-${p.id}`}
+                          className="rounded-md border border-slate-200 bg-white p-2 text-[11px] dark:border-slate-700 dark:bg-[#0F141C]"
+                        >
+                          <p className="font-semibold text-slate-800 dark:text-slate-200">
+                            Studio qualification run <span className="font-mono">{signState.qualificationRun.runId}</span> ({signState.qualificationRun.state})
+                          </p>
+                          {(signState.qualificationRun.candidateTree || signState.qualificationRun.candidateCommit) && (
+                            <p className="mt-0.5 font-mono text-slate-600 dark:text-slate-300">
+                              {signState.qualificationRun.candidateCommit ? `commit ${signState.qualificationRun.candidateCommit.slice(0, 12)}` : ''}
+                              {signState.qualificationRun.candidateCommit && signState.qualificationRun.candidateTree ? ' · ' : ''}
+                              {signState.qualificationRun.candidateTree ? `tree ${signState.qualificationRun.candidateTree.slice(0, 12)}` : ''}
+                            </p>
+                          )}
+                          {signState.qualificationRun.assessorBindingId && (
+                            <p className="mt-0.5 font-mono text-slate-600 dark:text-slate-300">
+                              assessor {signState.qualificationRun.assessorBindingId}
+                              {signState.qualificationRun.assessorBindingSha256 ? ` (${signState.qualificationRun.assessorBindingSha256.slice(0, 12)}…)` : ''}
+                            </p>
+                          )}
+                          {signState.qualificationRun.missingBindings.length > 0 && (
+                            <p className="mt-1 font-medium text-amber-800 dark:text-amber-200">
+                              Missing Studio bindings: {signState.qualificationRun.missingBindings.join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <div data-testid={`proposal-gates-${p.id}`}>
                         <p className="font-semibold text-slate-800 dark:text-slate-200">
                           Required gates for revision {latest.number} ({passedGates}/{signState.gateStatuses.length} passed)
                         </p>
                         {signState.gateStatuses.length === 0 ? (
-                          <p className="mt-1 text-[11px] text-slate-500">No verification gates required for this proposal.</p>
+                          <p className="mt-1 text-[11px] font-medium text-rose-800 dark:text-rose-200">
+                            ERR_NO_REQUIRED_GATES: Signing is locked until at least one required verification gate is declared and attested.
+                          </p>
                         ) : (
                           <ul className="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2">
                             {signState.gateStatuses.map((g) => (
@@ -409,8 +442,17 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                               >
                                 <span className="font-mono text-slate-800 dark:text-slate-200">{g.gate}</span>
                                 {g.state === 'passed' ? (
-                                  <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+                                  <span
+                                    className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300"
+                                    title={[
+                                      g.receipt?.signer ? `assessor ${g.receipt.signer}` : null,
+                                      g.receipt?.assessorBindingId ? `binding ${g.receipt.assessorBindingId}` : null,
+                                      g.receipt?.candidateTree ? `tree ${g.receipt.candidateTree.slice(0, 12)}` : null,
+                                      g.receipt?.chromiumCases?.length ? `chromium: ${g.receipt.chromiumCases.join(', ')}` : null,
+                                    ].filter(Boolean).join(' · ') || undefined}
+                                  >
                                     <CheckCircle2 className="h-3 w-3" /> passed ({g.receipt?.eventId})
+                                    {g.receipt?.chromiumCases?.length ? ` · chromium(${g.receipt.chromiumCases.length})` : ''}
                                   </span>
                                 ) : g.state === 'failed' ? (
                                   <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300" title={g.receipt?.reason ?? 'gate failed'}>
@@ -491,6 +533,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                         type="button"
                         data-testid={`proposal-sign-${p.id}`}
                         disabled={busy !== null || !signState.canSign}
+                        aria-disabled={busy !== null || !signState.canSign}
                         title={signState.canSign ? `Sign revision ${latest.number} as steward` : signState.refusalReason ?? 'Cannot sign yet'}
                         onClick={() => void signProposal(p, threadId, latest.number, latest.digest)}
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 text-xs font-semibold text-white hover:bg-[#0B3D25] disabled:cursor-not-allowed disabled:opacity-50"
@@ -518,6 +561,8 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                   {feedback && (
                     <p
                       data-testid={`proposal-sign-feedback-${p.id}`}
+                      role="status"
+                      aria-live="polite"
                       onClick={(e) => e.stopPropagation()}
                       className={`mt-2 rounded-md px-2.5 py-1.5 text-xs font-medium ${
                         feedback.state === 'admitted'
