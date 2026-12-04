@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { VerdantMcpRuntime, type UniversalThreadEvent } from '../../scripts/verdant-mcp-server';
 import { createFixtureAssessor } from './releaseQualification.fixture.mjs';
 import { readHumanReleaseRequest, signHumanReleaseRequest } from './verdantHumanReleaseSession';
@@ -11,7 +11,11 @@ import { REQUIRED_RELEASE_GATES, SPACE_STEWARD_SIGNATURE_SCHEMA } from './verdan
 import { STEWARD_BOOTSTRAP_SCHEMA, STEWARD_THRESHOLD_SCHEMA } from './verdantStewardship';
 import { p256KeyThumbprint, verifyStitchThreadEvent } from './verdantStitchSync';
 
-async function exerciseIssuerSession(kind: 'agent' | 'human') {
+async function exerciseIssuerSession(kind: 'agent' | 'human', t: TestContext) {
+  // Governance folds break equal timestamps by event ID. Advance the fixture clock
+  // between dependent actions so the signed records express their required order.
+  const clock = t.mock.timers;
+  clock.enable({ apis: ['Date'], now: Date.now() });
   const dir = mkdtempSync(join(tmpdir(), 'verdant-human-issuer-test-'));
   let publishCalls = 0;
   const options = {
@@ -49,7 +53,10 @@ async function exerciseIssuerSession(kind: 'agent' | 'human') {
     for (const data of [
       { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] },
       { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 },
-    ]) await rt.sendThreadEvent({ threadId: room.id, kind: 'frame-update', body: 'Fixture stewardship', data });
+    ]) {
+      clock.tick(1);
+      await rt.sendThreadEvent({ threadId: room.id, kind: 'frame-update', body: 'Fixture stewardship', data });
+    }
 
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', ...args],
       { cwd: dir, encoding: 'utf8' }).trim();
@@ -61,6 +68,7 @@ async function exerciseIssuerSession(kind: 'agent' | 'human') {
     const proposalId = 'human-session-fixture';
     const route = { threadId: room.id, proposalId };
     const act = async (action: string, args = {}) => {
+      clock.tick(1);
       const result = await rt.callTool('verdant_space_proposal', { action, ...route, ...args });
       assert.equal(result.isError, false, result.content[0].text);
       return JSON.parse(result.content[0].text);
@@ -73,10 +81,12 @@ async function exerciseIssuerSession(kind: 'agent' | 'human') {
     const snapshot = async () => (await readThread(room.id, steward.prismId)).events as UniversalThreadEvent[];
     const signatures = async () => (await snapshot()).filter(e => e.data?.schema === SPACE_STEWARD_SIGNATURE_SCHEMA);
     assert.equal(await readHumanReleaseRequest(session, scope), null);
+    clock.tick(1);
     await job.report(REQUIRED_RELEASE_GATES.slice(0, -1));
     assert.equal(await readHumanReleaseRequest(session, scope), null);
     await job.report(REQUIRED_RELEASE_GATES.slice(-1));
     assert.equal(await readHumanReleaseRequest(session, scope), null, 'passing results alone do not deliver a request');
+    clock.tick(1);
     const requestId = await job.request();
     const request = await readHumanReleaseRequest(session, scope);
     if (kind === 'agent') {
@@ -127,6 +137,7 @@ async function exerciseIssuerSession(kind: 'agent' | 'human') {
       ...matchingArgs.humanSigningSubject, viewerPrismId: assessor.member.prismId,
     } }), /QUALIFICATION_REFUSED authenticated human signer/);
     assert.equal((await signatures()).length, 0);
+    clock.tick(1);
     const eventId = await signHumanReleaseRequest(session, scope, request);
     const signed = await signatures();
     assert.equal(signed.length, 1);
@@ -145,6 +156,6 @@ async function exerciseIssuerSession(kind: 'agent' | 'human') {
 }
 
 test('human issuer session signs the displayed release request with the human key only after actual predecessor delivery',
-  () => exerciseIssuerSession('human'));
+  t => exerciseIssuerSession('human', t));
 test('helper with a delivered request and steward authority cannot sign through the human session',
-  () => exerciseIssuerSession('agent'));
+  t => exerciseIssuerSession('agent', t));
