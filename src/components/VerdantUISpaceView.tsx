@@ -1,3 +1,4 @@
+import type { HumanReleaseIssuerSession } from '../engine/verdantHumanReleaseSession';
 /**
  * The VerdantUI Space (`src/components/VerdantUISpaceView.tsx`): where VerdantUI is managed and
  * published. Releases shows every release with its verified human-signed grant and where it went
@@ -415,6 +416,7 @@ const ContributionsPanel: FC = () => {
 };
 
 export interface VerdantUISpaceViewProps {
+  readonly humanReleaseSession?: HumanReleaseIssuerSession;
   readonly currentVersion: string;
   readonly onOpenThread: (threadId: string) => void;
 }
@@ -458,7 +460,7 @@ function usePendingSpaceProposals(): readonly PendingSpaceProposal[] {
   }, [snap]);
 }
 
-export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion, onOpenThread }) => {
+export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion, onOpenThread, humanReleaseSession }) => {
   const [tab, setTab] = useState<SpaceTab>('releases');
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [ledger, setLedger] = useState<ReleaseLedger | null>(null);
@@ -634,6 +636,7 @@ export const VerdantUISpaceView: FC<VerdantUISpaceViewProps> = ({ currentVersion
             <ContributionsPanel />
           ) : tab === 'proposals' ? (
             <VerdantSpaceProposalsPanel
+              humanReleaseSession={humanReleaseSession}
               selectedProposalId={selectedProposalId}
               onSelectProposal={setSelectedProposalId}
             />

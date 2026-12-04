@@ -1161,6 +1161,14 @@ export const VERDANT_MCP_TOOLS = [
         text: { type: 'string', description: 'The comment, for action comment.' },
         revisionDigest: { type: 'string', description: 'For action comment or gate-receipt: the digest of the revision.' },
         signingRequestId: { type: 'string', minLength: 1, description: 'For a release signature, the request ID shown to the steward.' },
+        humanSigningSubject: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            viewerPrismId: { type: 'string' }, runId: { type: 'string' },
+            candidateCommit: { type: 'string' }, candidateTree: { type: 'string' },
+          },
+          required: ['viewerPrismId', 'runId', 'candidateCommit', 'candidateTree'],
+        },
         threadId: { type: 'string', minLength: 1 },
         proposalId: { type: 'string', minLength: 1 },
         context: { type: 'string' },
@@ -2154,6 +2162,8 @@ export class VerdantMcpRuntime {
       if (declarationId && (state.declarations.length !== 1 || state.declarations[0].declarationId !== declarationId)) return null;
       return {
         revision: state.revision,
+        ...(this.identity?.prismId === viewer && thread.participants.some(p => p.prismId === viewer && p.kind === 'human')
+          ? { humanSignerPrismId: viewer } : {}),
         declarations: state.declarations.map((d) => ({
           declarationId: d.declarationId, pendingId: d.pendingId, ...(d.runId ? { runId: d.runId } : {}),
           state: d.state, missingBindings: [...d.missingBindings],
@@ -4026,6 +4036,9 @@ export class VerdantMcpRuntime {
       events.filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
       this.stewardLookups(threadId),
     );
+    if (args.humanSigningSubject !== undefined && (action !== 'sign' || state?.context !== 'releases')) {
+      throw new Error('QUALIFICATION_REFUSED a human signing request must name a release signature');
+    }
     const latest = state?.revisions[state.revisions.length - 1];
     const digestOf = (title: string, summary: string, body: unknown, parent: string | null) =>
       blake3Digest(canonicalJson({ proposalId, title, summary, body: body ?? {}, parent }));
@@ -4080,6 +4093,18 @@ export class VerdantMcpRuntime {
         if (action === 'sign' && state?.context === 'releases') {
           const run = this.requireQualifiedRelease(threadId, proposalId, latest.digest,
             [...new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])], state.gateReceipts);
+          if (args.humanSigningSubject !== undefined) {
+            const subject = args.humanSigningSubject as Record<string, unknown> | null;
+            const room = this.readThread(threadId);
+            if (!subject || subject.viewerPrismId !== self || this.preSignReader?.authenticatedViewer() !== self ||
+                !room?.participants.some(p => p.prismId === self && p.kind === 'human')) {
+              throw new Error('QUALIFICATION_REFUSED authenticated human signer does not match this session');
+            }
+            if (suppliedDigest !== latest.digest || subject.runId !== run.runId ||
+                subject.candidateCommit !== run.candidateCommit || subject.candidateTree !== run.candidateTree) {
+              throw new Error('ERR_SIGNING_REQUEST_MISMATCH: refresh the qualified release subject before signing');
+            }
+          }
           signingRequestId = this.deliveredSigningRequest(run, self, true);
           if (typeof args.signingRequestId !== 'string' || args.signingRequestId.length === 0) {
             throw new Error('QUALIFICATION_PENDING awaiting the request shown to the steward');
@@ -4133,7 +4158,13 @@ export class VerdantMcpRuntime {
       [...events, event].filter((e) => (e.data as { proposalId?: unknown } | undefined)?.proposalId === proposalId),
       this.stewardLookups(threadId),
     );
-    return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
+    const admitted = action === 'sign' && args.humanSigningSubject !== undefined && state?.context === 'releases'
+      ? after?.signatures?.find(s => s.eventId === event.id && s.signer === self && s.revisionDigest === latest?.digest)
+      : undefined;
+    return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [],
+      ...(admitted ? { admittedSignature: { eventId: event.id, signer: admitted.signer,
+        revisionDigest: admitted.revisionDigest, signingRequestId: data.signingRequestId } } : {}),
+    };
   }
 
   /** Republishes this node's signed substrate profile when the last publish is older than 6 hours. */

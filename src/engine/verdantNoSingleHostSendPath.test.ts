@@ -1,3 +1,4 @@
+import './verdantHumanReleaseSession.integration.test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,13 +47,15 @@ import {
   verifyAndDecodeIpnsV2Record,
 } from './verdantOpenTransport';
 import {
+  REQUIRED_RELEASE_GATES,
   SPACE_AGREEMENT_SCHEMA,
   SPACE_PROMOTION_SCHEMA,
   SPACE_PROPOSAL_SCHEMA,
   SPACE_STEWARD_SIGNATURE_SCHEMA,
 } from './verdantSpaceProposals';
 import {
-  STEWARD_BOOTSTRAP_SCHEMA, signedByKeys,
+  STEWARD_BOOTSTRAP_SCHEMA,
+  STEWARD_THRESHOLD_SCHEMA, signedByKeys,
 } from './verdantStewardship';
 import {
   VerdantStitchSyncClient, verifyStitchEventSignature,
@@ -974,6 +977,52 @@ describe('sp-no-single-host-send-path-v1 r2 (NS-1..NS-8) & Proposal Card Signed-
     const first = await route({ 'gov-a': [accepted], 'gov-b': [conflict] }, [canonical]);
     const second = await route({ 'gov-b': [conflict], 'gov-a': [accepted] }, [canonical]);
     assert.equal(first.threadId, null); assert.match(first.message, /gov-a, gov-b/); assert.deepEqual(first, second);
+  });
+
+  it('a release with complete thread history needs an authenticated issuer request before the browser enables Sign', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verdant-no-request-'));
+    const rt = new VerdantMcpRuntime({
+      cwd: dir, dataDir: join(dir, 'mcp'), custodyDir: join(dir, 'custody'),
+      followedMailboxes: [], fetchImpl: async () => new Response(null, { status: 404 }),
+    });
+    try {
+      const id = await rt.ensureInitialized();
+      const rootGrantKeys = [{ publicKeyXY: [id.publicKeyJwk.x!, id.publicKeyJwk.y!] as const }];
+      const room = await rt.createThread({
+        title: 'Isolated test room', cardinality: 'self', participants: [{ prismId: id.prismId, kind: 'agent', label: 'Fixture' }],
+      });
+      for (const data of [
+        { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] },
+        { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 },
+      ]) {
+        await rt.sendThreadEvent({ threadId: room.id, kind: 'frame-update', body: 'Fixture governance', data });
+      }
+      const proposalId = 'rel-fixture';
+      const proposal = async (action: string, more: Record<string, unknown> = {}) => {
+        const result = await rt.callTool('verdant_space_proposal', { action, proposalId, threadId: room.id, ...more });
+        assert.equal(result.isError, false, result.content[0].text);
+      };
+      await proposal('create', { context: 'releases', title: 'Release', refiners: [id.prismId], summary: 'Test', body: {} });
+      await proposal('agree');
+      await proposal('promote');
+      // Historical thread receipts are authentic fixture messages but do not prove issuer delivery.
+      await proposal('gate-receipt', { gates: REQUIRED_RELEASE_GATES.map(gate => ({ gate, ok: true })) });
+      const response = await rt.handleJsonRpc({
+        jsonrpc: '2.0', id: 1, method: 'resources/read', params: {uri: 'verdant://thread/'+room.id, viewerPrismId:id.prismId},
+      }) as { result: { contents: [{text:string}] } };
+      const record = JSON.parse(response.result.contents[0].text);
+      assert.equal(record.execution, undefined);
+      const snap = { localPrismId: id.prismId, threads: [room], eventsByThread: {[room.id]:record.events} };
+      const client = { subscribe: () => () => {}, getSnapshot: () => snap as never, sendEvent: async () => { throw Error('unexpected signing attempt'); } };
+      const html = renderToStaticMarkup(createElement(VerdantSpaceProposalsPanel, { stitchClient: client, rootGrantKeys, selectedProposalId: proposalId }));
+      assert.ok(html.includes('This tab cannot verify a signing request from the release issuer.'));
+      const tag = html.match(/<button\b[^>]*\bdata-testid="proposal-sign-rel-fixture"[^>]*>/)?.[0];
+      assert.ok(tag,'the steward must see their release action');
+      assert.match(tag, /\sdisabled(?:=""|\s|>)/,'release signing needs the issuer’s open request for this viewer');
+    } finally {
+      rt.dispose();
+      rmSync(dir, {recursive:true,force:true});
+    }
   });
 
   it('Proposal Card UI: visibly renders green "Signed by you" badge, signer summary, and Stewards threshold guidance when promoted and signed without threshold', async () => {

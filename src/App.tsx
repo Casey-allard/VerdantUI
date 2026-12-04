@@ -1,3 +1,4 @@
+import type { HumanReleaseIssuerSession } from './engine/verdantHumanReleaseSession';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -278,7 +279,7 @@ type ActiveWorkspaceView =
   | { readonly kind: 'settings' }
   | { readonly kind: 'verdantui-space' };
 
-export default function App() {
+export default function App({ humanReleaseSession }: { readonly humanReleaseSession?: HumanReleaseIssuerSession } = {}) {
   // Single live Root Verdant Prism Runtime (`verdant-ui-root`) rendered by the Observer
   // and maintained by Verdant Studio — decouples ALL inference & synthesis from view mounting.
   const rootPrism = useMemo(() => getVerdantRootPrismRuntime(), []);
@@ -1058,6 +1059,7 @@ export default function App() {
             {activeView.kind === 'verdantui-space' && (
               <Suspense fallback={null}>
                 <VerdantUISpaceView
+                  humanReleaseSession={humanReleaseSession}
                   currentVersion={VERDANT_UI_VERSION}
                   onOpenThread={(threadId) => {
                     getVerdantMessagingStore().selectThread(threadId);

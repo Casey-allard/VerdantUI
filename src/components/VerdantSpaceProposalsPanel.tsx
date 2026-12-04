@@ -19,6 +19,8 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import { VerdantReleaseSignatureAction } from './VerdantReleaseSignatureAction';
+import type { HumanReleaseIssuerSession } from '../engine/verdantHumanReleaseSession';
 import { getVerdantStitchSyncClient, verifyStitchEventSignature, type StitchThreadEvent } from '../engine/verdantStitchSync';
 import { stewardBootstrapDeclarations, stewardEnrollmentRoute } from '../engine/verdantStewardEnrollmentRoute';
 import { releaseGrantKeys } from '../engine/verdantUiProgram';
@@ -146,6 +148,8 @@ export interface InCardSignFeedback {
 }
 
 export interface VerdantSpaceProposalsPanelProps {
+  /** Supplied only by an installed host authenticated as the human steward to the release issuer. */
+  readonly humanReleaseSession?: HumanReleaseIssuerSession;
   readonly selectedProposalId?: string | null;
   readonly onSelectProposal?: (proposalId: string | null) => void;
   readonly stitchClient?: ProposalsPanelStitchClient;
@@ -157,6 +161,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
   onSelectProposal,
   stitchClient,
   rootGrantKeys,
+  humanReleaseSession,
 }) => {
   const client = stitchClient ?? getVerdantStitchSyncClient();
   const snap = useSyncExternalStore((cb) => client.subscribe(cb), () => client.getSnapshot(), () => client.getSnapshot());
@@ -234,6 +239,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
   };
 
   const signProposal = async (p: SpaceProposal, threadId: string | undefined, revisionNumber: number, revisionDigest: string) => {
+    if (p.context === 'releases') return; // Release signatures are submitted to the authenticated human issuer.
     selectProposal(p.id);
     if (!threadId) {
       setSignFeedback((prev) => ({
@@ -336,7 +342,8 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
               const feedback = signFeedback[p.id];
               const passedGates = signState.gateStatuses.filter((g) => g.state === 'passed').length;
               const signedByList = p.signedBy ?? [];
-              const signedByMe = Boolean(me && signedByList.includes(me));
+              const isRelease = p.context === 'releases';
+              const signedByMe = !isRelease && Boolean(me && signedByList.includes(me));
               return (
                 <li
                   key={p.id}
@@ -380,7 +387,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                         </span>
                       )}
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                        {STATUS_LABEL[p.status]}
+                        {isRelease && p.status === 'promoted' ? 'Promoted' : isRelease && p.status === 'signed' ? 'Signature recorded in room' : STATUS_LABEL[p.status]}
                       </span>
                     </div>
                   </div>
@@ -473,7 +480,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
 
                       <div data-testid={`proposal-signatures-${p.id}`}>
                         <p className="font-semibold text-slate-800 dark:text-slate-200">
-                          Admitted steward signatures (
+                          {isRelease ? 'Steward signatures recorded in room' : 'Admitted steward signatures'} (
                           {signState.threshold !== undefined
                             ? `${signState.admittedSignatures.length} of ${signState.threshold} required`
                             : `${signState.admittedSignatures.length}; threshold not recorded`}
@@ -530,7 +537,12 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                         <CheckCircle2 className="h-3.5 w-3.5" /> Agree to revision {latest.number}
                       </button>
                     )}
-                    {isSteward && !signedByMe && p.status !== 'withdrawn' && (
+                    {isRelease && isSteward && p.status !== 'withdrawn' && (
+                      <VerdantReleaseSignatureAction key={JSON.stringify([threadId, me, latest.digest])}
+                        session={humanReleaseSession} eligible={signState.canSign && busy === null} refusal={signState.refusalReason}
+                        scope={{threadId: threadId ?? '', viewerPrismId: me ?? '', proposalId: p.id, revisionDigest: latest.digest}} />
+                    )}
+                    {!isRelease && isSteward && !signedByMe && p.status !== 'withdrawn' && (
                       <button
                         type="button"
                         data-testid={`proposal-sign-${p.id}`}
