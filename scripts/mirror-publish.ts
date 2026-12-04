@@ -13,7 +13,7 @@
  *      outward to GitHub strictly as a reproducible mirror.
  */
 
-import { type LedgerGate, RELEASE_LEDGER_PATH, writeReleaseLedger } from './release-ledger';
+import { type LedgerGate, RELEASE_LEDGER_PATH, writeReleaseLedgerWithChecks } from './release-ledger';
 import { execSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -40,6 +40,7 @@ import { isEntryModule } from './entry-module';
 import { MCP_BUNDLE_PATH, MCP_GRANT_PATH, uiReleaseDigestOf, type OwnerKey } from './verdant-mcp-release';
 import { resolveRelease } from './verdant-mcp-shim';
 import { verifyReleasePin as verifyLedgerPin } from '../src/engine/verdantReleaseDeployer';
+import { isGeneratedReleaseCommit, releaseChecksSha256, type ReleaseChecks } from './release-qa-binding';
 import { reserveStockCutover, selectMcpGrant } from './stock-mcp-grant';
 import { RELEASE_STEWARD_KEYS } from '../src/engine/verdantIpnsMailbox';
 
@@ -574,6 +575,16 @@ async function publishSnapshot(dist: string): Promise<void> {
       })
     : undefined;
 
+  const runtimeSha256 = existsSync(liveBundlePath)
+    ? (JSON.parse(readFileSync(liveBundlePath, 'utf8')) as { mcp?: { sha256?: string } }).mcp?.sha256
+    : undefined;
+  if (bundle && (!runtimeSha256 || !isGeneratedReleaseCommit(cwd, approvedCommit, commit))) {
+    throw new Error('refused: built release is not the approved commit or its generated session child');
+  }
+  const checks: ReleaseChecks | null = runtimeSha256 && gateResults.length ? {
+    schema: 'verdant-ui/release-checks/1', approvedCommit, builtCommit: commit, mcpSha256: runtimeSha256,
+    ownerGrantDigest: JSON.parse(grantBytes.toString('utf8')).digest, gates: gateResults,
+  } : null;
   const releasePin = bundle
     ? await createReleasePin({
         version: pkg.version,
@@ -582,6 +593,7 @@ async function publishSnapshot(dist: string): Promise<void> {
         issuerPrismId: maintainer,
         stage,
         qa: {
+          ...(checks ? { checksSha256: releaseChecksSha256(checks) } : {}),
           gatesPassed,
           gatesFailed,
           holoVerdict: judged.verdict,
@@ -610,18 +622,15 @@ async function publishSnapshot(dist: string): Promise<void> {
   const pinId = releasePin?.pinId ?? `vrel-${commit.slice(0, 12)}`;
   const attempt = String(Date.now());
   if (releasePin) {
-    const mcpSha256 = (
-      JSON.parse(readFileSync(liveBundlePath, 'utf8')) as { mcp?: { sha256?: string } }
-    ).mcp?.sha256;
     await verifyLedgerPin(releasePin);
-    const checks = { schema: 'verdant-ui/release-checks/1', pin: pinId,
-      approvedCommit, builtCommit: releasePin.commit, mcpSha256, gates: gateResults };
-    writeFileSync(join(releasesDir, pinId + '-qa.json'), JSON.stringify(checks, null, 2) + '\n');
+    if (checks) {
+      writeFileSync(join(releasesDir, pinId + '-qa.json'), JSON.stringify({ ...checks, pin: pinId }, null, 2) + '\n');
+    }
     writeFileSync(join(releasesDir, pinId + '.json'), JSON.stringify(releasePin, null, 2) + '\n');
   }
   writeFileSync(join(releasesDir, `${pinId}-grant.json`), grantBytes);
   // Earlier releases carry their final target states; this one is still being published.
-  writeReleaseLedger(releasesDir, dist);
+  await writeReleaseLedgerWithChecks(releasesDir, dist, cwd, RELEASE_STEWARD_KEYS);
   writeFileSync(join(output, MCP_GRANT_PATH), grantBytes);
   mkdirSync(join(output, 'releases'), { recursive: true });
   cpSync(join(dist, RELEASE_LEDGER_PATH), join(output, RELEASE_LEDGER_PATH));

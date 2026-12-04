@@ -77,6 +77,7 @@ export interface VerdantReleasePin {
   readonly issuerPrismId: string;
   readonly stage: RolloutStage;
   readonly qa: {
+    readonly checksSha256?: string;
     readonly gatesPassed: number;
     readonly gatesFailed: number;
     readonly holoVerdict: string;

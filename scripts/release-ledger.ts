@@ -6,6 +6,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { verifiedGateRows, type ReleaseChecks } from './release-qa-binding';
+import type { GrantEvent, OwnerKey } from './verdant-mcp-release';
 
 export const RELEASE_LEDGER_SCHEMA = 'verdant-ui/release-ledger/1' as const;
 export const RELEASE_LEDGER_PATH = 'releases/ledger.json';
@@ -73,14 +75,6 @@ interface StoredPin {
   readonly mcpSha256?: string;
 }
 
-interface StoredReleaseChecks {
-  readonly schema: string;
-  readonly pin: string;
-  readonly builtCommit: string;
-  readonly mcpSha256?: string;
-  readonly gates: readonly LedgerGate[];
-}
-
 interface StoredReceipts {
   readonly summary?: { readonly overall?: string };
   readonly requiredTargets?: readonly string[];
@@ -123,11 +117,7 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
       if (!pin?.version) continue;
       const rec = readJson<StoredReceipts>(join(releasesDir, `${m[1]}-receipts.json`));
       const grant = readJson<Record<string, unknown>>(join(releasesDir, `${m[1]}-grant.json`));
-      const checks = readJson<StoredReleaseChecks>(join(releasesDir, m[1] + '-qa.json'));
       const runtimeSha256 = pin.mcpSha256 ?? grantedMcpSha256(grant);
-      const matchingChecks = checks?.schema === 'verdant-ui/release-checks/1' &&
-        checks.pin === m[1] && checks.builtCommit === pin.commit && !!runtimeSha256 &&
-        checks.mcpSha256 === runtimeSha256 && Array.isArray(checks.gates);
       entries.push({
         version: pin.version,
         pin: m[1],
@@ -137,7 +127,7 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
         stage: pin.stage,
         gatesPassed: pin.qa?.gatesPassed ?? 0,
         gatesFailed: pin.qa?.gatesFailed ?? 0,
-        gates: matchingChecks ? checks.gates : pin.qa?.gates ?? null,
+        gates: pin.qa?.gates ?? null,
         mcpSha256: runtimeSha256,
         grant: null,
         targets: rec?.receipts ? withRequired(finalTargetStates(rec.receipts), rec.requiredTargets) : null,
@@ -151,6 +141,26 @@ export function buildReleaseLedger(releasesDir: string): ReleaseLedger {
 
 export function writeReleaseLedger(releasesDir: string, distDir: string): ReleaseLedger {
   const ledger = buildReleaseLedger(releasesDir);
+  return writeLedgerFile(ledger, distDir);
+}
+
+/** The designated issuer can verify private grant bytes and local Git history before publishing public QA. */
+export async function writeReleaseLedgerWithChecks(
+  releasesDir: string, distDir: string, repository: string, owners: readonly OwnerKey[],
+): Promise<ReleaseLedger> {
+  const ledger = buildReleaseLedger(releasesDir);
+  const releases = await Promise.all(ledger.releases.map(async row => {
+    const checks = readJson<ReleaseChecks & {pin: string}>(join(releasesDir, row.pin + '-qa.json'));
+    if (!checks) return row;
+    const pin = readJson<StoredPin>(join(releasesDir, row.pin + '.json'));
+    const grant = readJson<GrantEvent>(join(releasesDir, row.pin + '-grant.json'));
+    const gates = await verifiedGateRows(pin, row.pin, checks, grant, owners, repository);
+    return gates ? { ...row, gates } : row;
+  }));
+  return writeLedgerFile({ ...ledger, releases }, distDir);
+}
+
+function writeLedgerFile(ledger: ReleaseLedger, distDir: string): ReleaseLedger {
   mkdirSync(join(distDir, 'releases'), { recursive: true });
   writeFileSync(join(distDir, RELEASE_LEDGER_PATH), `${JSON.stringify(ledger, null, 2)}\n`);
   return ledger;
