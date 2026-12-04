@@ -424,6 +424,33 @@ describe('UI-CTRL-01..05: pre-sign controller provenance, assessor verification,
     assert.equal(state.missingGates.length, 12);
   });
 
+  it('applies the release gate inventory rule per card when folding a mixed-context history', () => {
+    const needsGates = (ctx: string) => ctx === 'releases';
+    const options = { stewardsOf: () => [S], threshold: () => 1, requireNonEmptyGates: needsGates };
+    const events = ['engineering', 'releases'].flatMap((context) => {
+      const proposalId = context;
+      return [
+        ev(C, { schema: SPACE_PROPOSAL_SCHEMA, proposalId, context, refiners: [C], digest: 'd1', title: context }),
+        ev(C, { schema: SPACE_AGREEMENT_SCHEMA, proposalId, revisionDigest: 'd1' }),
+        ev(C, { schema: SPACE_PROMOTION_SCHEMA, proposalId, revisionDigest: 'd1' }),
+        ev(S, { schema: SPACE_STEWARD_SIGNATURE_SCHEMA, proposalId, revisionDigest: 'd1' }),
+      ];
+    });
+    const proposals = foldSpaceProposals(events, options);
+    const engineering = proposals.find(p => p.id === 'engineering')!;
+    const release = proposals.find(p => p.id === 'releases')!;
+    assert.equal(engineering.status, 'signed');
+    assert.deepEqual(engineering.signedBy, [S]);
+    assert.equal(release.status, 'promoted');
+    assert.deepEqual(release.signedBy ?? [], []);
+    assert.ok(release.refusals.some(r => r.includes('ERR_NO_REQUIRED_GATES')));
+    const signState = evaluateProposalSignState(release, {
+      viewerPrismId: S, isSteward: true, mayPublish: true, threshold: 1, requireNonEmptyGates: needsGates(release.context),
+    });
+    assert.equal(signState.canSign, false);
+    assert.equal(signState.refusalCode, 'ERR_NO_REQUIRED_GATES');
+  });
+
   it('UI-CTRL-03: refuses 0/0 gate lists in both foldSpaceProposals and evaluateProposalSignState', () => {
     const evs: SpaceEvent[] = [
       ev(C, {

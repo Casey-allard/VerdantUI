@@ -212,8 +212,8 @@ export function foldSpaceProposals(
     readonly threshold: (context: string) => number | undefined;
     readonly requiredGates?: (context: string, proposal: { readonly id: string; readonly declaredGates: readonly string[]; readonly body: unknown }) => readonly string[];
     readonly maySign?: (signer: string, context: string, at: number) => boolean;
-    /** When true, signing refuses empty 0/0 gate lists with ERR_NO_REQUIRED_GATES. */
-    readonly requireNonEmptyGates?: boolean;
+    /** Require a gate inventory for every context (true) or for selected contexts. */
+    readonly requireNonEmptyGates?: boolean | ((context: string) => boolean);
     /** Optional verifier hooking installed assessor binding & candidate provenance into gate-receipt admission. */
     readonly verifyGateReceipt?: (receipt: {
       readonly proposalId: string;
@@ -386,7 +386,9 @@ export function foldSpaceProposals(
         refuse(`signer is not a steward of ${p.context}`);
         continue;
       }
-      if (opts.requireNonEmptyGates && p.requiredGates.length === 0) {
+      const requiresGates = typeof opts.requireNonEmptyGates === 'function'
+        ? opts.requireNonEmptyGates(p.context) : opts.requireNonEmptyGates;
+      if (requiresGates && p.requiredGates.length === 0) {
         refuse(`ERR_NO_REQUIRED_GATES: cannot admit steward signature with 0/0 required gates for ${latest.digest}`);
         continue;
       }

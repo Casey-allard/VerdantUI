@@ -42,6 +42,8 @@ import {
   stewardsOf,
 } from '../engine/verdantStewardship';
 
+const requiresGateInventory = (context: string) => context === 'releases';
+
 const STATUS_LABEL: Record<SpaceProposal['status'], string> = {
   refining: 'Being refined',
   promoted: 'Ready for steward signature',
@@ -188,7 +190,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
       stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
       threshold: (ctx) => stewardship.thresholds[ctx],
       maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, 'publish', at).ok,
-      requireNonEmptyGates: true,
+      requireNonEmptyGates: requiresGateInventory,
       requiredGates: (ctx, p) =>
         ctx === 'releases'
           ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])]
@@ -277,7 +279,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
         stewardsOf: (ctx, at) => stewardsOf(postStewardship.grants, ctx, at),
         threshold: (ctx) => postStewardship.thresholds[ctx],
         maySign: (signer, ctx, at) => mayAct(postStewardship.grants, signer, ctx, 'publish', at).ok,
-        requireNonEmptyGates: true,
+        requireNonEmptyGates: requiresGateInventory,
         requiredGates: (ctx, prop) =>
           ctx === 'releases'
             ? [...new Set([...REQUIRED_RELEASE_GATES, ...prop.declaredGates])]
@@ -327,7 +329,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                 isSteward,
                 mayPublish,
                 threshold: stewardship.thresholds[p.context],
-                requireNonEmptyGates: true,
+                requireNonEmptyGates: requiresGateInventory(p.context),
                 requiredGates: p.context === 'releases' ? [...new Set([...REQUIRED_RELEASE_GATES, ...p.requiredGates])] : undefined,
               });
               const isSelected = activeSelectedId === p.id;
@@ -424,7 +426,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                           )}
                         </div>
                       )}
-                      <div data-testid={`proposal-gates-${p.id}`}>
+                      {(signState.gateStatuses.length > 0 || requiresGateInventory(p.context)) && <div data-testid={`proposal-gates-${p.id}`}>
                         <p className="font-semibold text-slate-800 dark:text-slate-200">
                           Required gates for revision {latest.number} ({passedGates}/{signState.gateStatuses.length} passed)
                         </p>
@@ -467,7 +469,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                             ))}
                           </ul>
                         )}
-                      </div>
+                      </div>}
 
                       <div data-testid={`proposal-signatures-${p.id}`}>
                         <p className="font-semibold text-slate-800 dark:text-slate-200">
