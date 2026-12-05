@@ -166,7 +166,7 @@ edition = "IPNS V2"
 source = "https://specs.ipfs.tech/ipns/ipns-record/"
 citation = "A valid signed IPNS record binds its name to a value, sequence and validity."
 scope = "Validate and order signed IPNS records before selecting a mailbox head."
-realized_by = ["VUI-MAILBOX-ROOM-RECOVERY-01"]
+realized_by = ["VUI-MAILBOX-ROOM-RECOVERY-01", "VUI-BROWSER-PROFILE-RECOVERY-01"]
 
 [[authority]]
 id = "SQLITE-TRANSACTION-CONTROL"

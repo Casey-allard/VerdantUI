@@ -182,3 +182,10 @@ Feature: verdant-ui
     When both queue events and settle delivery evidence around a process restart
     Then the surviving queue preserves every event identity, frozen audience and receipt
     And startup archives a previously signed event interrupted before its local append
+
+  @VUI-BROWSER-PROFILE-RECOVERY-01 @open
+  Scenario: A browser's original rate-limited profile becomes publicly readable after a restart
+    Given a persisted self-profile reservation and a later read of its exact original signed bytes
+    When the browser's ordinary profile publisher resumes
+    Then it checkpoints that publication under its original fence and avoids a duplicate send
+    And a changed profile remains publishable while unverified or conflicting evidence preserves the reservation

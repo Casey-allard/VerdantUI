@@ -525,3 +525,11 @@ suite = "verdant-ui"
 statement = "A native sender preserves signed events and delivery receipts across concurrent processes and resumes an interrupted local append with its original event ID."
 owner = "scripts/verdant-native-outbox.ts"
 evidence = "src/engine/verdantNativeOutbox.test.ts"
+
+[[id]]
+id = "VUI-BROWSER-PROFILE-RECOVERY-01"
+level = "open"
+suite = "verdant-ui"
+statement = "A browser resumes its original signed public profile after interruption and recognizes its exact published record before retiring the reservation."
+owner = "src/engine/verdantIpnsMailbox.ts"
+evidence = "src/engine/verdantBrowserProfileRecovery.test.ts"

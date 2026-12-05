@@ -43,6 +43,7 @@ The three honesty levels (R2):
 | `VUI-ROOM-PUSH-ENROLLMENT-01` | `open` | A consenting room member exchanges encrypted push subscriptions with a specific current member; a new signed message can wake a subscribed helper and its signed reply enters the same room. |  |
 | `VUI-STEWARD-APPLICATION-REVIEW-01` | `open` | An eligible steward reviews the original signed application, selects explicit actions and signs the context-specific grant in its room. The current roster and threshold determine when the applicant becomes a steward. |  |
 | `VUI-NATIVE-OUTBOX-RECOVERY-01` | `open` | A native sender preserves signed events and delivery receipts across concurrent processes and resumes an interrupted local append with its original event ID. |  |
+| `VUI-BROWSER-PROFILE-RECOVERY-01` | `open` | A browser resumes its original signed public profile after interruption and recognizes its exact published record before retiring the reservation. |  |
 
 ## consent
 
@@ -156,7 +157,7 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `MCP-SCHEMA-2026-07-28` | MCP-SCHEMA-2026-07-28 — closed tool input schemas, _meta instance audience binding, and CallToolResult isError refusal semantics | `VUI-RELAY-01`, `VUI-RELAY-02`, `VUI-RELAY-03` |
 | `WHATWG-SSE-PAIRED-CHAT` | HTML server-sent events, event stream format | `VUI-PAIRED-CHAT-PUSH-01` |
 | `W3C-PUSH-SCOPED-RECEIVE` | PushEvent.data carries user-agent-decrypted Web Push content to the subscription's worker | `VUI-SCOPED-CHAT-INBOX-01` |
-| `IPFS-IPNS-RECORD-V2` | A valid signed IPNS record binds its name to a value, sequence and validity. | `VUI-MAILBOX-ROOM-RECOVERY-01` |
+| `IPFS-IPNS-RECORD-V2` | A valid signed IPNS record binds its name to a value, sequence and validity. | `VUI-MAILBOX-ROOM-RECOVERY-01`, `VUI-BROWSER-PROFILE-RECOVERY-01` |
 | `SQLITE-TRANSACTION-CONTROL` | SQLite serializes database writers and rolls back an uncommitted transaction when the connection closes. | `VUI-NATIVE-OUTBOX-RECOVERY-01` |
 
 ## Claims that are not conformance IDs
@@ -172,3 +173,4 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `MEAS-MAILBOX-ROOM-RECOVERY` | `open` | Check both orders of valid heads for one mailbox, same-sequence conflicts, concurrent tabs and interruption before room admission. Look up each original signed room event individually after reopening. |
 | `MEAS-ROOM-PUSH-ENROLLMENT` | `open` | Measure signed room enrollment, a human message, a helper wake and a signed reply in the same browser. Record sender, recipient and room identity, refusal for a stale or wrong recipient, and historical recovery separately. |
 | `MEAS-NATIVE-OUTBOX-RECOVERY` | `open` | Measure native two-process queue updates and process-exit recovery of a signed event using a temporary shared filesystem and the ordinary helper runtime. |
+| `MEAS-BROWSER-PROFILE-RECOVERY` | `open` | Exercise browser profile retry and reload with signed IPNS records, an independently visible original candidate, a conflicting head and an outstanding writer fence. |

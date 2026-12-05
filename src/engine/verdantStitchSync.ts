@@ -37,6 +37,7 @@ import { createSignedEnvelopeV2, verifyEnvelopeV2, type VerdantEnvelopeV2 } from
 import {
   DEFAULT_IPNS_ROUTING_URL,
   getDefaultBrowserMailboxReservationStore,
+  MemoryMailboxReservationStore,
   VerdantIpnsMailboxClient,
   type MailboxReservationStore,
   type PreparedIpnsEnvelopeBundle,
@@ -757,7 +758,11 @@ export class VerdantStitchSyncClient {
       live.directPeerDeliverer = null;
       live.receiptTransport = null;
     }
-    if (mailbox) Object.setPrototypeOf(mailbox, VerdantIpnsMailboxClient.prototype);
+    MemoryMailboxReservationStore.adoptBrowserStore(live.reservationStore);
+    if (mailbox) {
+      Object.setPrototypeOf(mailbox, VerdantIpnsMailboxClient.prototype);
+      MemoryMailboxReservationStore.adoptBrowserStore(mailbox.getReservationStore());
+    }
     Object.setPrototypeOf(live, VerdantStitchSyncClient.prototype);
     // An older callback may have fired and be waiting for a history read to rearm its timer.
     if (live.started && live.isIpnsPolling()) live.scheduleNextIpnsPoll();
@@ -976,7 +981,8 @@ export class VerdantStitchSyncClient {
   >();
   private peerProfilesMap = new Map<string, SubstrateProfileRecord>();
   private archiveLoaded = false;
-  private profilePublished = false;
+  private publishedProfileFields: string | null = null;
+  private publishingProfile: Promise<boolean> | null = null;
   private helperGrantsFlushed = false;
   private helperRevocationsFlushed = false;
   private pinnedKeys = new Map<string, string>();
@@ -1431,17 +1437,10 @@ export class VerdantStitchSyncClient {
    * Publishes this browser profile's signed `verdant/substrate-profile/1` (public Prism ID +
    * HKDF-derived HPKE X25519 key — zero plaintext chat, zero push secrets) to its IPNS mailbox.
    */
-  async publishOwnProfile(opts?: { readonly unlinkPrev?: boolean }): Promise<boolean> {
-    const id = await this.ensureIdentity();
+  private ownProfileFields(id = this.identity): Omit<SubstrateProfileRecord, 'updatedAt'> | null {
     const root = this.bootedRoot;
-    if (!root?.keys.hpke?.x) return false;
-    if (!this.ipnsMailbox) {
-      this.ipnsMailbox = new VerdantIpnsMailboxClient({
-        routingUrl: this.activeConfig?.ipnsRoutingUrl || DEFAULT_IPNS_ROUTING_URL,
-        readGateways: getDiscoveryIpnsGateways(),
-      });
-    }
-    const profile: SubstrateProfileRecord = {
+    if (!id || !root?.prismId || !root.mailboxKeypair?.ipnsName || !root.keys.hpke?.x) return null;
+    return {
       schema: SUBSTRATE_PROFILE_SCHEMA,
       prismId: root.prismId,
       peerId: id.serviceInstanceId,
@@ -1453,22 +1452,22 @@ export class VerdantStitchSyncClient {
       hpkePublicKey: root.keys.hpke.x,
       ipnsMailbox: root.mailboxKeypair.ipnsName,
       publicKeyJwk: id.publicKeyJwk,
-      updatedAt: new Date().toISOString(),
     };
+  }
+
+  async publishOwnProfile(opts?: { readonly unlinkPrev?: boolean }): Promise<boolean> {
+    const id = await this.ensureIdentity();
+    const fields = this.ownProfileFields(id);
+    if (!fields) return false;
+    const mailbox = this.ipnsMailbox ?? this.ensureMailboxClient(this.effectiveIpnsRoutingUrl());
     try {
-      await this.ipnsMailbox.publishEnvelope(id, {
-        destinationKeyId: root.prismId,
-        payloadKind: 'catalog-pin',
-        unlinkPrev: opts?.unlinkPrev,
-        payload: {
-          relayPayload: {
-            type: SUBSTRATE_PROFILE_SCHEMA,
-            profile,
-          },
-        },
-      });
-      this.profilePublished = true;
-      return true;
+      const ok = await mailbox.publishOwnProfile(
+        id,
+        { ...fields, updatedAt: new Date().toISOString() },
+        opts?.unlinkPrev,
+      );
+      if (ok) this.publishedProfileFields = canonicalJson(fields);
+      return ok;
     } catch {
       return false;
     }
@@ -2841,14 +2840,18 @@ export class VerdantStitchSyncClient {
     }
     // Publish our own signed substrate profile (public HPKE key only, zero plaintext chat) once online,
     // then flush any locally signed helper authorizations sequentially on the IPNS mailbox queue.
-    const shouldPublishProfile = !this.profilePublished && Boolean(this.bootedRoot?.keys.hpke?.x) && anyOk;
+    const currentProfile=anyOk ? this.ownProfileFields() : null;
+    const shouldPublishProfile=!!currentProfile && !this.publishingProfile && this.publishedProfileFields!==canonicalJson(currentProfile);
     const shouldFlushGrants = !this.helperGrantsFlushed && anyOk && this.helperAuthorizationsMap.size > 0;
     if (shouldFlushGrants) this.helperGrantsFlushed = true;
     const shouldFlushRevocations = !this.helperRevocationsFlushed && anyOk && this.revokedHelpersMap.size > 0;
     if (shouldFlushRevocations) this.helperRevocationsFlushed = true;
     if (shouldPublishProfile || shouldFlushGrants || shouldFlushRevocations || anyOk) {
       void (async () => {
-        if (shouldPublishProfile) await this.publishOwnProfile().catch(() => {});
+        if (shouldPublishProfile) {
+          this.publishingProfile=this.publishOwnProfile().finally(()=>{this.publishingProfile=null;});
+          await this.publishingProfile.catch(()=>{});
+        }
         if (shouldFlushGrants) await this.flushUnpublishedHelperGrants().catch(() => {});
         if (shouldFlushRevocations) await this.flushUnpublishedHelperRevocations().catch(() => {});
         if (anyOk) await this.flushContactReturnAcks().catch(() => undefined);

@@ -7,6 +7,30 @@
 \title{Text application model}
 \begin{semanticmodule}
 definition{
+  name: profileRecoveryEligible,
+  parameters: [exactRecord : Nat, currentFence : Nat],
+  result: Nat,
+  body: (if (exactRecord =? 0) then 0 else (if (currentFence =? 0) then 0 else 1))
+}
+
+definition{
+  name: breaks_unconfirmed_profile_refused,
+  parameters: [currentFence : Nat],
+  result: Bool,
+  body: (not ((profileRecoveryEligible 0 currentFence) =? 0))
+}
+
+theorem{
+  name: unconfirmed_profile_refused,
+  parameters: [currentFence : Nat],
+  statement: ((breaks_unconfirmed_profile_refused currentFence) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_unconfirmed_profile_refused, profileRecoveryEligible]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: nativeOutboxEligible,
   parameters: [retired : Nat, queueRequested : Nat],
   result: Nat,

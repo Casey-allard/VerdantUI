@@ -50,3 +50,8 @@ statement = "Measure signed room enrollment, a human message, a helper wake and 
 id = "MEAS-NATIVE-OUTBOX-RECOVERY"
 level = "open"
 statement = "Measure native two-process queue updates and process-exit recovery of a signed event using a temporary shared filesystem and the ordinary helper runtime."
+
+[[claim]]
+id = "MEAS-BROWSER-PROFILE-RECOVERY"
+level = "open"
+statement = "Exercise browser profile retry and reload with signed IPNS records, an independently visible original candidate, a conflicting head and an outstanding writer fence."
