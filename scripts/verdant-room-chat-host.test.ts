@@ -72,6 +72,7 @@ for (const nextEpoch of [7, 8]) it('discards a delayed draft and buffered inputs
     await writeFile(join(dir,'go'),'1');
     const {DatabaseSync}=await import('node:sqlite');
     const db=new DatabaseSync(join(dir,'state.sqlite'),{readOnly:true});
+    db.exec('PRAGMA busy_timeout=5000');
     try {await until(async()=>Number(db.prepare('SELECT seq FROM cursor').get()?.seq)===3);} finally {db.close();}
     const stopped=once(proc,'exit');proc.kill();await stopped;
     // Restore from the durable cursor. Earlier rows may share this exact epoch, so

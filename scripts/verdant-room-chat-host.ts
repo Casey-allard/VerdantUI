@@ -112,6 +112,7 @@ export async function runRoomChatHost(path: string) {
   const owner = new DatabaseSync(resolve(config.database)+'.lock');
   owner.exec('BEGIN IMMEDIATE'); // Released by the OS on crash. Only one sender owns this host state.
   const db = new DatabaseSync(resolve(config.database));
+  db.exec('PRAGMA busy_timeout=5000'); // Allow a short-lived read transaction to finish.
   db.exec('CREATE TABLE IF NOT EXISTS cursor(room TEXT, helper TEXT, seq INTEGER NOT NULL, PRIMARY KEY(room,helper)); CREATE TABLE IF NOT EXISTS replies(room TEXT, helper TEXT, event TEXT, body TEXT, PRIMARY KEY(room,helper,event))');
   // Existing pending drafts without a known generation audience cannot be sent.
   for (const table of ['cursor','replies']) {
