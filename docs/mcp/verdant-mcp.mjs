@@ -15,6 +15,1244 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
+// src/engine/prismIpnsRead.ts
+var MAX_RECORD_BYTES;
+var init_prismIpnsRead = __esm({
+  "src/engine/prismIpnsRead.ts"() {
+    MAX_RECORD_BYTES = 10 * 1024;
+  }
+});
+
+// model/verdant-bootstrap.json
+var verdant_bootstrap_default;
+var init_verdant_bootstrap = __esm({
+  "model/verdant-bootstrap.json"() {
+    verdant_bootstrap_default = {
+      schema: "verdant-ui/bootstrap-manifest/1",
+      purpose: "Authoritative Verdant ecosystem bootstrap participation manifest \u2014 names the Verdant kernel, Verdant Studio, VerdantUI, and Verdant-hosted dependency capsules by canonical stitch://verdant/ URIs so browsers, phones, and local hosts verify, hold, and exchange shards together.",
+      packages: [
+        {
+          name: "stitch://verdant/engine",
+          role: "verdant-kernel",
+          repository: "afflom/verdant-engine",
+          version: "2.22.4",
+          capsuleKappa: "fe3f010acf39f7d6918c7729bcc4a0daf2c33b28dc831af4756670f9e5c9913c",
+          capsuleByteLen: 917172,
+          dataShardsK: 4,
+          totalShardsN: 8,
+          pinRelays: [
+            "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/frame-pin.json",
+            "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/frame-pin.json"
+          ],
+          shardRelays: [
+            "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/shards",
+            "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/shards",
+            "https://afflom.github.io/verdant-engine/stitch/v2.22.4/shards"
+          ],
+          serviceParts: ["studio", "catalogs", "demo", "docs"],
+          mirrors: [
+            "https://github.com/afflom/verdant-engine",
+            "https://afflom.github.io/verdant-engine/"
+          ]
+        },
+        {
+          name: "stitch://verdant/studio",
+          role: "verdant-studio",
+          repository: "afflom/verdant-studio",
+          commit: "77a336569643eb51316d31cdfa6d34bc176b53bd",
+          mirrors: [
+            "https://github.com/afflom/verdant-studio"
+          ]
+        },
+        {
+          name: "stitch://verdant/verdant-ui",
+          role: "verdant-ui-kernel",
+          repository: "afflom/VerdantUI",
+          pinUrl: "./verdant-pin.json",
+          servicePinsUrl: "./generated/service-pins.json",
+          shardBaseUrl: "./shards",
+          serviceParts: ["holo", "models", "toolchain"],
+          mirrors: [
+            "https://github.com/afflom/VerdantUI",
+            "https://afflom.github.io/VerdantUI/"
+          ]
+        }
+      ],
+      dependencies: [
+        {
+          name: "stitch://verdant/deps/uor-matmul",
+          sourceRepository: "UOR-Foundation/uor-matmul",
+          capsuleKappa: "fed21010ac9f3f0e116f55eefc0df9cf0b04d7c9eb2f59abfa0b5ddc09706495",
+          commit: "c00aa3bb34bdc7e8b0348879b5c32b4e842b1c4a",
+          crates: ["uor-matmul", "uor-matmul-codec", "uor-matmul-core", "uor-matmul-gemm", "uor-matmul-kernels"]
+        },
+        {
+          name: "stitch://verdant/deps/uor-compression",
+          sourceRepository: "UOR-Foundation/compression",
+          capsuleKappa: "fd7fec1fef86bd6fec928321eed8b3baee5d6460925c3e9eb02f2fccc6fb89f6",
+          commit: "88bfaf1d7ff1709b65c923966a009c9078720665",
+          crates: ["uorc", "uorc_compress", "uorc_decompress", "uorc_search"]
+        },
+        {
+          name: "stitch://verdant/deps/prismpm",
+          sourceRepository: "UOR-Foundation/prismpm",
+          capsuleKappa: "f97457b0afe8cb56d2de64186e214d8f904a36eb56bad81ab9e17717d3c5800e",
+          commit: "67ba3a17656fae808cfa9e6b7419591e35c977c6",
+          artifacts: ["lean-kernel.mjs", "lean-kernel.wasm.gz", "base.ndjson.gz"]
+        },
+        {
+          name: "stitch://verdant/deps/lexlean",
+          sourceRepository: "UOR-Foundation/lexlean",
+          capsuleKappa: "c684c1e36314d5fc2a67674db46707c130e50fd65d0eeba2f8cb8dffdc061155",
+          commit: "9ba600d071b2bfa6ca990fd38d92a4c47fa9d39c",
+          artifacts: ["lexlean-9ba600d.wasm.gz"]
+        },
+        {
+          name: "stitch://verdant/vtensor",
+          sourceRepository: "afflom/vTensor",
+          role: "ggml-wasm-simd-provider"
+        }
+      ],
+      transportRoutes: [
+        {
+          id: "delegated-ipfs",
+          label: "Public Directory (delegated-ipfs.dev)",
+          url: "https://delegated-ipfs.dev",
+          kind: "delegated-routing",
+          operations: ["ipns:read", "ipns:write", "providers:read"],
+          failureDomain: "shipyard-delegated-routing",
+          throttleScope: "scope:delegated-ipfs.dev",
+          operator: "IPFS Shipyard",
+          evidencedWrite: true,
+          authorized: true,
+          policyAllowed: true
+        },
+        {
+          id: "dweb-link",
+          label: "Public Gateway (dweb.link)",
+          url: "https://dweb.link",
+          kind: "trustless-gateway",
+          operations: ["ipns:read", "car:read", "block:read"],
+          failureDomain: "protocol-labs-kubo-gateway",
+          throttleScope: "scope:dweb.link",
+          operator: "Protocol Labs",
+          evidencedWrite: false,
+          authorized: true,
+          policyAllowed: true
+        },
+        {
+          id: "trustless-gateway",
+          label: "Public Gateway (trustless-gateway.link)",
+          url: "https://trustless-gateway.link",
+          kind: "trustless-gateway",
+          operations: ["ipns:read", "car:read", "block:read"],
+          failureDomain: "web3-storage-trustless",
+          throttleScope: "scope:trustless-gateway.link",
+          operator: "Web3.Storage",
+          evidencedWrite: false,
+          authorized: true,
+          policyAllowed: true
+        },
+        {
+          id: "inbrowser-link",
+          label: "Public Gateway (inbrowser.link)",
+          url: "https://inbrowser.link",
+          kind: "trustless-gateway",
+          operations: ["ipns:read", "car:read"],
+          failureDomain: "helia-service-worker",
+          throttleScope: "scope:inbrowser.link",
+          operator: "IPFS Helia",
+          evidencedWrite: false,
+          authorized: true,
+          policyAllowed: true
+        }
+      ],
+      ipfsGatewayVerificationPolicy: {
+        minVerifiedRoutes: 2
+      }
+    };
+  }
+});
+
+// src/engine/verdantLiveUpdater.ts
+var init_verdantLiveUpdater = __esm({
+  "src/engine/verdantLiveUpdater.ts"() {
+  }
+});
+
+// src/engine/verdantOpenTransport.ts
+function encodeVarint(n) {
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`refused: invalid unsigned varint ${n}`);
+  }
+  const out = [];
+  let v = n;
+  while (v >= 128) {
+    out.push(v & 127 | 128);
+    v = Math.floor(v / 128);
+  }
+  out.push(v);
+  return new Uint8Array(out);
+}
+function decodeVarint(bytes, offset) {
+  let value = 0;
+  let shift = 1;
+  let pos = offset;
+  while (pos < bytes.byteLength) {
+    const b = bytes[pos++];
+    value += (b & 127) * shift;
+    if ((b & 128) === 0) {
+      return { value, nextOffset: pos };
+    }
+    shift *= 128;
+    if (shift > Number.MAX_SAFE_INTEGER) {
+      throw new Error("refused: varint overflow");
+    }
+  }
+  throw new Error("refused: truncated varint");
+}
+function base32EncodeLower(bytes) {
+  let out = "";
+  let bits = 0;
+  let buffer = 0;
+  for (let i = 0; i < bytes.byteLength; i++) {
+    buffer = buffer << 8 | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[buffer >>> bits & 31];
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[buffer << 5 - bits & 31];
+  }
+  return out;
+}
+function base32DecodeLower(str2) {
+  const out = [];
+  let bits = 0;
+  let buffer = 0;
+  for (let i = 0; i < str2.length; i++) {
+    const val = BASE32_LOOKUP.get(str2[i]);
+    if (val === void 0) {
+      throw new Error(`refused: invalid base32 character "${str2[i]}"`);
+    }
+    buffer = buffer << 5 | val;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push(buffer >>> bits & 255);
+    }
+  }
+  return new Uint8Array(out);
+}
+function concatBytes(parts) {
+  const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) {
+    out.set(p, pos);
+    pos += p.byteLength;
+  }
+  return out;
+}
+function cooldownKeyForUrl(rawUrl) {
+  const trimmed = rawUrl.trim();
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
+}
+function hostOnlyForUrl(rawUrl) {
+  const trimmed = rawUrl.trim();
+  try {
+    return new URL(trimmed).host.toLowerCase();
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, "").split("/")[0]?.toLowerCase() || trimmed;
+  }
+}
+function scopeKeyForRoute(rawUrl, throttleScope) {
+  const trimmed = throttleScope?.trim();
+  if (trimmed) return `scope:${trimmed.toLowerCase()}`;
+  const originKey = cooldownKeyForUrl(rawUrl);
+  return originKey ? `scope:${originKey}` : null;
+}
+function computeModeledBackoffWithJitterMs(failureCount, opts) {
+  const baseMs = Math.max(0, opts?.baseMs ?? DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS);
+  const maxMs = Math.max(baseMs, opts?.maxMs ?? MAX_OPAQUE_NETWORK_COOLDOWN_MS);
+  const count = Math.max(1, Math.floor(failureCount));
+  const rawExp = Math.min(maxMs, baseMs * Math.pow(2, count - 1));
+  const ratio = Math.max(0, opts?.jitterRatio ?? 0.15);
+  const rand = opts?.randomFn ? opts.randomFn() : Math.random();
+  const jitter = Math.round(rawExp * ratio * Math.min(1, Math.max(0, rand)));
+  return Math.min(MAX_GATEWAY_COOLDOWN_MS, rawExp + jitter);
+}
+function parseGatewayRetryAfterMs(headerOrSec, nowMs = Date.now()) {
+  if (typeof headerOrSec === "number") {
+    return Number.isFinite(headerOrSec) && headerOrSec >= 0 ? Math.min(Math.round(headerOrSec * 1e3), MAX_GATEWAY_COOLDOWN_MS) : null;
+  }
+  if (typeof headerOrSec !== "string") return null;
+  const trimmed = headerOrSec.trim();
+  if (!trimmed) return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.min(Math.round(seconds * 1e3), MAX_GATEWAY_COOLDOWN_MS) : null;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isNaN(dateMs)) {
+    return Math.min(Math.max(0, dateMs - nowMs), MAX_GATEWAY_COOLDOWN_MS);
+  }
+  return null;
+}
+function markGatewayRateLimited(url, retryAfterHeaderOrSec, nowMs = Date.now(), opts) {
+  const key = cooldownKeyForUrl(url);
+  if (!key) return 0;
+  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
+  const cooldownMs = parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS;
+  const until = nowMs + cooldownMs;
+  const prev = gatewayCooldownUntilMs.get(key) ?? 0;
+  if (until > prev) {
+    gatewayCooldownUntilMs.set(key, until);
+  }
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (sKey) {
+    const prevScope = gatewayCooldownUntilMs.get(sKey) ?? 0;
+    if (until > prevScope) {
+      gatewayCooldownUntilMs.set(sKey, until);
+    }
+  }
+  return cooldownMs;
+}
+function markRouteRateLimited(url, retryAfterHeaderOrSec, nowMs = Date.now(), opts) {
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (!originKey && !sKey) return 0;
+  const countKey = sKey ?? originKey;
+  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
+  routeFailureCount.set(countKey, failures);
+  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
+  const modeledMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
+  const cooldownMs = Math.min(
+    MAX_GATEWAY_COOLDOWN_MS,
+    Math.max(parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS, modeledMs)
+  );
+  const until = nowMs + cooldownMs;
+  for (const k of [originKey, sKey]) {
+    if (!k) continue;
+    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
+    if (until > prev) gatewayCooldownUntilMs.set(k, until);
+  }
+  return cooldownMs;
+}
+function markRouteOpaqueNetworkError(url, opts) {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  if (!originKey && !sKey) return 0;
+  const countKey = sKey ?? originKey;
+  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
+  routeFailureCount.set(countKey, failures);
+  const cooldownMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
+  const until = nowMs + cooldownMs;
+  for (const k of [originKey, sKey]) {
+    if (!k) continue;
+    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
+    if (until > prev) gatewayCooldownUntilMs.set(k, until);
+  }
+  return cooldownMs;
+}
+function markScopePolicyDenied(url, reason, opts) {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
+  for (const k of [originKey, sKey]) {
+    if (k) scopePolicyDenials.set(k, { reason, recordedAtMs: nowMs });
+  }
+}
+function getScopePolicyDenialReason(url, throttleScope) {
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  if (sKey && scopePolicyDenials.has(sKey)) {
+    return scopePolicyDenials.get(sKey).reason;
+  }
+  const originKey = cooldownKeyForUrl(url);
+  if (originKey && scopePolicyDenials.has(originKey)) {
+    return scopePolicyDenials.get(originKey).reason;
+  }
+  return null;
+}
+function getRouteCooldownRemainingMs(url, throttleScope, nowMs = Date.now()) {
+  let maxRemaining = 0;
+  const originKey = cooldownKeyForUrl(url);
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  for (const key of [originKey, sKey]) {
+    if (!key) continue;
+    const until = gatewayCooldownUntilMs.get(key);
+    if (until === void 0) continue;
+    const remaining = until - nowMs;
+    if (remaining <= 0) {
+      gatewayCooldownUntilMs.delete(key);
+      continue;
+    }
+    if (remaining > maxRemaining) maxRemaining = remaining;
+  }
+  return maxRemaining;
+}
+function getGatewayCooldownRemainingMs(url, nowMs = Date.now()) {
+  const key = cooldownKeyForUrl(url);
+  if (!key) return 0;
+  const until = gatewayCooldownUntilMs.get(key);
+  if (until === void 0) return 0;
+  const remaining = until - nowMs;
+  if (remaining <= 0) {
+    gatewayCooldownUntilMs.delete(key);
+    return 0;
+  }
+  return remaining;
+}
+function isGatewayRateLimited(url, nowMs = Date.now()) {
+  return getGatewayCooldownRemainingMs(url, nowMs) > 0;
+}
+function clearGatewayCooldown(url, throttleScope) {
+  const key = cooldownKeyForUrl(url);
+  if (key) {
+    gatewayCooldownUntilMs.delete(key);
+    routeFailureCount.delete(key);
+    scopePolicyDenials.delete(key);
+  }
+  const sKey = scopeKeyForRoute(url, throttleScope);
+  if (sKey) {
+    gatewayCooldownUntilMs.delete(sKey);
+    routeFailureCount.delete(sKey);
+    scopePolicyDenials.delete(sKey);
+  }
+}
+function parseRetryAfterSeconds(headerVal) {
+  const ms = parseGatewayRetryAfterMs(headerVal);
+  return ms !== null ? ms / 1e3 : null;
+}
+function formatDelegatedGatewayRecoveryHint(baseUrl, detail) {
+  return `refused: Delegated Routing V1 PUT ${detail} on ${hostOnlyForUrl(baseUrl)}. Configure a custom Delegated Routing URL (ipnsRoutingUrl) or Open Mailbox URL (openMailboxUrl) in Settings, or switch egress IP.`;
+}
+async function publishIpnsRecordDelegated(routingBaseUrl, ipnsName, signedRecordBytes, fetchImpl = globalThis.fetch.bind(globalThis), opts) {
+  const base = routingBaseUrl.replace(/\/+$/, "");
+  const host = hostOnlyForUrl(base);
+  const stage = opts?.stage ?? "head-put";
+  const nowMs = opts?.nowMs ?? Date.now();
+  const denialReason = getScopePolicyDenialReason(base, opts?.throttleScope);
+  if (denialReason) {
+    throw new TransportFailureError(
+      formatDelegatedGatewayRecoveryHint(base, `scope policy denied (${denialReason})`),
+      {
+        stage,
+        operation: "ipns:write",
+        host,
+        status: 403,
+        exposedRetryAfterSec: null,
+        opaqueNetworkError: false,
+        scopeDenied: true,
+        indeterminateOutcome: false
+      }
+    );
+  }
+  const activeCooldownMs = getRouteCooldownRemainingMs(base, opts?.throttleScope, nowMs);
+  if (activeCooldownMs > 0) {
+    throw new TransportFailureError(
+      formatDelegatedGatewayRecoveryHint(
+        base,
+        `rate-limited with HTTP 429 cooldown active (Retry-After: ${Math.ceil(activeCooldownMs / 1e3)}s)`
+      ),
+      {
+        stage,
+        operation: "ipns:write",
+        host,
+        status: 429,
+        exposedRetryAfterSec: Math.ceil(activeCooldownMs / 1e3),
+        opaqueNetworkError: false,
+        scopeDenied: false,
+        indeterminateOutcome: false
+      }
+    );
+  }
+  const url = `${base}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
+  const bodyBuf = signedRecordBytes.buffer.slice(
+    signedRecordBytes.byteOffset,
+    signedRecordBytes.byteOffset + signedRecordBytes.byteLength
+  );
+  const maxAttempts = Math.max(1, opts?.maxAttempts ?? DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS);
+  const netMaxAttempts = opts?.maxAttempts !== void 0 ? Math.min(maxAttempts, 3) : Math.min(maxAttempts, DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS);
+  const baseDelayMs = Math.max(0, opts?.baseDelayMs ?? DELEGATED_PUT_DEFAULT_BASE_DELAY_MS);
+  const sleepImpl = opts?.sleepImpl ?? ((ms) => new Promise((resolve5) => setTimeout(resolve5, ms)));
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let res;
+    try {
+      res = await fetchImpl(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
+        body: bodyBuf
+      });
+    } catch (err) {
+      if (err instanceof TypeError) {
+        const netMsg = err.message || "Failed to fetch";
+        const netErr = new TransportFailureError(
+          formatDelegatedGatewayRecoveryHint(
+            base,
+            `network/CORS failure (${netMsg} \u2014 possible browser CORS block on HTTP 429 rate-limit or unreachable gateway)`
+          ),
+          {
+            stage: stage === "head-put" ? "preflight-or-network" : stage,
+            operation: "ipns:write",
+            host,
+            status: null,
+            browserError: netMsg,
+            exposedRetryAfterSec: null,
+            opaqueNetworkError: true,
+            scopeDenied: false,
+            indeterminateOutcome: false
+          }
+        );
+        if (attempt + 1 < netMaxAttempts) {
+          lastError = netErr;
+          const shortDelay = Math.min(baseDelayMs, 250);
+          const jitter = shortDelay > 0 ? Math.floor(Math.random() * Math.min(75, shortDelay)) : 0;
+          await sleepImpl(shortDelay + jitter);
+          continue;
+        }
+        markRouteOpaqueNetworkError(base, {
+          throttleScope: opts?.throttleScope,
+          nowMs: opts?.nowMs,
+          randomFn: opts?.randomFn
+        });
+        throw netErr;
+      }
+      const errName = err instanceof Error ? err.name : "";
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errName === "AbortError" || /timeout|timed out|abort/i.test(errMsg)) {
+        throw new TransportFailureError(
+          formatDelegatedGatewayRecoveryHint(base, `timed out (${errMsg || "timeout"})`),
+          {
+            stage,
+            operation: "ipns:write",
+            host,
+            status: null,
+            browserError: errMsg || "timeout",
+            exposedRetryAfterSec: null,
+            opaqueNetworkError: false,
+            scopeDenied: false,
+            indeterminateOutcome: true
+          }
+        );
+      }
+      throw err;
+    }
+    if (res.ok) {
+      clearGatewayCooldown(base, opts?.throttleScope);
+      return;
+    }
+    if (res.status === 403 || res.status === 451) {
+      const reason = `HTTP ${res.status} policy denial`;
+      markScopePolicyDenied(base, reason, { throttleScope: opts?.throttleScope, nowMs: opts?.nowMs });
+      throw new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, reason), {
+        stage,
+        operation: "ipns:write",
+        host,
+        status: res.status,
+        exposedRetryAfterSec: null,
+        opaqueNetworkError: false,
+        scopeDenied: true,
+        indeterminateOutcome: false
+      });
+    }
+    const retryAfterHeader = res.headers?.get?.("Retry-After") ?? null;
+    const retryAfterSec = parseRetryAfterSeconds(retryAfterHeader);
+    if (res.status === 429 && retryAfterSec !== null && retryAfterSec > DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS) {
+      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
+        throttleScope: opts?.throttleScope,
+        randomFn: opts?.randomFn
+      });
+      throw new TransportFailureError(
+        formatDelegatedGatewayRecoveryHint(
+          base,
+          `rate-limited with HTTP 429 (Retry-After: ${Math.ceil(retryAfterSec)}s; Cloudflare/gateway cooldown active)`
+        ),
+        {
+          stage,
+          operation: "ipns:write",
+          host,
+          status: 429,
+          exposedRetryAfterSec: Math.ceil(retryAfterSec),
+          opaqueNetworkError: false,
+          scopeDenied: false,
+          indeterminateOutcome: false
+        }
+      );
+    }
+    const statusErr = res.status === 429 ? new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, "rate-limited with HTTP 429"), {
+      stage,
+      operation: "ipns:write",
+      host,
+      status: 429,
+      exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
+      opaqueNetworkError: false,
+      scopeDenied: false,
+      indeterminateOutcome: false
+    }) : new TransportFailureError(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`, {
+      stage,
+      operation: "ipns:write",
+      host,
+      status: res.status,
+      exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
+      opaqueNetworkError: false,
+      scopeDenied: false,
+      indeterminateOutcome: res.status === 504 || res.status === 408
+    });
+    if (DELEGATED_PUT_RETRYABLE_STATUSES.has(res.status) && attempt + 1 < maxAttempts) {
+      lastError = statusErr;
+      const retryAfterMs = retryAfterSec !== null ? Math.round(retryAfterSec * 1e3) : null;
+      const jitter = baseDelayMs > 0 ? Math.floor(Math.random() * Math.min(100, baseDelayMs)) : 0;
+      const delayMs = retryAfterMs ?? baseDelayMs * 2 ** attempt + jitter;
+      await sleepImpl(delayMs);
+      continue;
+    }
+    if (res.status === 429) {
+      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
+        throttleScope: opts?.throttleScope,
+        randomFn: opts?.randomFn
+      });
+    }
+    throw statusErr;
+  }
+  throw lastError ?? new Error("refused: Delegated Routing V1 PUT failed");
+}
+function pbVarintField(fieldNumber, value) {
+  const tag2 = encodeVarint(fieldNumber << 3 | 0);
+  const v = typeof value === "bigint" ? encodeBigVarint(value) : encodeVarint(value);
+  return concatBytes([tag2, v]);
+}
+function pbBytesField(fieldNumber, payload) {
+  return concatBytes([encodeVarint(fieldNumber << 3 | 2), encodeVarint(payload.byteLength), payload]);
+}
+function encodeBigVarint(value) {
+  if (value < 0n) throw new Error("refused: negative bigint varint");
+  const out = [];
+  let v = value;
+  while (v >= 0x80n) {
+    out.push(Number(v & 0x7fn | 0x80n));
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return new Uint8Array(out);
+}
+function encodeCborBigUint(major, value) {
+  const v = typeof value === "bigint" ? value : BigInt(value);
+  if (v < 24n) return new Uint8Array([major << 5 | Number(v)]);
+  if (v < 256n) return new Uint8Array([major << 5 | 24, Number(v)]);
+  if (v < 65536n) {
+    const b2 = new Uint8Array(3);
+    b2[0] = major << 5 | 25;
+    new DataView(b2.buffer).setUint16(1, Number(v), false);
+    return b2;
+  }
+  if (v < 0x100000000n) {
+    const b2 = new Uint8Array(5);
+    b2[0] = major << 5 | 26;
+    new DataView(b2.buffer).setUint32(1, Number(v), false);
+    return b2;
+  }
+  const b = new Uint8Array(9);
+  b[0] = major << 5 | 27;
+  new DataView(b.buffer).setBigUint64(1, v, false);
+  return b;
+}
+function encodeCborText(s) {
+  const b = textEncoder.encode(s);
+  return concatBytes([encodeCborBigUint(3, b.byteLength), b]);
+}
+function encodeCborBytes(b) {
+  return concatBytes([encodeCborBigUint(2, b.byteLength), b]);
+}
+function encodeIdentityCidV1(bytes) {
+  if (bytes.byteLength > 8192) {
+    throw new Error(`refused: identity CID payload ${bytes.byteLength} exceeds 8192-byte limit`);
+  }
+  const cidBytes = concatBytes([
+    new Uint8Array([1, MULTICODEC_RAW, MULTIHASH_IDENTITY]),
+    encodeVarint(bytes.byteLength),
+    bytes
+  ]);
+  return `b${base32EncodeLower(cidBytes)}`;
+}
+function decodeIdentityCidV1(cid) {
+  const clean = cid.trim();
+  if (!clean.startsWith("b")) throw new Error("refused: identity CID must be base32lower");
+  const raw = base32DecodeLower(clean.slice(1));
+  if (raw.byteLength < 4 || raw[0] !== 1 || raw[1] !== MULTICODEC_RAW || raw[2] !== MULTIHASH_IDENTITY) {
+    throw new Error("refused: not a CIDv1 raw+identity CID");
+  }
+  const len = decodeVarint(raw, 3);
+  const start = len.nextOffset;
+  if (start + len.value !== raw.byteLength) {
+    throw new Error("refused: identity CID length mismatch");
+  }
+  return raw.slice(start);
+}
+function base36DecodeLower(str2) {
+  const clean = str2.toLowerCase();
+  let val = 0n;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean.charCodeAt(i);
+    let digit = -1;
+    if (ch >= 48 && ch <= 57) digit = ch - 48;
+    else if (ch >= 97 && ch <= 122) digit = ch - 87;
+    if (digit < 0 || digit >= 36) throw new Error("refused: invalid base36 character");
+    val = val * 36n + BigInt(digit);
+  }
+  const hex3 = val === 0n ? "00" : val.toString(16);
+  const padded = hex3.length % 2 === 1 ? `0${hex3}` : hex3;
+  const out = new Uint8Array(padded.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(padded.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+function base36EncodeLower(bytes) {
+  let val = 0n;
+  for (let i = 0; i < bytes.length; i++) {
+    val = val << 8n | BigInt(bytes[i]);
+  }
+  return val.toString(36);
+}
+function deriveEd25519IpnsName(rawPublicKey32, encoding = "base36") {
+  if (rawPublicKey32.byteLength !== 32) {
+    throw new Error("refused: Ed25519 raw public key must be 32 bytes");
+  }
+  const pbPub = concatBytes([pbVarintField(1, 1), pbBytesField(2, rawPublicKey32)]);
+  const cidBytes = concatBytes([
+    new Uint8Array([1, MULTICODEC_LIBP2P_KEY, MULTIHASH_IDENTITY]),
+    encodeVarint(pbPub.byteLength),
+    pbPub
+  ]);
+  return encoding === "base36" ? `k${base36EncodeLower(cidBytes)}` : `b${base32EncodeLower(cidBytes)}`;
+}
+function extractEd25519PubKeyFromIpnsName(ipnsName) {
+  const clean = ipnsName.trim();
+  let raw;
+  if (clean.startsWith("k")) {
+    raw = base36DecodeLower(clean.slice(1));
+  } else if (clean.startsWith("b")) {
+    raw = base32DecodeLower(clean.slice(1));
+  } else {
+    throw new Error("refused: IPNS CIDv1 name must start with k (base36) or b (base32lower)");
+  }
+  if (raw.byteLength < 40 || raw[0] !== 1 || raw[1] !== MULTICODEC_LIBP2P_KEY || raw[2] !== MULTIHASH_IDENTITY) {
+    throw new Error("refused: IPNS name is not an Ed25519 identity libp2p-key CIDv1");
+  }
+  const len = decodeVarint(raw, 3);
+  const pb = raw.subarray(len.nextOffset, len.nextOffset + len.value);
+  if (pb.byteLength !== 36 || pb[0] !== 8 || pb[1] !== 1 || pb[2] !== 18 || pb[3] !== 32) {
+    throw new Error("refused: unexpected libp2p Ed25519 PublicKey protobuf layout");
+  }
+  return pb.slice(4, 36);
+}
+async function createEd25519IpnsKeypair() {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
+  const kp = await subtle2.generateKey("Ed25519", true, ["sign", "verify"]);
+  const rawPub = new Uint8Array(await subtle2.exportKey("raw", kp.publicKey));
+  const publicKeyJwk = await subtle2.exportKey("jwk", kp.publicKey);
+  const privateKeyJwk = await subtle2.exportKey("jwk", kp.privateKey);
+  return {
+    schema: "verdant/ipns-ed25519-key/1",
+    ipnsName: deriveEd25519IpnsName(rawPub),
+    publicKeyJwk,
+    privateKeyJwk
+  };
+}
+async function createSignedIpnsV2Record(opts) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
+  const key = await subtle2.importKey("jwk", opts.privateKeyJwk, "Ed25519", false, ["sign"]);
+  const now = opts.nowMs ?? Date.now();
+  const validityIso = new Date(now + (opts.validityMs ?? 24 * 36e5)).toISOString().replace("Z", "000000Z");
+  const valueBuf = textEncoder.encode(opts.value);
+  const validityBuf = textEncoder.encode(validityIso);
+  const seq = BigInt(opts.sequence);
+  const ttlNs = BigInt(Math.max(1e3, opts.ttlMs ?? 3e5)) * 1000000n;
+  const cborData = concatBytes([
+    encodeCborBigUint(5, 5),
+    encodeCborText("TTL"),
+    encodeCborBigUint(0, ttlNs),
+    encodeCborText("Value"),
+    encodeCborBytes(valueBuf),
+    encodeCborText("Sequence"),
+    encodeCborBigUint(0, seq),
+    encodeCborText("Validity"),
+    encodeCborBytes(validityBuf),
+    encodeCborText("ValidityType"),
+    encodeCborBigUint(0, 0)
+  ]);
+  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
+  const sigBuf = new Uint8Array(
+    await subtle2.sign(
+      "Ed25519",
+      key,
+      sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
+    )
+  );
+  if (opts.v2Only) {
+    return concatBytes([pbBytesField(8, sigBuf), pbBytesField(9, cborData)]);
+  }
+  return concatBytes([
+    pbBytesField(1, valueBuf),
+    pbVarintField(3, 0),
+    pbBytesField(4, validityBuf),
+    pbVarintField(5, seq),
+    pbVarintField(6, ttlNs),
+    pbBytesField(8, sigBuf),
+    pbBytesField(9, cborData)
+  ]);
+}
+function decodeCborMap(bytes) {
+  let pos = 0;
+  const readLen = (additional) => {
+    if (additional < 24) return additional;
+    if (additional === 24) return bytes[pos++];
+    if (additional === 25) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 2).getUint16(0, false);
+      pos += 2;
+      return v;
+    }
+    if (additional === 26) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 4).getUint32(0, false);
+      pos += 4;
+      return v;
+    }
+    if (additional === 27) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 8).getBigUint64(0, false);
+      pos += 8;
+      return Number(v);
+    }
+    throw new Error(`refused: unsupported CBOR length info ${additional}`);
+  };
+  const readVal = () => {
+    const hdr = bytes[pos++];
+    const major = hdr >>> 5;
+    const info = hdr & 31;
+    if (major === 0) return readLen(info);
+    if (major === 1) return -1 - readLen(info);
+    if (major === 2) {
+      const len = readLen(info);
+      const slice = bytes.slice(pos, pos + len);
+      pos += len;
+      return slice;
+    }
+    if (major === 3) {
+      const len = readLen(info);
+      const text = new TextDecoder().decode(bytes.subarray(pos, pos + len));
+      pos += len;
+      return text;
+    }
+    if (major === 4) {
+      const len = readLen(info);
+      const arr = [];
+      for (let i = 0; i < len; i++) arr.push(readVal());
+      return arr;
+    }
+    if (major === 5) {
+      const len = readLen(info);
+      const obj = {};
+      for (let i = 0; i < len; i++) {
+        const k = String(readVal());
+        obj[k] = readVal();
+      }
+      return obj;
+    }
+    throw new Error(`refused: unsupported CBOR major type ${major}`);
+  };
+  const parsed = readVal();
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("refused: IPNS V2 CBOR data must be a map");
+  }
+  return parsed;
+}
+async function verifyAndDecodeIpnsV2Record(ipnsName, recordBytes, options) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) return { ok: false, reason: "WebCrypto unavailable", ipnsName };
+  let rawPub;
+  try {
+    rawPub = extractEd25519PubKeyFromIpnsName(ipnsName);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : "invalid IPNS name", ipnsName };
+  }
+  let pos = 0;
+  let valueBytes = null;
+  let validityBytes = null;
+  let seq = 0;
+  let sigV2 = null;
+  let cborData = null;
+  try {
+    while (pos < recordBytes.byteLength) {
+      const tag2 = decodeVarint(recordBytes, pos);
+      pos = tag2.nextOffset;
+      const fieldNum = tag2.value >>> 3;
+      const wireType = tag2.value & 7;
+      if (wireType === 0) {
+        let val = 0n;
+        let shift = 0n;
+        while (pos < recordBytes.byteLength) {
+          const b = recordBytes[pos++];
+          val |= BigInt(b & 127) << shift;
+          if ((b & 128) === 0) break;
+          shift += 7n;
+        }
+        if (fieldNum === 5) seq = Number(val);
+      } else if (wireType === 2) {
+        const len = decodeVarint(recordBytes, pos);
+        pos = len.nextOffset;
+        if (pos + len.value > recordBytes.byteLength) {
+          return { ok: false, reason: "truncated protobuf field", ipnsName };
+        }
+        const slice = recordBytes.subarray(pos, pos + len.value);
+        pos += len.value;
+        if (fieldNum === 1) valueBytes = slice;
+        else if (fieldNum === 4) validityBytes = slice;
+        else if (fieldNum === 8) sigV2 = slice;
+        else if (fieldNum === 9) cborData = slice;
+      } else {
+        return { ok: false, reason: `unsupported protobuf wire type ${wireType}`, ipnsName };
+      }
+    }
+  } catch {
+    return { ok: false, reason: "malformed IPNS protobuf", ipnsName };
+  }
+  if (!sigV2 || !cborData) {
+    return { ok: false, reason: "missing required IPNS V2 fields (signatureV2, data)", ipnsName };
+  }
+  const pubKey = await subtle2.importKey(
+    "raw",
+    rawPub.buffer.slice(rawPub.byteOffset, rawPub.byteOffset + rawPub.byteLength),
+    "Ed25519",
+    false,
+    ["verify"]
+  );
+  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
+  const valid = await subtle2.verify(
+    "Ed25519",
+    pubKey,
+    sigV2.buffer.slice(sigV2.byteOffset, sigV2.byteOffset + sigV2.byteLength),
+    sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
+  );
+  if (!valid) {
+    return { ok: false, reason: "IPNS V2 Ed25519 signature invalid", ipnsName };
+  }
+  let cborMap;
+  try {
+    cborMap = decodeCborMap(cborData);
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : "malformed IPNS V2 CBOR data", ipnsName };
+  }
+  if (options?.requireSignedFields && (!(cborMap.Value instanceof Uint8Array) || !(cborMap.Validity instanceof Uint8Array) || cborMap.ValidityType !== 0 || !Number.isSafeInteger(cborMap.Sequence) || Number(cborMap.Sequence) < 0)) {
+    return { ok: false, reason: "missing or invalid signed IPNS value, sequence or end of life", ipnsName };
+  }
+  const cborVal = cborMap.Value;
+  const effectiveValueBytes = cborVal instanceof Uint8Array ? cborVal : typeof cborVal === "string" ? textEncoder.encode(cborVal) : valueBytes;
+  if (!effectiveValueBytes) {
+    return { ok: false, reason: "missing Value in IPNS V2 record", ipnsName };
+  }
+  const cborSeq = typeof cborMap.Sequence === "number" ? cborMap.Sequence : seq;
+  const cborValidity = cborMap.Validity;
+  const validity = cborValidity instanceof Uint8Array ? new TextDecoder().decode(cborValidity) : typeof cborValidity === "string" ? cborValidity : validityBytes ? new TextDecoder().decode(validityBytes) : void 0;
+  const value = new TextDecoder().decode(effectiveValueBytes);
+  let embeddedBytes;
+  if (value.startsWith("/ipfs/bafkq")) {
+    try {
+      embeddedBytes = decodeIdentityCidV1(value.slice("/ipfs/".length));
+    } catch {
+      return { ok: false, reason: "malformed embedded identity-CIDv1 in IPNS value", ipnsName };
+    }
+  }
+  return {
+    ok: true,
+    reason: "ok",
+    ipnsName,
+    value,
+    sequence: cborSeq,
+    validity,
+    embeddedBytes
+  };
+}
+var BASE32_ALPHABET, BASE32_LOOKUP, MULTICODEC_RAW, DELEGATED_PUT_RETRYABLE_STATUSES, DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS, DELEGATED_PUT_DEFAULT_BASE_DELAY_MS, DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS, DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS, DEFAULT_GATEWAY_429_COOLDOWN_MS, MAX_GATEWAY_COOLDOWN_MS, DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS, MAX_OPAQUE_NETWORK_COOLDOWN_MS, TransportFailureError, gatewayCooldownUntilMs, routeFailureCount, scopePolicyDenials, textEncoder, MULTICODEC_LIBP2P_KEY, MULTIHASH_IDENTITY;
+var init_verdantOpenTransport = __esm({
+  "src/engine/verdantOpenTransport.ts"() {
+    BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+    BASE32_LOOKUP = new Map(
+      Array.from(BASE32_ALPHABET).map((ch, idx) => [ch, idx])
+    );
+    MULTICODEC_RAW = 85;
+    DELEGATED_PUT_RETRYABLE_STATUSES = /* @__PURE__ */ new Set([408, 425, 429, 502, 503, 504]);
+    DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS = 4;
+    DELEGATED_PUT_DEFAULT_BASE_DELAY_MS = 350;
+    DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS = 15;
+    DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS = 2;
+    DEFAULT_GATEWAY_429_COOLDOWN_MS = 6e4;
+    MAX_GATEWAY_COOLDOWN_MS = 24 * 60 * 60 * 1e3;
+    DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS = 3e4;
+    MAX_OPAQUE_NETWORK_COOLDOWN_MS = 3e5;
+    TransportFailureError = class extends Error {
+      constructor(message, detail) {
+        super(message);
+        this.name = "TransportFailureError";
+        this.detail = detail;
+      }
+    };
+    gatewayCooldownUntilMs = /* @__PURE__ */ new Map();
+    routeFailureCount = /* @__PURE__ */ new Map();
+    scopePolicyDenials = /* @__PURE__ */ new Map();
+    textEncoder = new TextEncoder();
+    MULTICODEC_LIBP2P_KEY = 114;
+    MULTIHASH_IDENTITY = 0;
+  }
+});
+
+// src/engine/verdantGatewayRegistry.ts
+function evaluateGatewayReleaseDecision(facts) {
+  return facts.independentWritersSufficient ? "eligible" : "refuseSingleWriter";
+}
+function evaluateGatewayRouteDecision(facts) {
+  if (facts.scopeDenied) return "deny";
+  if (facts.routeAuthorized && facts.operationSupported && facts.cooldownElapsed) return "eligible";
+  return "skip";
+}
+function evaluateGatewaySendDecision(facts) {
+  if (facts.scopeDenied) return "deny";
+  if (facts.audienceChanged) return "holdForAudience";
+  if (facts.allRecipientReceipts) return "complete";
+  if (facts.claimHeldElsewhere) return "waitForClaim";
+  if (facts.matchingHeadVerified) return "awaitRecipientReceipts";
+  if (facts.headOutcomeUnknown) return "reconcileHead";
+  if (facts.writerReady && facts.dependencyMissing) return "retryDependencies";
+  if (facts.writerReady) return "requestMailboxPublication";
+  return "keepQueued";
+}
+function evaluateGatewayDirectRecipientDecision(facts) {
+  if (facts.scopeDenied) return "deny";
+  if (facts.audienceChanged) return "holdForAudience";
+  if (facts.outsideOriginalAudience) return "deny";
+  if (facts.verifiedReceipt) return "settled";
+  if (facts.directClaimHeldElsewhere) return "waitForDirectClaim";
+  if (facts.transportAccepted && facts.receiptWaitActive) return "awaitVerifiedReceipt";
+  if (facts.routeAuthorized && facts.routeCapable && facts.routeReachable && facts.cooldownElapsed) {
+    return "claimDirectRecipient";
+  }
+  return "keepPending";
+}
+function evaluateGatewayMailboxDecision(facts) {
+  if (facts.otherEventReserved) return "waitForMailbox";
+  if (facts.verifiedCommittedRecord) return "commitCheckpointAndRelease";
+  if (facts.verifiedSafeCurrentParent && facts.priorAttemptFenced && facts.reservedRecordSuperseded) {
+    return "reprepareSameEventUnderReservation";
+  }
+  if (facts.outcomeUnknown && facts.verifiedSafeCurrentParent && facts.sameReservedRecord) {
+    return "retryIdenticalRecordUnderReservation";
+  }
+  if (facts.outcomeUnknown) return "keepReservationAndReconcile";
+  if (facts.reservationOwned && facts.preparedBytesPersisted) return "publishReservedRecord";
+  if (facts.reservationOwned) return "prepareReservedRecord";
+  return "reserveAndReadVerifiedParent";
+}
+function normalizeTransportRouteUrl(rawUrl) {
+  return rawUrl.trim().replace(/\/+$/, "");
+}
+function canonicalFailureDomainForRoute(route, byId) {
+  let target = route;
+  const visited = /* @__PURE__ */ new Set();
+  while (target.aliasOf && !visited.has(target.id)) {
+    visited.add(target.id);
+    const next = byId.get(target.aliasOf);
+    if (!next) break;
+    target = next;
+  }
+  if (typeof target.failureDomain === "string" && target.failureDomain.trim()) {
+    return target.failureDomain.trim().toLowerCase();
+  }
+  if (typeof target.operator === "string" && target.operator.trim()) {
+    return `operator:${target.operator.trim().toLowerCase()}`;
+  }
+  try {
+    return `host:${new URL(target.url).hostname.toLowerCase()}`;
+  } catch {
+    return `raw:${normalizeTransportRouteUrl(target.url).toLowerCase()}`;
+  }
+}
+function qualifyReleaseIpnsWriters(routes, opts) {
+  const minIndependentWriters = Math.max(2, opts?.minIndependentWriters ?? DEFAULT_MIN_INDEPENDENT_WRITERS);
+  const byId = new Map(routes.map((r) => [r.id, r]));
+  const distinctDomains = /* @__PURE__ */ new Set();
+  const qualifiedWriters = [];
+  let readOnlyOrUncapableCount = 0;
+  let aliasCollapsedCount = 0;
+  for (const r of routes) {
+    const canWriteIpns = r.authorized !== false && r.policyAllowed !== false && (r.kind === "delegated-routing" || r.kind === "open-mailbox") && Array.isArray(r.operations) && r.operations.includes("ipns:write") && r.evidencedWrite === true;
+    if (!canWriteIpns) {
+      readOnlyOrUncapableCount += 1;
+      continue;
+    }
+    const domain = canonicalFailureDomainForRoute(r, byId);
+    if (distinctDomains.has(domain)) {
+      aliasCollapsedCount += 1;
+      continue;
+    }
+    distinctDomains.add(domain);
+    qualifiedWriters.push(r);
+  }
+  const distinctFailureDomains = Array.from(distinctDomains);
+  const decision = evaluateGatewayReleaseDecision({
+    independentWritersSufficient: distinctFailureDomains.length >= minIndependentWriters
+  });
+  if (decision === "refuseSingleWriter") {
+    return {
+      ok: false,
+      decision,
+      code: "ERR_SINGLE_HOST_DEPENDENCY",
+      reason: `refused ERR_SINGLE_HOST_DEPENDENCY: found ${distinctFailureDomains.length} independent authorized IPNS writer domain(s) (need >= ${minIndependentWriters}; read-only/un-evidenced=${readOnlyOrUncapableCount}, same-domain aliases=${aliasCollapsedCount})`,
+      minIndependentWriters,
+      distinctFailureDomains,
+      qualifiedWriters,
+      readOnlyOrUncapableCount,
+      aliasCollapsedCount
+    };
+  }
+  return {
+    ok: true,
+    decision,
+    minIndependentWriters,
+    distinctFailureDomains,
+    qualifiedWriters,
+    readOnlyOrUncapableCount,
+    aliasCollapsedCount
+  };
+}
+function selectEligibleIpnsWriters(routes, opts) {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const op = opts?.operation ?? "ipns:write";
+  const eligible = [];
+  const skipped = [];
+  let anyScopeDenied = false;
+  for (const route of routes) {
+    const scopeReason = route.policyAllowed === false ? "policy-disabled" : getScopePolicyDenialReason(route.url, route.throttleScope);
+    const scopeDenied = scopeReason !== null;
+    if (scopeDenied) anyScopeDenied = true;
+    const cooldownMs = getRouteCooldownRemainingMs(route.url, route.throttleScope, nowMs);
+    const decision = evaluateGatewayRouteDecision({
+      scopeDenied,
+      routeAuthorized: route.authorized !== false,
+      operationSupported: Array.isArray(route.operations) && route.operations.includes(op) && (op !== "ipns:write" || route.evidencedWrite !== false),
+      cooldownElapsed: cooldownMs <= 0
+    });
+    if (decision === "eligible") {
+      eligible.push(route);
+    } else {
+      skipped.push({
+        route,
+        decision,
+        cooldownRemainingMs: cooldownMs,
+        reason: scopeDenied ? `scope denied (${scopeReason})` : cooldownMs > 0 ? `cooldown active (${Math.ceil(cooldownMs / 1e3)}s remaining)` : "unauthorized or unsupported operation"
+      });
+    }
+  }
+  return { eligible, skipped, scopeDenied: anyScopeDenied && eligible.length === 0 };
+}
+function ipnsRecordReadUrl(routingBase, ipnsName, via = IPNS_READ_VIA_BROWSER) {
+  return `${routingBase.replace(/\/+$/, "")}/routing/v1/ipns/${encodeURIComponent(ipnsName)}?via=${encodeURIComponent(via)}`;
+}
+function ipnsHeadReadUrl(routingBase, ipnsName, via = IPNS_READ_VIA_BROWSER, nowMs = Date.now()) {
+  return `${ipnsRecordReadUrl(routingBase, ipnsName, via)}&w=${Math.floor(nowMs / IPNS_HEAD_WINDOW_MS)}`;
+}
+function parseModelTransportRoutes() {
+  const rawList = verdant_bootstrap_default.transportRoutes;
+  if (!Array.isArray(rawList)) return [];
+  return rawList.filter((r) => Boolean(r && typeof r.url === "string" && r.url.trim()));
+}
+function resolveBootstrapIpnsWriteRoutes(customRoutes) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const pushRoute = (r) => {
+    const key = normalizeTransportRouteUrl(r.url);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ ...r, url: key });
+  };
+  for (const item of customRoutes ?? []) {
+    if (typeof item === "string") {
+      const clean = normalizeTransportRouteUrl(item);
+      if (!clean) continue;
+      let domain = clean;
+      try {
+        domain = `host:${new URL(clean).hostname.toLowerCase()}`;
+      } catch {
+      }
+      pushRoute({
+        id: `custom-${out.length}`,
+        url: clean,
+        kind: "delegated-routing",
+        operations: ["ipns:read", "ipns:write"],
+        failureDomain: domain,
+        throttleScope: `scope:${domain}`,
+        evidencedWrite: true,
+        authorized: true,
+        policyAllowed: true
+      });
+    } else if (item && typeof item.url === "string") {
+      pushRoute(item);
+    }
+  }
+  for (const r of MODEL_TRANSPORT_ROUTES) {
+    if ((r.kind === "delegated-routing" || r.kind === "open-mailbox") && r.operations.includes("ipns:write")) {
+      pushRoute(r);
+    }
+  }
+  return out;
+}
+var RFC8032_TEST1_PUBLIC_KEY, DEFAULT_MIN_INDEPENDENT_WRITERS, IPNS_READ_VIA_BROWSER, IPNS_READ_VIA_HOST, IPNS_HEAD_WINDOW_MS, MODEL_TRANSPORT_ROUTES, DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL, DEFAULT_BOOTSTRAP_TRUSTLESS_GATEWAY_URL, DEFAULT_VERDANT_GATEWAYS;
+var init_verdantGatewayRegistry = __esm({
+  "src/engine/verdantGatewayRegistry.ts"() {
+    init_prismIpnsRead();
+    init_verdant_bootstrap();
+    init_verdantLiveUpdater();
+    init_verdantOpenTransport();
+    RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(/../g).map((h) => parseInt(h, 16))
+    );
+    DEFAULT_MIN_INDEPENDENT_WRITERS = 2;
+    IPNS_READ_VIA_BROWSER = "verdantui";
+    IPNS_READ_VIA_HOST = "verdant-mcp";
+    IPNS_HEAD_WINDOW_MS = 3e4;
+    MODEL_TRANSPORT_ROUTES = Object.freeze(parseModelTransportRoutes());
+    DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL = (() => {
+      const firstWriter = MODEL_TRANSPORT_ROUTES.find(
+        (r) => r.kind === "delegated-routing" && r.operations.includes("ipns:write")
+      );
+      return normalizeTransportRouteUrl(firstWriter?.url ?? "");
+    })();
+    DEFAULT_BOOTSTRAP_TRUSTLESS_GATEWAY_URL = (() => {
+      const firstRead = MODEL_TRANSPORT_ROUTES.find((r) => r.kind === "trustless-gateway");
+      return normalizeTransportRouteUrl(firstRead?.url ?? "");
+    })();
+    DEFAULT_VERDANT_GATEWAYS = Object.freeze(
+      MODEL_TRANSPORT_ROUTES.filter(
+        (r) => r.kind === "app-site" || r.kind === "trustless-gateway" || r.kind === "delegated-routing"
+      ).map((r) => ({
+        id: r.id,
+        label: r.label ?? r.id,
+        url: normalizeTransportRouteUrl(r.url),
+        kind: r.kind,
+        builtIn: true
+      }))
+    );
+  }
+});
+
 // src/engine/studioGeneratorCatalog.ts
 function rotr32(x, n) {
   return (x >>> n | x << 32 - n) >>> 0;
@@ -660,6 +1898,415 @@ var init_verdantAccessControl = __esm({
   }
 });
 
+// src/generated/studio/history-walk.mjs
+var init_history_walk = __esm({
+  "src/generated/studio/history-walk.mjs"() {
+  }
+});
+
+// src/generated/studio/history-envelope.mjs
+function compress2(cv, m, counter, len, flags) {
+  const v = new Uint32Array(16);
+  v.set(cv);
+  v.set(IV.subarray(0, 4), 8);
+  v[12] = counter >>> 0;
+  v[13] = Math.floor(counter / 4294967296) >>> 0;
+  v[14] = len;
+  v[15] = flags;
+  const rot = (x, n) => x >>> n | x << 32 - n;
+  const g2 = (a, b, c, d, x, y) => {
+    v[a] = v[a] + v[b] + x >>> 0;
+    v[d] = rot(v[d] ^ v[a], 16);
+    v[c] = v[c] + v[d] >>> 0;
+    v[b] = rot(v[b] ^ v[c], 12);
+    v[a] = v[a] + v[b] + y >>> 0;
+    v[d] = rot(v[d] ^ v[a], 8);
+    v[c] = v[c] + v[d] >>> 0;
+    v[b] = rot(v[b] ^ v[c], 7);
+  };
+  let w = Uint32Array.from(m);
+  for (let r = 0; r < 7; r++) {
+    g2(0, 4, 8, 12, w[0], w[1]);
+    g2(1, 5, 9, 13, w[2], w[3]);
+    g2(2, 6, 10, 14, w[4], w[5]);
+    g2(3, 7, 11, 15, w[6], w[7]);
+    g2(0, 5, 10, 15, w[8], w[9]);
+    g2(1, 6, 11, 12, w[10], w[11]);
+    g2(2, 7, 8, 13, w[12], w[13]);
+    g2(3, 4, 9, 14, w[14], w[15]);
+    w = Uint32Array.from(PERM, (i) => w[i]);
+  }
+  for (let i = 0; i < 8; i++) {
+    v[i] ^= v[i + 8];
+    v[i + 8] ^= cv[i];
+  }
+  return v;
+}
+function blake3(bytes) {
+  const stack = [];
+  const chunks = Math.max(1, Math.ceil(bytes.length / 1024));
+  let out;
+  for (let c = 0; c < chunks; c++) {
+    const start = c * 1024, end = Math.min(start + 1024, bytes.length), blocks = Math.max(1, Math.ceil((end - start) / 64));
+    let cv = IV;
+    for (let b = 0; b < blocks; b++) {
+      const o2 = start + b * 64, len = Math.min(64, end - o2);
+      let flags = (b === 0 ? CHUNK_START2 : 0) | (b === blocks - 1 ? CHUNK_END2 : 0);
+      if (c === chunks - 1 && b === blocks - 1 && stack.length === 0) flags |= ROOT2;
+      cv = compress2(cv, words(bytes, o2), c, len, flags).slice(0, 8);
+    }
+    if (c === chunks - 1) {
+      out = cv;
+      break;
+    }
+    let total = c + 1;
+    while ((total & 1) === 0) {
+      const left = stack.pop();
+      const m = new Uint32Array(16);
+      m.set(left);
+      m.set(cv, 8);
+      cv = compress2(IV, m, 0, 64, PARENT2).slice(0, 8);
+      total >>= 1;
+    }
+    stack.push(cv);
+  }
+  while (stack.length) {
+    const left = stack.pop();
+    const m = new Uint32Array(16);
+    m.set(left);
+    m.set(out, 8);
+    out = compress2(IV, m, 0, 64, PARENT2 | (stack.length === 0 ? ROOT2 : 0)).slice(0, 8);
+  }
+  const o = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) o[i] = out[i >> 2] >>> 8 * (i & 3) & 255;
+  return Array.from(o, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+function ambiguous(a, b) {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const x = a.charCodeAt(i), y = b.charCodeAt(i);
+    if (x !== y) return !(cls(x) && cls(x) === cls(y));
+  }
+  return false;
+}
+function keyOrderConflict(value) {
+  if (value === null || typeof value !== "object") return null;
+  if (Array.isArray(value)) {
+    for (const x of value) {
+      const c = keyOrderConflict(x);
+      if (c) return c;
+    }
+    return null;
+  }
+  const keys2 = Object.keys(value);
+  for (let i = 0; i < keys2.length; i++) for (let j = i + 1; j < keys2.length; j++) if (ambiguous(keys2[i], keys2[j])) return [keys2[i], keys2[j]];
+  for (const k of keys2) {
+    const c = keyOrderConflict(value[k]);
+    if (c) return c;
+  }
+  return null;
+}
+function jcs(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(jcs).join(",") + "]";
+  return "{" + Object.keys(value).sort(units).map((k) => JSON.stringify(k) + ":" + jcs(value[k])).join(",") + "}";
+}
+var IV, PERM, CHUNK_START2, CHUNK_END2, PARENT2, ROOT2, words, cls, units, te;
+var init_history_envelope = __esm({
+  "src/generated/studio/history-envelope.mjs"() {
+    IV = new Uint32Array([1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]);
+    PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+    CHUNK_START2 = 1;
+    CHUNK_END2 = 2;
+    PARENT2 = 4;
+    ROOT2 = 8;
+    words = (b, o) => {
+      const w = new Uint32Array(16);
+      for (let i = 0; i < 64 && o + i < b.length; i++) w[i >> 2] |= b[o + i] << 8 * (i & 3);
+      return w;
+    };
+    cls = (u) => u >= 97 && u <= 122 ? 1 : u >= 65 && u <= 90 ? 2 : u >= 48 && u <= 57 ? 3 : 0;
+    units = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    te = new TextEncoder();
+  }
+});
+
+// src/engine/verdantEnvelopeV2.ts
+function blake3JcsDigest(value) {
+  return `blake3:${blake3(teEnv.encode(jcs(value)))}`;
+}
+function bytesToHex2(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+function hexToBytes2(hex3) {
+  const clean = hex3.trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
+    throw new Error("invalid hex");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+function envelopeKeyThumbprint(jwk) {
+  if (!jwk?.x || !jwk?.y) return "";
+  return `${jwk.x}.${jwk.y}`;
+}
+function generateReplayNonceHex() {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return bytesToHex2(bytes);
+}
+async function createSignedEnvelopeV2(identity, params) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    throw new Error("refused: SubtleCrypto unavailable for envelope signing");
+  }
+  const dest = params.destinationKeyId.trim();
+  if (!dest) {
+    throw new Error("refused: destinationKeyId is required");
+  }
+  const nonceHex = (params.nonceHex ?? generateReplayNonceHex()).toLowerCase();
+  if (!HEX32_RE.test(nonceHex)) {
+    throw new Error("refused: nonceHex must be 16 bytes (32 lowercase hex chars)");
+  }
+  const now = Date.now();
+  const issuedAt = new Date(now).toISOString();
+  const expiresAt = typeof params.ttlMs === "number" && params.ttlMs > 0 ? new Date(now + params.ttlMs).toISOString() : void 0;
+  const unsigned = {
+    schema: ENVELOPE_V2_SCHEMA,
+    deliveryClass: params.deliveryClass,
+    payloadKind: params.payloadKind,
+    senderPrismId: identity.prismId,
+    destinationKeyId: dest,
+    nonceHex,
+    ...params.inReplyTo?.trim() ? { inReplyTo: params.inReplyTo.trim() } : {},
+    issuedAt,
+    ...expiresAt ? { expiresAt } : {},
+    payload: params.payload
+  };
+  const digest = blake3JcsDigest(unsigned);
+  const id = `env-${digest.slice(7, 19)}`;
+  const privateKey = await subtle2.importKey(
+    "jwk",
+    identity.privateKeyJwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const sig = new Uint8Array(
+    await subtle2.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      privateKey,
+      new TextEncoder().encode(digest)
+    )
+  );
+  return {
+    ...unsigned,
+    id,
+    digest,
+    signatures: {
+      p256Hex: bytesToHex2(sig),
+      ...params.mlDsa65Hex ? { mlDsa65Hex: params.mlDsa65Hex } : {}
+    },
+    publicKeyJwk: identity.publicKeyJwk
+  };
+}
+async function verifyEnvelopeV2(raw, ctx = {}) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, code: "ERR_BAD_SCHEMA", reason: "envelope must be an object" };
+  }
+  const obj = raw;
+  if (obj.schema !== ENVELOPE_V2_SCHEMA || typeof obj.id !== "string" || !VALID_DELIVERY_CLASSES.has(String(obj.deliveryClass ?? "")) || !VALID_PAYLOAD_KINDS.has(String(obj.payloadKind ?? "")) || typeof obj.senderPrismId !== "string" || !obj.senderPrismId.startsWith("prism:") || typeof obj.destinationKeyId !== "string" || !obj.destinationKeyId.trim() || typeof obj.nonceHex !== "string" || !HEX32_RE.test(obj.nonceHex) || typeof obj.issuedAt !== "string" || !obj.payload || typeof obj.payload !== "object" || typeof obj.digest !== "string" || !obj.signatures || typeof obj.signatures !== "object" || !obj.publicKeyJwk || typeof obj.publicKeyJwk !== "object") {
+    return { ok: false, code: "ERR_BAD_SCHEMA", reason: "missing or invalid envelope v2 fields" };
+  }
+  const env = raw;
+  const now = ctx.nowMs ?? Date.now();
+  if (env.expiresAt) {
+    const expMs = Date.parse(env.expiresAt);
+    if (!Number.isFinite(expMs) || expMs < now) {
+      return { ok: false, code: "ERR_EXPIRED", reason: `envelope expired at ${env.expiresAt}` };
+    }
+  } else if (env.deliveryClass === "ephemeral") {
+    const issuedMs = Date.parse(env.issuedAt);
+    const maxAge = ctx.maxEphemeralAgeMs ?? 15 * 6e4;
+    if (!Number.isFinite(issuedMs) || now - issuedMs > maxAge) {
+      return { ok: false, code: "ERR_EXPIRED", reason: "ephemeral envelope exceeded max age" };
+    }
+  }
+  if (ctx.allowedMembers && !ctx.allowedMembers.has(env.senderPrismId)) {
+    return {
+      ok: false,
+      code: "ERR_NON_MEMBER",
+      reason: `sender ${env.senderPrismId} is not an authorized member`
+    };
+  }
+  const thumb = envelopeKeyThumbprint(env.publicKeyJwk);
+  if (!thumb) {
+    return { ok: false, code: "ERR_UNKNOWN_KEY", reason: "envelope missing P-256 public key coordinates" };
+  }
+  if (ctx.knownKeyThumbprints) {
+    const pinned = ctx.knownKeyThumbprints.get(env.senderPrismId);
+    if (pinned && pinned !== thumb) {
+      return {
+        ok: false,
+        code: "ERR_UNKNOWN_KEY",
+        reason: `public key mismatch for ${env.senderPrismId}`
+      };
+    }
+    if (!pinned && ctx.requireKnownKey) {
+      return {
+        ok: false,
+        code: "ERR_UNKNOWN_KEY",
+        reason: `unknown signing key for ${env.senderPrismId}`
+      };
+    }
+  }
+  const replayKey = `${env.senderPrismId}:${env.nonceHex}`;
+  if (ctx.seenNonces?.has(replayKey)) {
+    return { ok: false, code: "ERR_STALE_NONCE", reason: `replayed nonce ${env.nonceHex}` };
+  }
+  const unsigned = {
+    schema: ENVELOPE_V2_SCHEMA,
+    deliveryClass: env.deliveryClass,
+    payloadKind: env.payloadKind,
+    senderPrismId: env.senderPrismId,
+    destinationKeyId: env.destinationKeyId,
+    nonceHex: env.nonceHex,
+    ...env.inReplyTo !== void 0 ? { inReplyTo: env.inReplyTo } : {},
+    issuedAt: env.issuedAt,
+    ...env.expiresAt !== void 0 ? { expiresAt: env.expiresAt } : {},
+    payload: env.payload
+  };
+  const conflict = keyOrderConflict(unsigned);
+  if (conflict) {
+    return {
+      ok: false,
+      code: "ERR_KEY_ORDER",
+      reason: `locale-ambiguous JSON key pair (${conflict[0]}, ${conflict[1]}) refused before hashing`
+    };
+  }
+  const expectedDigest = blake3JcsDigest(unsigned);
+  const expectedId = `env-${expectedDigest.slice(7, 19)}`;
+  if (env.digest !== expectedDigest || env.id !== expectedId) {
+    return { ok: false, code: "ERR_DIGEST_MISMATCH", reason: "canonical BLAKE3 digest mismatch" };
+  }
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    return { ok: false, code: "ERR_BAD_SIGNATURE", reason: "SubtleCrypto unavailable" };
+  }
+  try {
+    const key = await subtle2.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: env.publicKeyJwk.x, y: env.publicKeyJwk.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = hexToBytes2(env.signatures.p256Hex);
+    const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
+    const valid = await subtle2.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      sigBuf,
+      new TextEncoder().encode(env.digest)
+    );
+    if (!valid) {
+      return { ok: false, code: "ERR_BAD_SIGNATURE", reason: "ECDSA P-256 signature verification failed" };
+    }
+  } catch {
+    return { ok: false, code: "ERR_BAD_SIGNATURE", reason: "malformed ECDSA P-256 signature" };
+  }
+  ctx.seenNonces?.add(replayKey);
+  return { ok: true, envelope: env, keyThumbprint: thumb };
+}
+async function createSignedAckEnvelope(identity, original) {
+  return createSignedEnvelopeV2(identity, {
+    deliveryClass: "ephemeral",
+    payloadKind: "ack",
+    destinationKeyId: original.senderPrismId,
+    inReplyTo: original.id,
+    ttlMs: 5 * 6e4,
+    payload: {
+      ackedId: original.id,
+      ackedDigest: original.digest
+    }
+  });
+}
+var teEnv, ENVELOPE_V2_SCHEMA, HEX32_RE, VALID_DELIVERY_CLASSES, VALID_PAYLOAD_KINDS;
+var init_verdantEnvelopeV2 = __esm({
+  "src/engine/verdantEnvelopeV2.ts"() {
+    init_history_envelope();
+    teEnv = new TextEncoder();
+    ENVELOPE_V2_SCHEMA = "verdant/envelope/2";
+    HEX32_RE = /^[0-9a-f]{32}$/;
+    VALID_DELIVERY_CLASSES = /* @__PURE__ */ new Set(["ephemeral", "persistent"]);
+    VALID_PAYLOAD_KINDS = /* @__PURE__ */ new Set([
+      "mls-ciphertext",
+      "thread-event",
+      "jsep-offer",
+      "jsep-answer",
+      "catalog-pin",
+      "ack",
+      "reject"
+    ]);
+  }
+});
+
+// src/engine/verdantVerifiedMailboxHead.ts
+var MAX_RECORD_BYTES2;
+var init_verdantVerifiedMailboxHead = __esm({
+  "src/engine/verdantVerifiedMailboxHead.ts"() {
+    init_verdantEnvelopeV2();
+    init_verdantOpenTransport();
+    MAX_RECORD_BYTES2 = 10 * 1024;
+  }
+});
+
+// src/generated/studio/history-identity.mjs
+async function hk(ikm, info) {
+  const k = await globalThis.crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await globalThis.crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: SALT, info: te2.encode(info) }, k, 256));
+}
+async function deriveKeys(root) {
+  const ikm = unb64u(root.privateKeyJwk.d);
+  const j = root.privateKeyJwk;
+  const sc = BigInt("0x" + (hexOf(ikm) || "0"));
+  if (ikm.length !== 32 || sc <= 0n || sc >= N) throw new Error("the root private key is no P-256 scalar");
+  await globalThis.crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", d: j.d, x: j.x, y: j.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  let vapid;
+  for (let i = 0; ; i++) {
+    const b = await hk(ikm, "vapid/" + i);
+    const d = BigInt("0x" + hexOf(b));
+    if (d > 0n && d < N) {
+      const k = await globalThis.crypto.subtle.importKey("pkcs8", pk8(P256_PKCS8, b), { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+      vapid = await globalThis.crypto.subtle.exportKey("jwk", k);
+      break;
+    }
+  }
+  const x = await globalThis.crypto.subtle.importKey("pkcs8", pk8(PKCS8.X25519, await hk(ikm, "hpke-push-subscription")), { name: "X25519" }, true, ["deriveBits"]);
+  const e = await globalThis.crypto.subtle.importKey("pkcs8", pk8(PKCS8.Ed25519, await hk(ikm, "ipns-mailbox")), { name: "Ed25519" }, true, ["sign"]);
+  return { vapid, hpke: await globalThis.crypto.subtle.exportKey("jwk", x), ipns: await globalThis.crypto.subtle.exportKey("jwk", e) };
+}
+var te2, unb64u, N, SALT, hexOf, PKCS8, pk8, P256_PKCS8;
+var init_history_identity = __esm({
+  "src/generated/studio/history-identity.mjs"() {
+    te2 = new TextEncoder();
+    unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    N = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+    SALT = te2.encode("verdant/agent-key-derivation/1");
+    hexOf = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    PKCS8 = { X25519: "302e020100300506032b656e04220420", Ed25519: "302e020100300506032b657004220420" };
+    pk8 = (prefix, d) => Uint8Array.from([...prefix.match(/../g).map((h) => parseInt(h, 16)), ...d]);
+    P256_PKCS8 = "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420";
+  }
+});
+
 // src/generated/studio/push-engine.mjs
 var push_engine_exports = {};
 __export(push_engine_exports, {
@@ -1044,1588 +2691,18 @@ var init_push_engine = __esm({
   }
 });
 
-// model/verdant-bootstrap.json
-var verdant_bootstrap_default = {
-  schema: "verdant-ui/bootstrap-manifest/1",
-  purpose: "Authoritative Verdant ecosystem bootstrap participation manifest \u2014 names the Verdant kernel, Verdant Studio, VerdantUI, and Verdant-hosted dependency capsules by canonical stitch://verdant/ URIs so browsers, phones, and local hosts verify, hold, and exchange shards together.",
-  packages: [
-    {
-      name: "stitch://verdant/engine",
-      role: "verdant-kernel",
-      repository: "afflom/verdant-engine",
-      version: "2.22.4",
-      capsuleKappa: "fe3f010acf39f7d6918c7729bcc4a0daf2c33b28dc831af4756670f9e5c9913c",
-      capsuleByteLen: 917172,
-      dataShardsK: 4,
-      totalShardsN: 8,
-      pinRelays: [
-        "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/frame-pin.json",
-        "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/frame-pin.json"
-      ],
-      shardRelays: [
-        "https://cdn.jsdelivr.net/gh/afflom/verdant-engine@stitch-mirror/v2.22.4/shards",
-        "https://raw.githubusercontent.com/afflom/verdant-engine/stitch-mirror/v2.22.4/shards",
-        "https://afflom.github.io/verdant-engine/stitch/v2.22.4/shards"
-      ],
-      serviceParts: ["studio", "catalogs", "demo", "docs"],
-      mirrors: [
-        "https://github.com/afflom/verdant-engine",
-        "https://afflom.github.io/verdant-engine/"
-      ]
-    },
-    {
-      name: "stitch://verdant/studio",
-      role: "verdant-studio",
-      repository: "afflom/verdant-studio",
-      commit: "77a336569643eb51316d31cdfa6d34bc176b53bd",
-      mirrors: [
-        "https://github.com/afflom/verdant-studio"
-      ]
-    },
-    {
-      name: "stitch://verdant/verdant-ui",
-      role: "verdant-ui-kernel",
-      repository: "afflom/VerdantUI",
-      pinUrl: "./verdant-pin.json",
-      servicePinsUrl: "./generated/service-pins.json",
-      shardBaseUrl: "./shards",
-      serviceParts: ["holo", "models", "toolchain"],
-      mirrors: [
-        "https://github.com/afflom/VerdantUI",
-        "https://afflom.github.io/VerdantUI/"
-      ]
-    }
-  ],
-  dependencies: [
-    {
-      name: "stitch://verdant/deps/uor-matmul",
-      sourceRepository: "UOR-Foundation/uor-matmul",
-      capsuleKappa: "fed21010ac9f3f0e116f55eefc0df9cf0b04d7c9eb2f59abfa0b5ddc09706495",
-      commit: "c00aa3bb34bdc7e8b0348879b5c32b4e842b1c4a",
-      crates: ["uor-matmul", "uor-matmul-codec", "uor-matmul-core", "uor-matmul-gemm", "uor-matmul-kernels"]
-    },
-    {
-      name: "stitch://verdant/deps/uor-compression",
-      sourceRepository: "UOR-Foundation/compression",
-      capsuleKappa: "fd7fec1fef86bd6fec928321eed8b3baee5d6460925c3e9eb02f2fccc6fb89f6",
-      commit: "88bfaf1d7ff1709b65c923966a009c9078720665",
-      crates: ["uorc", "uorc_compress", "uorc_decompress", "uorc_search"]
-    },
-    {
-      name: "stitch://verdant/deps/prismpm",
-      sourceRepository: "UOR-Foundation/prismpm",
-      capsuleKappa: "f97457b0afe8cb56d2de64186e214d8f904a36eb56bad81ab9e17717d3c5800e",
-      commit: "67ba3a17656fae808cfa9e6b7419591e35c977c6",
-      artifacts: ["lean-kernel.mjs", "lean-kernel.wasm.gz", "base.ndjson.gz"]
-    },
-    {
-      name: "stitch://verdant/deps/lexlean",
-      sourceRepository: "UOR-Foundation/lexlean",
-      capsuleKappa: "c684c1e36314d5fc2a67674db46707c130e50fd65d0eeba2f8cb8dffdc061155",
-      commit: "9ba600d071b2bfa6ca990fd38d92a4c47fa9d39c",
-      artifacts: ["lexlean-9ba600d.wasm.gz"]
-    },
-    {
-      name: "stitch://verdant/vtensor",
-      sourceRepository: "afflom/vTensor",
-      role: "ggml-wasm-simd-provider"
-    }
-  ],
-  transportRoutes: [
-    {
-      id: "delegated-ipfs",
-      label: "Public Directory (delegated-ipfs.dev)",
-      url: "https://delegated-ipfs.dev",
-      kind: "delegated-routing",
-      operations: ["ipns:read", "ipns:write", "providers:read"],
-      failureDomain: "shipyard-delegated-routing",
-      throttleScope: "scope:delegated-ipfs.dev",
-      operator: "IPFS Shipyard",
-      evidencedWrite: true,
-      authorized: true,
-      policyAllowed: true
-    },
-    {
-      id: "dweb-link",
-      label: "Public Gateway (dweb.link)",
-      url: "https://dweb.link",
-      kind: "trustless-gateway",
-      operations: ["ipns:read", "car:read", "block:read"],
-      failureDomain: "protocol-labs-kubo-gateway",
-      throttleScope: "scope:dweb.link",
-      operator: "Protocol Labs",
-      evidencedWrite: false,
-      authorized: true,
-      policyAllowed: true
-    },
-    {
-      id: "trustless-gateway",
-      label: "Public Gateway (trustless-gateway.link)",
-      url: "https://trustless-gateway.link",
-      kind: "trustless-gateway",
-      operations: ["ipns:read", "car:read", "block:read"],
-      failureDomain: "web3-storage-trustless",
-      throttleScope: "scope:trustless-gateway.link",
-      operator: "Web3.Storage",
-      evidencedWrite: false,
-      authorized: true,
-      policyAllowed: true
-    },
-    {
-      id: "inbrowser-link",
-      label: "Public Gateway (inbrowser.link)",
-      url: "https://inbrowser.link",
-      kind: "trustless-gateway",
-      operations: ["ipns:read", "car:read"],
-      failureDomain: "helia-service-worker",
-      throttleScope: "scope:inbrowser.link",
-      operator: "IPFS Helia",
-      evidencedWrite: false,
-      authorized: true,
-      policyAllowed: true
-    }
-  ],
-  ipfsGatewayVerificationPolicy: {
-    minVerifiedRoutes: 2
-  }
-};
-
-// src/engine/verdantOpenTransport.ts
-var BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
-var BASE32_LOOKUP = new Map(
-  Array.from(BASE32_ALPHABET).map((ch, idx) => [ch, idx])
-);
-var MULTICODEC_RAW = 85;
-function encodeVarint(n) {
-  if (!Number.isInteger(n) || n < 0) {
-    throw new Error(`refused: invalid unsigned varint ${n}`);
-  }
-  const out = [];
-  let v = n;
-  while (v >= 128) {
-    out.push(v & 127 | 128);
-    v = Math.floor(v / 128);
-  }
-  out.push(v);
-  return new Uint8Array(out);
-}
-function decodeVarint(bytes, offset) {
-  let value = 0;
-  let shift = 1;
-  let pos = offset;
-  while (pos < bytes.byteLength) {
-    const b = bytes[pos++];
-    value += (b & 127) * shift;
-    if ((b & 128) === 0) {
-      return { value, nextOffset: pos };
-    }
-    shift *= 128;
-    if (shift > Number.MAX_SAFE_INTEGER) {
-      throw new Error("refused: varint overflow");
-    }
-  }
-  throw new Error("refused: truncated varint");
-}
-function base32EncodeLower(bytes) {
-  let out = "";
-  let bits = 0;
-  let buffer = 0;
-  for (let i = 0; i < bytes.byteLength; i++) {
-    buffer = buffer << 8 | bytes[i];
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      out += BASE32_ALPHABET[buffer >>> bits & 31];
-    }
-  }
-  if (bits > 0) {
-    out += BASE32_ALPHABET[buffer << 5 - bits & 31];
-  }
-  return out;
-}
-function base32DecodeLower(str2) {
-  const out = [];
-  let bits = 0;
-  let buffer = 0;
-  for (let i = 0; i < str2.length; i++) {
-    const val = BASE32_LOOKUP.get(str2[i]);
-    if (val === void 0) {
-      throw new Error(`refused: invalid base32 character "${str2[i]}"`);
-    }
-    buffer = buffer << 5 | val;
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      out.push(buffer >>> bits & 255);
-    }
-  }
-  return new Uint8Array(out);
-}
-function concatBytes(parts) {
-  const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const p of parts) {
-    out.set(p, pos);
-    pos += p.byteLength;
-  }
-  return out;
-}
-var DELEGATED_PUT_RETRYABLE_STATUSES = /* @__PURE__ */ new Set([408, 425, 429, 502, 503, 504]);
-var DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS = 4;
-var DELEGATED_PUT_DEFAULT_BASE_DELAY_MS = 350;
-var DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS = 15;
-var DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS = 2;
-var DEFAULT_GATEWAY_429_COOLDOWN_MS = 6e4;
-var MAX_GATEWAY_COOLDOWN_MS = 24 * 60 * 60 * 1e3;
-var DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS = 3e4;
-var MAX_OPAQUE_NETWORK_COOLDOWN_MS = 3e5;
-var TransportFailureError = class extends Error {
-  constructor(message, detail) {
-    super(message);
-    this.name = "TransportFailureError";
-    this.detail = detail;
-  }
-};
-var gatewayCooldownUntilMs = /* @__PURE__ */ new Map();
-var routeFailureCount = /* @__PURE__ */ new Map();
-var scopePolicyDenials = /* @__PURE__ */ new Map();
-function cooldownKeyForUrl(rawUrl) {
-  const trimmed = rawUrl.trim();
-  try {
-    return new URL(trimmed).origin.toLowerCase();
-  } catch {
-    return trimmed.replace(/\/+$/, "").toLowerCase();
-  }
-}
-function hostOnlyForUrl(rawUrl) {
-  const trimmed = rawUrl.trim();
-  try {
-    return new URL(trimmed).host.toLowerCase();
-  } catch {
-    return trimmed.replace(/^https?:\/\//i, "").split("/")[0]?.toLowerCase() || trimmed;
-  }
-}
-function scopeKeyForRoute(rawUrl, throttleScope) {
-  const trimmed = throttleScope?.trim();
-  if (trimmed) return `scope:${trimmed.toLowerCase()}`;
-  const originKey = cooldownKeyForUrl(rawUrl);
-  return originKey ? `scope:${originKey}` : null;
-}
-function computeModeledBackoffWithJitterMs(failureCount, opts) {
-  const baseMs = Math.max(0, opts?.baseMs ?? DEFAULT_OPAQUE_NETWORK_COOLDOWN_MS);
-  const maxMs = Math.max(baseMs, opts?.maxMs ?? MAX_OPAQUE_NETWORK_COOLDOWN_MS);
-  const count = Math.max(1, Math.floor(failureCount));
-  const rawExp = Math.min(maxMs, baseMs * Math.pow(2, count - 1));
-  const ratio = Math.max(0, opts?.jitterRatio ?? 0.15);
-  const rand = opts?.randomFn ? opts.randomFn() : Math.random();
-  const jitter = Math.round(rawExp * ratio * Math.min(1, Math.max(0, rand)));
-  return Math.min(MAX_GATEWAY_COOLDOWN_MS, rawExp + jitter);
-}
-function parseGatewayRetryAfterMs(headerOrSec, nowMs = Date.now()) {
-  if (typeof headerOrSec === "number") {
-    return Number.isFinite(headerOrSec) && headerOrSec >= 0 ? Math.min(Math.round(headerOrSec * 1e3), MAX_GATEWAY_COOLDOWN_MS) : null;
-  }
-  if (typeof headerOrSec !== "string") return null;
-  const trimmed = headerOrSec.trim();
-  if (!trimmed) return null;
-  if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds >= 0 ? Math.min(Math.round(seconds * 1e3), MAX_GATEWAY_COOLDOWN_MS) : null;
-  }
-  const dateMs = Date.parse(trimmed);
-  if (!Number.isNaN(dateMs)) {
-    return Math.min(Math.max(0, dateMs - nowMs), MAX_GATEWAY_COOLDOWN_MS);
-  }
-  return null;
-}
-function markGatewayRateLimited(url, retryAfterHeaderOrSec, nowMs = Date.now(), opts) {
-  const key = cooldownKeyForUrl(url);
-  if (!key) return 0;
-  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
-  const cooldownMs = parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS;
-  const until = nowMs + cooldownMs;
-  const prev = gatewayCooldownUntilMs.get(key) ?? 0;
-  if (until > prev) {
-    gatewayCooldownUntilMs.set(key, until);
-  }
-  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
-  if (sKey) {
-    const prevScope = gatewayCooldownUntilMs.get(sKey) ?? 0;
-    if (until > prevScope) {
-      gatewayCooldownUntilMs.set(sKey, until);
-    }
-  }
-  return cooldownMs;
-}
-function markRouteRateLimited(url, retryAfterHeaderOrSec, nowMs = Date.now(), opts) {
-  const originKey = cooldownKeyForUrl(url);
-  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
-  if (!originKey && !sKey) return 0;
-  const countKey = sKey ?? originKey;
-  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
-  routeFailureCount.set(countKey, failures);
-  const parsedMs = parseGatewayRetryAfterMs(retryAfterHeaderOrSec, nowMs);
-  const modeledMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
-  const cooldownMs = Math.min(
-    MAX_GATEWAY_COOLDOWN_MS,
-    Math.max(parsedMs !== null ? parsedMs : DEFAULT_GATEWAY_429_COOLDOWN_MS, modeledMs)
-  );
-  const until = nowMs + cooldownMs;
-  for (const k of [originKey, sKey]) {
-    if (!k) continue;
-    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
-    if (until > prev) gatewayCooldownUntilMs.set(k, until);
-  }
-  return cooldownMs;
-}
-function markRouteOpaqueNetworkError(url, opts) {
-  const nowMs = opts?.nowMs ?? Date.now();
-  const originKey = cooldownKeyForUrl(url);
-  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
-  if (!originKey && !sKey) return 0;
-  const countKey = sKey ?? originKey;
-  const failures = (routeFailureCount.get(countKey) ?? 0) + 1;
-  routeFailureCount.set(countKey, failures);
-  const cooldownMs = computeModeledBackoffWithJitterMs(failures, { randomFn: opts?.randomFn });
-  const until = nowMs + cooldownMs;
-  for (const k of [originKey, sKey]) {
-    if (!k) continue;
-    const prev = gatewayCooldownUntilMs.get(k) ?? 0;
-    if (until > prev) gatewayCooldownUntilMs.set(k, until);
-  }
-  return cooldownMs;
-}
-function markScopePolicyDenied(url, reason, opts) {
-  const nowMs = opts?.nowMs ?? Date.now();
-  const originKey = cooldownKeyForUrl(url);
-  const sKey = scopeKeyForRoute(url, opts?.throttleScope);
-  for (const k of [originKey, sKey]) {
-    if (k) scopePolicyDenials.set(k, { reason, recordedAtMs: nowMs });
-  }
-}
-function getScopePolicyDenialReason(url, throttleScope) {
-  const sKey = scopeKeyForRoute(url, throttleScope);
-  if (sKey && scopePolicyDenials.has(sKey)) {
-    return scopePolicyDenials.get(sKey).reason;
-  }
-  const originKey = cooldownKeyForUrl(url);
-  if (originKey && scopePolicyDenials.has(originKey)) {
-    return scopePolicyDenials.get(originKey).reason;
-  }
-  return null;
-}
-function getRouteCooldownRemainingMs(url, throttleScope, nowMs = Date.now()) {
-  let maxRemaining = 0;
-  const originKey = cooldownKeyForUrl(url);
-  const sKey = scopeKeyForRoute(url, throttleScope);
-  for (const key of [originKey, sKey]) {
-    if (!key) continue;
-    const until = gatewayCooldownUntilMs.get(key);
-    if (until === void 0) continue;
-    const remaining = until - nowMs;
-    if (remaining <= 0) {
-      gatewayCooldownUntilMs.delete(key);
-      continue;
-    }
-    if (remaining > maxRemaining) maxRemaining = remaining;
-  }
-  return maxRemaining;
-}
-function getGatewayCooldownRemainingMs(url, nowMs = Date.now()) {
-  const key = cooldownKeyForUrl(url);
-  if (!key) return 0;
-  const until = gatewayCooldownUntilMs.get(key);
-  if (until === void 0) return 0;
-  const remaining = until - nowMs;
-  if (remaining <= 0) {
-    gatewayCooldownUntilMs.delete(key);
-    return 0;
-  }
-  return remaining;
-}
-function isGatewayRateLimited(url, nowMs = Date.now()) {
-  return getGatewayCooldownRemainingMs(url, nowMs) > 0;
-}
-function clearGatewayCooldown(url, throttleScope) {
-  const key = cooldownKeyForUrl(url);
-  if (key) {
-    gatewayCooldownUntilMs.delete(key);
-    routeFailureCount.delete(key);
-    scopePolicyDenials.delete(key);
-  }
-  const sKey = scopeKeyForRoute(url, throttleScope);
-  if (sKey) {
-    gatewayCooldownUntilMs.delete(sKey);
-    routeFailureCount.delete(sKey);
-    scopePolicyDenials.delete(sKey);
-  }
-}
-function parseRetryAfterSeconds(headerVal) {
-  const ms = parseGatewayRetryAfterMs(headerVal);
-  return ms !== null ? ms / 1e3 : null;
-}
-function formatDelegatedGatewayRecoveryHint(baseUrl, detail) {
-  return `refused: Delegated Routing V1 PUT ${detail} on ${hostOnlyForUrl(baseUrl)}. Configure a custom Delegated Routing URL (ipnsRoutingUrl) or Open Mailbox URL (openMailboxUrl) in Settings, or switch egress IP.`;
-}
-async function publishIpnsRecordDelegated(routingBaseUrl, ipnsName, signedRecordBytes, fetchImpl = globalThis.fetch.bind(globalThis), opts) {
-  const base = routingBaseUrl.replace(/\/+$/, "");
-  const host = hostOnlyForUrl(base);
-  const stage = opts?.stage ?? "head-put";
-  const nowMs = opts?.nowMs ?? Date.now();
-  const denialReason = getScopePolicyDenialReason(base, opts?.throttleScope);
-  if (denialReason) {
-    throw new TransportFailureError(
-      formatDelegatedGatewayRecoveryHint(base, `scope policy denied (${denialReason})`),
-      {
-        stage,
-        operation: "ipns:write",
-        host,
-        status: 403,
-        exposedRetryAfterSec: null,
-        opaqueNetworkError: false,
-        scopeDenied: true,
-        indeterminateOutcome: false
-      }
-    );
-  }
-  const activeCooldownMs = getRouteCooldownRemainingMs(base, opts?.throttleScope, nowMs);
-  if (activeCooldownMs > 0) {
-    throw new TransportFailureError(
-      formatDelegatedGatewayRecoveryHint(
-        base,
-        `rate-limited with HTTP 429 cooldown active (Retry-After: ${Math.ceil(activeCooldownMs / 1e3)}s)`
-      ),
-      {
-        stage,
-        operation: "ipns:write",
-        host,
-        status: 429,
-        exposedRetryAfterSec: Math.ceil(activeCooldownMs / 1e3),
-        opaqueNetworkError: false,
-        scopeDenied: false,
-        indeterminateOutcome: false
-      }
-    );
-  }
-  const url = `${base}/routing/v1/ipns/${encodeURIComponent(ipnsName)}`;
-  const bodyBuf = signedRecordBytes.buffer.slice(
-    signedRecordBytes.byteOffset,
-    signedRecordBytes.byteOffset + signedRecordBytes.byteLength
-  );
-  const maxAttempts = Math.max(1, opts?.maxAttempts ?? DELEGATED_PUT_DEFAULT_MAX_ATTEMPTS);
-  const netMaxAttempts = opts?.maxAttempts !== void 0 ? Math.min(maxAttempts, 3) : Math.min(maxAttempts, DELEGATED_PUT_TYPE_ERROR_DEFAULT_MAX_ATTEMPTS);
-  const baseDelayMs = Math.max(0, opts?.baseDelayMs ?? DELEGATED_PUT_DEFAULT_BASE_DELAY_MS);
-  const sleepImpl = opts?.sleepImpl ?? ((ms) => new Promise((resolve5) => setTimeout(resolve5, ms)));
-  let lastError = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    let res;
-    try {
-      res = await fetchImpl(url, {
-        method: "PUT",
-        headers: { "Content-Type": "application/vnd.ipfs.ipns-record" },
-        body: bodyBuf
-      });
-    } catch (err) {
-      if (err instanceof TypeError) {
-        const netMsg = err.message || "Failed to fetch";
-        const netErr = new TransportFailureError(
-          formatDelegatedGatewayRecoveryHint(
-            base,
-            `network/CORS failure (${netMsg} \u2014 possible browser CORS block on HTTP 429 rate-limit or unreachable gateway)`
-          ),
-          {
-            stage: stage === "head-put" ? "preflight-or-network" : stage,
-            operation: "ipns:write",
-            host,
-            status: null,
-            browserError: netMsg,
-            exposedRetryAfterSec: null,
-            opaqueNetworkError: true,
-            scopeDenied: false,
-            indeterminateOutcome: false
-          }
-        );
-        if (attempt + 1 < netMaxAttempts) {
-          lastError = netErr;
-          const shortDelay = Math.min(baseDelayMs, 250);
-          const jitter = shortDelay > 0 ? Math.floor(Math.random() * Math.min(75, shortDelay)) : 0;
-          await sleepImpl(shortDelay + jitter);
-          continue;
-        }
-        markRouteOpaqueNetworkError(base, {
-          throttleScope: opts?.throttleScope,
-          nowMs: opts?.nowMs,
-          randomFn: opts?.randomFn
-        });
-        throw netErr;
-      }
-      const errName = err instanceof Error ? err.name : "";
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (errName === "AbortError" || /timeout|timed out|abort/i.test(errMsg)) {
-        throw new TransportFailureError(
-          formatDelegatedGatewayRecoveryHint(base, `timed out (${errMsg || "timeout"})`),
-          {
-            stage,
-            operation: "ipns:write",
-            host,
-            status: null,
-            browserError: errMsg || "timeout",
-            exposedRetryAfterSec: null,
-            opaqueNetworkError: false,
-            scopeDenied: false,
-            indeterminateOutcome: true
-          }
-        );
-      }
-      throw err;
-    }
-    if (res.ok) {
-      clearGatewayCooldown(base, opts?.throttleScope);
-      return;
-    }
-    if (res.status === 403 || res.status === 451) {
-      const reason = `HTTP ${res.status} policy denial`;
-      markScopePolicyDenied(base, reason, { throttleScope: opts?.throttleScope, nowMs: opts?.nowMs });
-      throw new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, reason), {
-        stage,
-        operation: "ipns:write",
-        host,
-        status: res.status,
-        exposedRetryAfterSec: null,
-        opaqueNetworkError: false,
-        scopeDenied: true,
-        indeterminateOutcome: false
-      });
-    }
-    const retryAfterHeader = res.headers?.get?.("Retry-After") ?? null;
-    const retryAfterSec = parseRetryAfterSeconds(retryAfterHeader);
-    if (res.status === 429 && retryAfterSec !== null && retryAfterSec > DELEGATED_PUT_MAX_RETRY_AFTER_SECONDS) {
-      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
-        throttleScope: opts?.throttleScope,
-        randomFn: opts?.randomFn
-      });
-      throw new TransportFailureError(
-        formatDelegatedGatewayRecoveryHint(
-          base,
-          `rate-limited with HTTP 429 (Retry-After: ${Math.ceil(retryAfterSec)}s; Cloudflare/gateway cooldown active)`
-        ),
-        {
-          stage,
-          operation: "ipns:write",
-          host,
-          status: 429,
-          exposedRetryAfterSec: Math.ceil(retryAfterSec),
-          opaqueNetworkError: false,
-          scopeDenied: false,
-          indeterminateOutcome: false
-        }
-      );
-    }
-    const statusErr = res.status === 429 ? new TransportFailureError(formatDelegatedGatewayRecoveryHint(base, "rate-limited with HTTP 429"), {
-      stage,
-      operation: "ipns:write",
-      host,
-      status: 429,
-      exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
-      opaqueNetworkError: false,
-      scopeDenied: false,
-      indeterminateOutcome: false
-    }) : new TransportFailureError(`refused: Delegated Routing V1 PUT failed with HTTP ${res.status}`, {
-      stage,
-      operation: "ipns:write",
-      host,
-      status: res.status,
-      exposedRetryAfterSec: retryAfterSec !== null ? Math.ceil(retryAfterSec) : null,
-      opaqueNetworkError: false,
-      scopeDenied: false,
-      indeterminateOutcome: res.status === 504 || res.status === 408
-    });
-    if (DELEGATED_PUT_RETRYABLE_STATUSES.has(res.status) && attempt + 1 < maxAttempts) {
-      lastError = statusErr;
-      const retryAfterMs = retryAfterSec !== null ? Math.round(retryAfterSec * 1e3) : null;
-      const jitter = baseDelayMs > 0 ? Math.floor(Math.random() * Math.min(100, baseDelayMs)) : 0;
-      const delayMs = retryAfterMs ?? baseDelayMs * 2 ** attempt + jitter;
-      await sleepImpl(delayMs);
-      continue;
-    }
-    if (res.status === 429) {
-      markRouteRateLimited(base, retryAfterHeader, opts?.nowMs, {
-        throttleScope: opts?.throttleScope,
-        randomFn: opts?.randomFn
-      });
-    }
-    throw statusErr;
-  }
-  throw lastError ?? new Error("refused: Delegated Routing V1 PUT failed");
-}
-var textEncoder = new TextEncoder();
-var MULTICODEC_LIBP2P_KEY = 114;
-var MULTIHASH_IDENTITY = 0;
-function pbVarintField(fieldNumber, value) {
-  const tag2 = encodeVarint(fieldNumber << 3 | 0);
-  const v = typeof value === "bigint" ? encodeBigVarint(value) : encodeVarint(value);
-  return concatBytes([tag2, v]);
-}
-function pbBytesField(fieldNumber, payload) {
-  return concatBytes([encodeVarint(fieldNumber << 3 | 2), encodeVarint(payload.byteLength), payload]);
-}
-function encodeBigVarint(value) {
-  if (value < 0n) throw new Error("refused: negative bigint varint");
-  const out = [];
-  let v = value;
-  while (v >= 0x80n) {
-    out.push(Number(v & 0x7fn | 0x80n));
-    v >>= 7n;
-  }
-  out.push(Number(v));
-  return new Uint8Array(out);
-}
-function encodeCborBigUint(major, value) {
-  const v = typeof value === "bigint" ? value : BigInt(value);
-  if (v < 24n) return new Uint8Array([major << 5 | Number(v)]);
-  if (v < 256n) return new Uint8Array([major << 5 | 24, Number(v)]);
-  if (v < 65536n) {
-    const b2 = new Uint8Array(3);
-    b2[0] = major << 5 | 25;
-    new DataView(b2.buffer).setUint16(1, Number(v), false);
-    return b2;
-  }
-  if (v < 0x100000000n) {
-    const b2 = new Uint8Array(5);
-    b2[0] = major << 5 | 26;
-    new DataView(b2.buffer).setUint32(1, Number(v), false);
-    return b2;
-  }
-  const b = new Uint8Array(9);
-  b[0] = major << 5 | 27;
-  new DataView(b.buffer).setBigUint64(1, v, false);
-  return b;
-}
-function encodeCborText(s) {
-  const b = textEncoder.encode(s);
-  return concatBytes([encodeCborBigUint(3, b.byteLength), b]);
-}
-function encodeCborBytes(b) {
-  return concatBytes([encodeCborBigUint(2, b.byteLength), b]);
-}
-function encodeIdentityCidV1(bytes) {
-  if (bytes.byteLength > 8192) {
-    throw new Error(`refused: identity CID payload ${bytes.byteLength} exceeds 8192-byte limit`);
-  }
-  const cidBytes = concatBytes([
-    new Uint8Array([1, MULTICODEC_RAW, MULTIHASH_IDENTITY]),
-    encodeVarint(bytes.byteLength),
-    bytes
-  ]);
-  return `b${base32EncodeLower(cidBytes)}`;
-}
-function decodeIdentityCidV1(cid) {
-  const clean = cid.trim();
-  if (!clean.startsWith("b")) throw new Error("refused: identity CID must be base32lower");
-  const raw = base32DecodeLower(clean.slice(1));
-  if (raw.byteLength < 4 || raw[0] !== 1 || raw[1] !== MULTICODEC_RAW || raw[2] !== MULTIHASH_IDENTITY) {
-    throw new Error("refused: not a CIDv1 raw+identity CID");
-  }
-  const len = decodeVarint(raw, 3);
-  const start = len.nextOffset;
-  if (start + len.value !== raw.byteLength) {
-    throw new Error("refused: identity CID length mismatch");
-  }
-  return raw.slice(start);
-}
-function base36DecodeLower(str2) {
-  const clean = str2.toLowerCase();
-  let val = 0n;
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean.charCodeAt(i);
-    let digit = -1;
-    if (ch >= 48 && ch <= 57) digit = ch - 48;
-    else if (ch >= 97 && ch <= 122) digit = ch - 87;
-    if (digit < 0 || digit >= 36) throw new Error("refused: invalid base36 character");
-    val = val * 36n + BigInt(digit);
-  }
-  const hex3 = val === 0n ? "00" : val.toString(16);
-  const padded = hex3.length % 2 === 1 ? `0${hex3}` : hex3;
-  const out = new Uint8Array(padded.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = Number.parseInt(padded.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-function base36EncodeLower(bytes) {
-  let val = 0n;
-  for (let i = 0; i < bytes.length; i++) {
-    val = val << 8n | BigInt(bytes[i]);
-  }
-  return val.toString(36);
-}
-function deriveEd25519IpnsName(rawPublicKey32, encoding = "base36") {
-  if (rawPublicKey32.byteLength !== 32) {
-    throw new Error("refused: Ed25519 raw public key must be 32 bytes");
-  }
-  const pbPub = concatBytes([pbVarintField(1, 1), pbBytesField(2, rawPublicKey32)]);
-  const cidBytes = concatBytes([
-    new Uint8Array([1, MULTICODEC_LIBP2P_KEY, MULTIHASH_IDENTITY]),
-    encodeVarint(pbPub.byteLength),
-    pbPub
-  ]);
-  return encoding === "base36" ? `k${base36EncodeLower(cidBytes)}` : `b${base32EncodeLower(cidBytes)}`;
-}
-function extractEd25519PubKeyFromIpnsName(ipnsName) {
-  const clean = ipnsName.trim();
-  let raw;
-  if (clean.startsWith("k")) {
-    raw = base36DecodeLower(clean.slice(1));
-  } else if (clean.startsWith("b")) {
-    raw = base32DecodeLower(clean.slice(1));
-  } else {
-    throw new Error("refused: IPNS CIDv1 name must start with k (base36) or b (base32lower)");
-  }
-  if (raw.byteLength < 40 || raw[0] !== 1 || raw[1] !== MULTICODEC_LIBP2P_KEY || raw[2] !== MULTIHASH_IDENTITY) {
-    throw new Error("refused: IPNS name is not an Ed25519 identity libp2p-key CIDv1");
-  }
-  const len = decodeVarint(raw, 3);
-  const pb = raw.subarray(len.nextOffset, len.nextOffset + len.value);
-  if (pb.byteLength !== 36 || pb[0] !== 8 || pb[1] !== 1 || pb[2] !== 18 || pb[3] !== 32) {
-    throw new Error("refused: unexpected libp2p Ed25519 PublicKey protobuf layout");
-  }
-  return pb.slice(4, 36);
-}
-async function createEd25519IpnsKeypair() {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
-  const kp = await subtle2.generateKey("Ed25519", true, ["sign", "verify"]);
-  const rawPub = new Uint8Array(await subtle2.exportKey("raw", kp.publicKey));
-  const publicKeyJwk = await subtle2.exportKey("jwk", kp.publicKey);
-  const privateKeyJwk = await subtle2.exportKey("jwk", kp.privateKey);
-  return {
-    schema: "verdant/ipns-ed25519-key/1",
-    ipnsName: deriveEd25519IpnsName(rawPub),
-    publicKeyJwk,
-    privateKeyJwk
-  };
-}
-async function createSignedIpnsV2Record(opts) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
-  const key = await subtle2.importKey("jwk", opts.privateKeyJwk, "Ed25519", false, ["sign"]);
-  const now = opts.nowMs ?? Date.now();
-  const validityIso = new Date(now + (opts.validityMs ?? 24 * 36e5)).toISOString().replace("Z", "000000Z");
-  const valueBuf = textEncoder.encode(opts.value);
-  const validityBuf = textEncoder.encode(validityIso);
-  const seq = BigInt(opts.sequence);
-  const ttlNs = BigInt(Math.max(1e3, opts.ttlMs ?? 3e5)) * 1000000n;
-  const cborData = concatBytes([
-    encodeCborBigUint(5, 5),
-    encodeCborText("TTL"),
-    encodeCborBigUint(0, ttlNs),
-    encodeCborText("Value"),
-    encodeCborBytes(valueBuf),
-    encodeCborText("Sequence"),
-    encodeCborBigUint(0, seq),
-    encodeCborText("Validity"),
-    encodeCborBytes(validityBuf),
-    encodeCborText("ValidityType"),
-    encodeCborBigUint(0, 0)
-  ]);
-  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
-  const sigBuf = new Uint8Array(
-    await subtle2.sign(
-      "Ed25519",
-      key,
-      sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
-    )
-  );
-  if (opts.v2Only) {
-    return concatBytes([pbBytesField(8, sigBuf), pbBytesField(9, cborData)]);
-  }
-  return concatBytes([
-    pbBytesField(1, valueBuf),
-    pbVarintField(3, 0),
-    pbBytesField(4, validityBuf),
-    pbVarintField(5, seq),
-    pbVarintField(6, ttlNs),
-    pbBytesField(8, sigBuf),
-    pbBytesField(9, cborData)
-  ]);
-}
-function decodeCborMap(bytes) {
-  let pos = 0;
-  const readLen = (additional) => {
-    if (additional < 24) return additional;
-    if (additional === 24) return bytes[pos++];
-    if (additional === 25) {
-      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 2).getUint16(0, false);
-      pos += 2;
-      return v;
-    }
-    if (additional === 26) {
-      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 4).getUint32(0, false);
-      pos += 4;
-      return v;
-    }
-    if (additional === 27) {
-      const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 8).getBigUint64(0, false);
-      pos += 8;
-      return Number(v);
-    }
-    throw new Error(`refused: unsupported CBOR length info ${additional}`);
-  };
-  const readVal = () => {
-    const hdr = bytes[pos++];
-    const major = hdr >>> 5;
-    const info = hdr & 31;
-    if (major === 0) return readLen(info);
-    if (major === 1) return -1 - readLen(info);
-    if (major === 2) {
-      const len = readLen(info);
-      const slice = bytes.slice(pos, pos + len);
-      pos += len;
-      return slice;
-    }
-    if (major === 3) {
-      const len = readLen(info);
-      const text = new TextDecoder().decode(bytes.subarray(pos, pos + len));
-      pos += len;
-      return text;
-    }
-    if (major === 4) {
-      const len = readLen(info);
-      const arr = [];
-      for (let i = 0; i < len; i++) arr.push(readVal());
-      return arr;
-    }
-    if (major === 5) {
-      const len = readLen(info);
-      const obj = {};
-      for (let i = 0; i < len; i++) {
-        const k = String(readVal());
-        obj[k] = readVal();
-      }
-      return obj;
-    }
-    throw new Error(`refused: unsupported CBOR major type ${major}`);
-  };
-  const parsed = readVal();
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("refused: IPNS V2 CBOR data must be a map");
-  }
-  return parsed;
-}
-async function verifyAndDecodeIpnsV2Record(ipnsName, recordBytes) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) return { ok: false, reason: "WebCrypto unavailable", ipnsName };
-  let rawPub;
-  try {
-    rawPub = extractEd25519PubKeyFromIpnsName(ipnsName);
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : "invalid IPNS name", ipnsName };
-  }
-  let pos = 0;
-  let valueBytes = null;
-  let validityBytes = null;
-  let seq = 0;
-  let sigV2 = null;
-  let cborData = null;
-  try {
-    while (pos < recordBytes.byteLength) {
-      const tag2 = decodeVarint(recordBytes, pos);
-      pos = tag2.nextOffset;
-      const fieldNum = tag2.value >>> 3;
-      const wireType = tag2.value & 7;
-      if (wireType === 0) {
-        let val = 0n;
-        let shift = 0n;
-        while (pos < recordBytes.byteLength) {
-          const b = recordBytes[pos++];
-          val |= BigInt(b & 127) << shift;
-          if ((b & 128) === 0) break;
-          shift += 7n;
-        }
-        if (fieldNum === 5) seq = Number(val);
-      } else if (wireType === 2) {
-        const len = decodeVarint(recordBytes, pos);
-        pos = len.nextOffset;
-        if (pos + len.value > recordBytes.byteLength) {
-          return { ok: false, reason: "truncated protobuf field", ipnsName };
-        }
-        const slice = recordBytes.subarray(pos, pos + len.value);
-        pos += len.value;
-        if (fieldNum === 1) valueBytes = slice;
-        else if (fieldNum === 4) validityBytes = slice;
-        else if (fieldNum === 8) sigV2 = slice;
-        else if (fieldNum === 9) cborData = slice;
-      } else {
-        return { ok: false, reason: `unsupported protobuf wire type ${wireType}`, ipnsName };
-      }
-    }
-  } catch {
-    return { ok: false, reason: "malformed IPNS protobuf", ipnsName };
-  }
-  if (!sigV2 || !cborData) {
-    return { ok: false, reason: "missing required IPNS V2 fields (signatureV2, data)", ipnsName };
-  }
-  const pubKey = await subtle2.importKey(
-    "raw",
-    rawPub.buffer.slice(rawPub.byteOffset, rawPub.byteOffset + rawPub.byteLength),
-    "Ed25519",
-    false,
-    ["verify"]
-  );
-  const sigInput = concatBytes([textEncoder.encode("ipns-signature:"), cborData]);
-  const valid = await subtle2.verify(
-    "Ed25519",
-    pubKey,
-    sigV2.buffer.slice(sigV2.byteOffset, sigV2.byteOffset + sigV2.byteLength),
-    sigInput.buffer.slice(sigInput.byteOffset, sigInput.byteOffset + sigInput.byteLength)
-  );
-  if (!valid) {
-    return { ok: false, reason: "IPNS V2 Ed25519 signature invalid", ipnsName };
-  }
-  let cborMap;
-  try {
-    cborMap = decodeCborMap(cborData);
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : "malformed IPNS V2 CBOR data", ipnsName };
-  }
-  const cborVal = cborMap.Value;
-  const effectiveValueBytes = cborVal instanceof Uint8Array ? cborVal : typeof cborVal === "string" ? textEncoder.encode(cborVal) : valueBytes;
-  if (!effectiveValueBytes) {
-    return { ok: false, reason: "missing Value in IPNS V2 record", ipnsName };
-  }
-  const cborSeq = typeof cborMap.Sequence === "number" ? cborMap.Sequence : seq;
-  const cborValidity = cborMap.Validity;
-  const validity = cborValidity instanceof Uint8Array ? new TextDecoder().decode(cborValidity) : typeof cborValidity === "string" ? cborValidity : validityBytes ? new TextDecoder().decode(validityBytes) : void 0;
-  const value = new TextDecoder().decode(effectiveValueBytes);
-  let embeddedBytes;
-  if (value.startsWith("/ipfs/bafkq")) {
-    try {
-      embeddedBytes = decodeIdentityCidV1(value.slice("/ipfs/".length));
-    } catch {
-      return { ok: false, reason: "malformed embedded identity-CIDv1 in IPNS value", ipnsName };
-    }
-  }
-  return {
-    ok: true,
-    reason: "ok",
-    ipnsName,
-    value,
-    sequence: cborSeq,
-    validity,
-    embeddedBytes
-  };
-}
-
-// src/engine/verdantGatewayRegistry.ts
-var RFC8032_TEST1_PUBLIC_KEY = new Uint8Array(
-  "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(/../g).map((h) => parseInt(h, 16))
-);
-var DEFAULT_MIN_INDEPENDENT_WRITERS = 2;
-function evaluateGatewayReleaseDecision(facts) {
-  return facts.independentWritersSufficient ? "eligible" : "refuseSingleWriter";
-}
-function evaluateGatewayRouteDecision(facts) {
-  if (facts.scopeDenied) return "deny";
-  if (facts.routeAuthorized && facts.operationSupported && facts.cooldownElapsed) return "eligible";
-  return "skip";
-}
-function evaluateGatewaySendDecision(facts) {
-  if (facts.scopeDenied) return "deny";
-  if (facts.audienceChanged) return "holdForAudience";
-  if (facts.allRecipientReceipts) return "complete";
-  if (facts.claimHeldElsewhere) return "waitForClaim";
-  if (facts.matchingHeadVerified) return "awaitRecipientReceipts";
-  if (facts.headOutcomeUnknown) return "reconcileHead";
-  if (facts.writerReady && facts.dependencyMissing) return "retryDependencies";
-  if (facts.writerReady) return "requestMailboxPublication";
-  return "keepQueued";
-}
-function evaluateGatewayDirectRecipientDecision(facts) {
-  if (facts.scopeDenied) return "deny";
-  if (facts.audienceChanged) return "holdForAudience";
-  if (facts.outsideOriginalAudience) return "deny";
-  if (facts.verifiedReceipt) return "settled";
-  if (facts.directClaimHeldElsewhere) return "waitForDirectClaim";
-  if (facts.transportAccepted && facts.receiptWaitActive) return "awaitVerifiedReceipt";
-  if (facts.routeAuthorized && facts.routeCapable && facts.routeReachable && facts.cooldownElapsed) {
-    return "claimDirectRecipient";
-  }
-  return "keepPending";
-}
-function evaluateGatewayMailboxDecision(facts) {
-  if (facts.otherEventReserved) return "waitForMailbox";
-  if (facts.verifiedCommittedRecord) return "commitCheckpointAndRelease";
-  if (facts.verifiedSafeCurrentParent && facts.priorAttemptFenced && facts.reservedRecordSuperseded) {
-    return "reprepareSameEventUnderReservation";
-  }
-  if (facts.outcomeUnknown && facts.verifiedSafeCurrentParent && facts.sameReservedRecord) {
-    return "retryIdenticalRecordUnderReservation";
-  }
-  if (facts.outcomeUnknown) return "keepReservationAndReconcile";
-  if (facts.reservationOwned && facts.preparedBytesPersisted) return "publishReservedRecord";
-  if (facts.reservationOwned) return "prepareReservedRecord";
-  return "reserveAndReadVerifiedParent";
-}
-function normalizeTransportRouteUrl(rawUrl) {
-  return rawUrl.trim().replace(/\/+$/, "");
-}
-function canonicalFailureDomainForRoute(route, byId) {
-  let target = route;
-  const visited = /* @__PURE__ */ new Set();
-  while (target.aliasOf && !visited.has(target.id)) {
-    visited.add(target.id);
-    const next = byId.get(target.aliasOf);
-    if (!next) break;
-    target = next;
-  }
-  if (typeof target.failureDomain === "string" && target.failureDomain.trim()) {
-    return target.failureDomain.trim().toLowerCase();
-  }
-  if (typeof target.operator === "string" && target.operator.trim()) {
-    return `operator:${target.operator.trim().toLowerCase()}`;
-  }
-  try {
-    return `host:${new URL(target.url).hostname.toLowerCase()}`;
-  } catch {
-    return `raw:${normalizeTransportRouteUrl(target.url).toLowerCase()}`;
-  }
-}
-function qualifyReleaseIpnsWriters(routes, opts) {
-  const minIndependentWriters = Math.max(2, opts?.minIndependentWriters ?? DEFAULT_MIN_INDEPENDENT_WRITERS);
-  const byId = new Map(routes.map((r) => [r.id, r]));
-  const distinctDomains = /* @__PURE__ */ new Set();
-  const qualifiedWriters = [];
-  let readOnlyOrUncapableCount = 0;
-  let aliasCollapsedCount = 0;
-  for (const r of routes) {
-    const canWriteIpns = r.authorized !== false && r.policyAllowed !== false && (r.kind === "delegated-routing" || r.kind === "open-mailbox") && Array.isArray(r.operations) && r.operations.includes("ipns:write") && r.evidencedWrite === true;
-    if (!canWriteIpns) {
-      readOnlyOrUncapableCount += 1;
-      continue;
-    }
-    const domain = canonicalFailureDomainForRoute(r, byId);
-    if (distinctDomains.has(domain)) {
-      aliasCollapsedCount += 1;
-      continue;
-    }
-    distinctDomains.add(domain);
-    qualifiedWriters.push(r);
-  }
-  const distinctFailureDomains = Array.from(distinctDomains);
-  const decision = evaluateGatewayReleaseDecision({
-    independentWritersSufficient: distinctFailureDomains.length >= minIndependentWriters
-  });
-  if (decision === "refuseSingleWriter") {
-    return {
-      ok: false,
-      decision,
-      code: "ERR_SINGLE_HOST_DEPENDENCY",
-      reason: `refused ERR_SINGLE_HOST_DEPENDENCY: found ${distinctFailureDomains.length} independent authorized IPNS writer domain(s) (need >= ${minIndependentWriters}; read-only/un-evidenced=${readOnlyOrUncapableCount}, same-domain aliases=${aliasCollapsedCount})`,
-      minIndependentWriters,
-      distinctFailureDomains,
-      qualifiedWriters,
-      readOnlyOrUncapableCount,
-      aliasCollapsedCount
-    };
-  }
-  return {
-    ok: true,
-    decision,
-    minIndependentWriters,
-    distinctFailureDomains,
-    qualifiedWriters,
-    readOnlyOrUncapableCount,
-    aliasCollapsedCount
-  };
-}
-function selectEligibleIpnsWriters(routes, opts) {
-  const nowMs = opts?.nowMs ?? Date.now();
-  const op = opts?.operation ?? "ipns:write";
-  const eligible = [];
-  const skipped = [];
-  let anyScopeDenied = false;
-  for (const route of routes) {
-    const scopeReason = route.policyAllowed === false ? "policy-disabled" : getScopePolicyDenialReason(route.url, route.throttleScope);
-    const scopeDenied = scopeReason !== null;
-    if (scopeDenied) anyScopeDenied = true;
-    const cooldownMs = getRouteCooldownRemainingMs(route.url, route.throttleScope, nowMs);
-    const decision = evaluateGatewayRouteDecision({
-      scopeDenied,
-      routeAuthorized: route.authorized !== false,
-      operationSupported: Array.isArray(route.operations) && route.operations.includes(op) && (op !== "ipns:write" || route.evidencedWrite !== false),
-      cooldownElapsed: cooldownMs <= 0
-    });
-    if (decision === "eligible") {
-      eligible.push(route);
-    } else {
-      skipped.push({
-        route,
-        decision,
-        cooldownRemainingMs: cooldownMs,
-        reason: scopeDenied ? `scope denied (${scopeReason})` : cooldownMs > 0 ? `cooldown active (${Math.ceil(cooldownMs / 1e3)}s remaining)` : "unauthorized or unsupported operation"
-      });
-    }
-  }
-  return { eligible, skipped, scopeDenied: anyScopeDenied && eligible.length === 0 };
-}
-var IPNS_READ_VIA_BROWSER = "verdantui";
-var IPNS_READ_VIA_HOST = "verdant-mcp";
-function ipnsRecordReadUrl(routingBase, ipnsName, via = IPNS_READ_VIA_BROWSER) {
-  return `${routingBase.replace(/\/+$/, "")}/routing/v1/ipns/${encodeURIComponent(ipnsName)}?via=${encodeURIComponent(via)}`;
-}
-var IPNS_HEAD_WINDOW_MS = 3e4;
-function ipnsHeadReadUrl(routingBase, ipnsName, via = IPNS_READ_VIA_BROWSER, nowMs = Date.now()) {
-  return `${ipnsRecordReadUrl(routingBase, ipnsName, via)}&w=${Math.floor(nowMs / IPNS_HEAD_WINDOW_MS)}`;
-}
-function parseModelTransportRoutes() {
-  const rawList = verdant_bootstrap_default.transportRoutes;
-  if (!Array.isArray(rawList)) return [];
-  return rawList.filter((r) => Boolean(r && typeof r.url === "string" && r.url.trim()));
-}
-var MODEL_TRANSPORT_ROUTES = Object.freeze(parseModelTransportRoutes());
-var DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL = (() => {
-  const firstWriter = MODEL_TRANSPORT_ROUTES.find(
-    (r) => r.kind === "delegated-routing" && r.operations.includes("ipns:write")
-  );
-  return normalizeTransportRouteUrl(firstWriter?.url ?? "");
-})();
-var DEFAULT_BOOTSTRAP_TRUSTLESS_GATEWAY_URL = (() => {
-  const firstRead = MODEL_TRANSPORT_ROUTES.find((r) => r.kind === "trustless-gateway");
-  return normalizeTransportRouteUrl(firstRead?.url ?? "");
-})();
-var DEFAULT_VERDANT_GATEWAYS = Object.freeze(
-  MODEL_TRANSPORT_ROUTES.filter(
-    (r) => r.kind === "app-site" || r.kind === "trustless-gateway" || r.kind === "delegated-routing"
-  ).map((r) => ({
-    id: r.id,
-    label: r.label ?? r.id,
-    url: normalizeTransportRouteUrl(r.url),
-    kind: r.kind,
-    builtIn: true
-  }))
-);
-function resolveBootstrapIpnsWriteRoutes(customRoutes) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const pushRoute = (r) => {
-    const key = normalizeTransportRouteUrl(r.url);
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    out.push({ ...r, url: key });
-  };
-  for (const item of customRoutes ?? []) {
-    if (typeof item === "string") {
-      const clean = normalizeTransportRouteUrl(item);
-      if (!clean) continue;
-      let domain = clean;
-      try {
-        domain = `host:${new URL(clean).hostname.toLowerCase()}`;
-      } catch {
-      }
-      pushRoute({
-        id: `custom-${out.length}`,
-        url: clean,
-        kind: "delegated-routing",
-        operations: ["ipns:read", "ipns:write"],
-        failureDomain: domain,
-        throttleScope: `scope:${domain}`,
-        evidencedWrite: true,
-        authorized: true,
-        policyAllowed: true
-      });
-    } else if (item && typeof item.url === "string") {
-      pushRoute(item);
-    }
-  }
-  for (const r of MODEL_TRANSPORT_ROUTES) {
-    if ((r.kind === "delegated-routing" || r.kind === "open-mailbox") && r.operations.includes("ipns:write")) {
-      pushRoute(r);
-    }
-  }
-  return out;
-}
-
-// scripts/verdant-mcp-server.ts
-init_verdantAccessControl();
-
-// src/generated/studio/history-envelope.mjs
-var IV = new Uint32Array([1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]);
-var PERM = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-var CHUNK_START2 = 1;
-var CHUNK_END2 = 2;
-var PARENT2 = 4;
-var ROOT2 = 8;
-function compress2(cv, m, counter, len, flags) {
-  const v = new Uint32Array(16);
-  v.set(cv);
-  v.set(IV.subarray(0, 4), 8);
-  v[12] = counter >>> 0;
-  v[13] = Math.floor(counter / 4294967296) >>> 0;
-  v[14] = len;
-  v[15] = flags;
-  const rot = (x, n) => x >>> n | x << 32 - n;
-  const g2 = (a, b, c, d, x, y) => {
-    v[a] = v[a] + v[b] + x >>> 0;
-    v[d] = rot(v[d] ^ v[a], 16);
-    v[c] = v[c] + v[d] >>> 0;
-    v[b] = rot(v[b] ^ v[c], 12);
-    v[a] = v[a] + v[b] + y >>> 0;
-    v[d] = rot(v[d] ^ v[a], 8);
-    v[c] = v[c] + v[d] >>> 0;
-    v[b] = rot(v[b] ^ v[c], 7);
-  };
-  let w = Uint32Array.from(m);
-  for (let r = 0; r < 7; r++) {
-    g2(0, 4, 8, 12, w[0], w[1]);
-    g2(1, 5, 9, 13, w[2], w[3]);
-    g2(2, 6, 10, 14, w[4], w[5]);
-    g2(3, 7, 11, 15, w[6], w[7]);
-    g2(0, 5, 10, 15, w[8], w[9]);
-    g2(1, 6, 11, 12, w[10], w[11]);
-    g2(2, 7, 8, 13, w[12], w[13]);
-    g2(3, 4, 9, 14, w[14], w[15]);
-    w = Uint32Array.from(PERM, (i) => w[i]);
-  }
-  for (let i = 0; i < 8; i++) {
-    v[i] ^= v[i + 8];
-    v[i + 8] ^= cv[i];
-  }
-  return v;
-}
-var words = (b, o) => {
-  const w = new Uint32Array(16);
-  for (let i = 0; i < 64 && o + i < b.length; i++) w[i >> 2] |= b[o + i] << 8 * (i & 3);
-  return w;
-};
-function blake3(bytes) {
-  const stack = [];
-  const chunks = Math.max(1, Math.ceil(bytes.length / 1024));
-  let out;
-  for (let c = 0; c < chunks; c++) {
-    const start = c * 1024, end = Math.min(start + 1024, bytes.length), blocks = Math.max(1, Math.ceil((end - start) / 64));
-    let cv = IV;
-    for (let b = 0; b < blocks; b++) {
-      const o2 = start + b * 64, len = Math.min(64, end - o2);
-      let flags = (b === 0 ? CHUNK_START2 : 0) | (b === blocks - 1 ? CHUNK_END2 : 0);
-      if (c === chunks - 1 && b === blocks - 1 && stack.length === 0) flags |= ROOT2;
-      cv = compress2(cv, words(bytes, o2), c, len, flags).slice(0, 8);
-    }
-    if (c === chunks - 1) {
-      out = cv;
-      break;
-    }
-    let total = c + 1;
-    while ((total & 1) === 0) {
-      const left = stack.pop();
-      const m = new Uint32Array(16);
-      m.set(left);
-      m.set(cv, 8);
-      cv = compress2(IV, m, 0, 64, PARENT2).slice(0, 8);
-      total >>= 1;
-    }
-    stack.push(cv);
-  }
-  while (stack.length) {
-    const left = stack.pop();
-    const m = new Uint32Array(16);
-    m.set(left);
-    m.set(out, 8);
-    out = compress2(IV, m, 0, 64, PARENT2 | (stack.length === 0 ? ROOT2 : 0)).slice(0, 8);
-  }
-  const o = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) o[i] = out[i >> 2] >>> 8 * (i & 3) & 255;
-  return Array.from(o, (x) => x.toString(16).padStart(2, "0")).join("");
-}
-var cls = (u) => u >= 97 && u <= 122 ? 1 : u >= 65 && u <= 90 ? 2 : u >= 48 && u <= 57 ? 3 : 0;
-function ambiguous(a, b) {
-  const n = Math.min(a.length, b.length);
-  for (let i = 0; i < n; i++) {
-    const x = a.charCodeAt(i), y = b.charCodeAt(i);
-    if (x !== y) return !(cls(x) && cls(x) === cls(y));
-  }
-  return false;
-}
-function keyOrderConflict(value) {
-  if (value === null || typeof value !== "object") return null;
-  if (Array.isArray(value)) {
-    for (const x of value) {
-      const c = keyOrderConflict(x);
-      if (c) return c;
-    }
-    return null;
-  }
-  const keys2 = Object.keys(value);
-  for (let i = 0; i < keys2.length; i++) for (let j = i + 1; j < keys2.length; j++) if (ambiguous(keys2[i], keys2[j])) return [keys2[i], keys2[j]];
-  for (const k of keys2) {
-    const c = keyOrderConflict(value[k]);
-    if (c) return c;
-  }
-  return null;
-}
-var units = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-function jcs(value) {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(jcs).join(",") + "]";
-  return "{" + Object.keys(value).sort(units).map((k) => JSON.stringify(k) + ":" + jcs(value[k])).join(",") + "}";
-}
-var te = new TextEncoder();
-
-// src/engine/verdantEnvelopeV2.ts
-var teEnv = new TextEncoder();
-function blake3JcsDigest(value) {
-  return `blake3:${blake3(teEnv.encode(jcs(value)))}`;
-}
-var ENVELOPE_V2_SCHEMA = "verdant/envelope/2";
-var HEX32_RE = /^[0-9a-f]{32}$/;
-var VALID_DELIVERY_CLASSES = /* @__PURE__ */ new Set(["ephemeral", "persistent"]);
-var VALID_PAYLOAD_KINDS = /* @__PURE__ */ new Set([
-  "mls-ciphertext",
-  "thread-event",
-  "jsep-offer",
-  "jsep-answer",
-  "catalog-pin",
-  "ack",
-  "reject"
-]);
-function bytesToHex2(bytes) {
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, "0");
-  }
-  return out;
-}
-function hexToBytes2(hex3) {
-  const clean = hex3.trim().toLowerCase();
-  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) {
-    throw new Error("invalid hex");
-  }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-function envelopeKeyThumbprint(jwk) {
-  if (!jwk?.x || !jwk?.y) return "";
-  return `${jwk.x}.${jwk.y}`;
-}
-function generateReplayNonceHex() {
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  return bytesToHex2(bytes);
-}
-async function createSignedEnvelopeV2(identity, params) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    throw new Error("refused: SubtleCrypto unavailable for envelope signing");
-  }
-  const dest = params.destinationKeyId.trim();
-  if (!dest) {
-    throw new Error("refused: destinationKeyId is required");
-  }
-  const nonceHex = (params.nonceHex ?? generateReplayNonceHex()).toLowerCase();
-  if (!HEX32_RE.test(nonceHex)) {
-    throw new Error("refused: nonceHex must be 16 bytes (32 lowercase hex chars)");
-  }
-  const now = Date.now();
-  const issuedAt = new Date(now).toISOString();
-  const expiresAt = typeof params.ttlMs === "number" && params.ttlMs > 0 ? new Date(now + params.ttlMs).toISOString() : void 0;
-  const unsigned = {
-    schema: ENVELOPE_V2_SCHEMA,
-    deliveryClass: params.deliveryClass,
-    payloadKind: params.payloadKind,
-    senderPrismId: identity.prismId,
-    destinationKeyId: dest,
-    nonceHex,
-    ...params.inReplyTo?.trim() ? { inReplyTo: params.inReplyTo.trim() } : {},
-    issuedAt,
-    ...expiresAt ? { expiresAt } : {},
-    payload: params.payload
-  };
-  const digest = blake3JcsDigest(unsigned);
-  const id = `env-${digest.slice(7, 19)}`;
-  const privateKey = await subtle2.importKey(
-    "jwk",
-    identity.privateKeyJwk,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"]
-  );
-  const sig = new Uint8Array(
-    await subtle2.sign(
-      { name: "ECDSA", hash: "SHA-256" },
-      privateKey,
-      new TextEncoder().encode(digest)
-    )
-  );
-  return {
-    ...unsigned,
-    id,
-    digest,
-    signatures: {
-      p256Hex: bytesToHex2(sig),
-      ...params.mlDsa65Hex ? { mlDsa65Hex: params.mlDsa65Hex } : {}
-    },
-    publicKeyJwk: identity.publicKeyJwk
-  };
-}
-async function verifyEnvelopeV2(raw, ctx = {}) {
-  if (!raw || typeof raw !== "object") {
-    return { ok: false, code: "ERR_BAD_SCHEMA", reason: "envelope must be an object" };
-  }
-  const obj = raw;
-  if (obj.schema !== ENVELOPE_V2_SCHEMA || typeof obj.id !== "string" || !VALID_DELIVERY_CLASSES.has(String(obj.deliveryClass ?? "")) || !VALID_PAYLOAD_KINDS.has(String(obj.payloadKind ?? "")) || typeof obj.senderPrismId !== "string" || !obj.senderPrismId.startsWith("prism:") || typeof obj.destinationKeyId !== "string" || !obj.destinationKeyId.trim() || typeof obj.nonceHex !== "string" || !HEX32_RE.test(obj.nonceHex) || typeof obj.issuedAt !== "string" || !obj.payload || typeof obj.payload !== "object" || typeof obj.digest !== "string" || !obj.signatures || typeof obj.signatures !== "object" || !obj.publicKeyJwk || typeof obj.publicKeyJwk !== "object") {
-    return { ok: false, code: "ERR_BAD_SCHEMA", reason: "missing or invalid envelope v2 fields" };
-  }
-  const env = raw;
-  const now = ctx.nowMs ?? Date.now();
-  if (env.expiresAt) {
-    const expMs = Date.parse(env.expiresAt);
-    if (!Number.isFinite(expMs) || expMs < now) {
-      return { ok: false, code: "ERR_EXPIRED", reason: `envelope expired at ${env.expiresAt}` };
-    }
-  } else if (env.deliveryClass === "ephemeral") {
-    const issuedMs = Date.parse(env.issuedAt);
-    const maxAge = ctx.maxEphemeralAgeMs ?? 15 * 6e4;
-    if (!Number.isFinite(issuedMs) || now - issuedMs > maxAge) {
-      return { ok: false, code: "ERR_EXPIRED", reason: "ephemeral envelope exceeded max age" };
-    }
-  }
-  if (ctx.allowedMembers && !ctx.allowedMembers.has(env.senderPrismId)) {
-    return {
-      ok: false,
-      code: "ERR_NON_MEMBER",
-      reason: `sender ${env.senderPrismId} is not an authorized member`
-    };
-  }
-  const thumb = envelopeKeyThumbprint(env.publicKeyJwk);
-  if (!thumb) {
-    return { ok: false, code: "ERR_UNKNOWN_KEY", reason: "envelope missing P-256 public key coordinates" };
-  }
-  if (ctx.knownKeyThumbprints) {
-    const pinned = ctx.knownKeyThumbprints.get(env.senderPrismId);
-    if (pinned && pinned !== thumb) {
-      return {
-        ok: false,
-        code: "ERR_UNKNOWN_KEY",
-        reason: `public key mismatch for ${env.senderPrismId}`
-      };
-    }
-    if (!pinned && ctx.requireKnownKey) {
-      return {
-        ok: false,
-        code: "ERR_UNKNOWN_KEY",
-        reason: `unknown signing key for ${env.senderPrismId}`
-      };
-    }
-  }
-  const replayKey = `${env.senderPrismId}:${env.nonceHex}`;
-  if (ctx.seenNonces?.has(replayKey)) {
-    return { ok: false, code: "ERR_STALE_NONCE", reason: `replayed nonce ${env.nonceHex}` };
-  }
-  const unsigned = {
-    schema: ENVELOPE_V2_SCHEMA,
-    deliveryClass: env.deliveryClass,
-    payloadKind: env.payloadKind,
-    senderPrismId: env.senderPrismId,
-    destinationKeyId: env.destinationKeyId,
-    nonceHex: env.nonceHex,
-    ...env.inReplyTo !== void 0 ? { inReplyTo: env.inReplyTo } : {},
-    issuedAt: env.issuedAt,
-    ...env.expiresAt !== void 0 ? { expiresAt: env.expiresAt } : {},
-    payload: env.payload
-  };
-  const conflict = keyOrderConflict(unsigned);
-  if (conflict) {
-    return {
-      ok: false,
-      code: "ERR_KEY_ORDER",
-      reason: `locale-ambiguous JSON key pair (${conflict[0]}, ${conflict[1]}) refused before hashing`
-    };
-  }
-  const expectedDigest = blake3JcsDigest(unsigned);
-  const expectedId = `env-${expectedDigest.slice(7, 19)}`;
-  if (env.digest !== expectedDigest || env.id !== expectedId) {
-    return { ok: false, code: "ERR_DIGEST_MISMATCH", reason: "canonical BLAKE3 digest mismatch" };
-  }
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    return { ok: false, code: "ERR_BAD_SIGNATURE", reason: "SubtleCrypto unavailable" };
-  }
-  try {
-    const key = await subtle2.importKey(
-      "jwk",
-      { kty: "EC", crv: "P-256", x: env.publicKeyJwk.x, y: env.publicKeyJwk.y, ext: true },
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["verify"]
-    );
-    const sigBytes = hexToBytes2(env.signatures.p256Hex);
-    const sigBuf = sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength);
-    const valid = await subtle2.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      key,
-      sigBuf,
-      new TextEncoder().encode(env.digest)
-    );
-    if (!valid) {
-      return { ok: false, code: "ERR_BAD_SIGNATURE", reason: "ECDSA P-256 signature verification failed" };
-    }
-  } catch {
-    return { ok: false, code: "ERR_BAD_SIGNATURE", reason: "malformed ECDSA P-256 signature" };
-  }
-  ctx.seenNonces?.add(replayKey);
-  return { ok: true, envelope: env, keyThumbprint: thumb };
-}
-
-// src/generated/studio/history-identity.mjs
-var te2 = new TextEncoder();
-var unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-var N = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
-var SALT = te2.encode("verdant/agent-key-derivation/1");
-async function hk(ikm, info) {
-  const k = await globalThis.crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
-  return new Uint8Array(await globalThis.crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: SALT, info: te2.encode(info) }, k, 256));
-}
-var hexOf = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-var PKCS8 = { X25519: "302e020100300506032b656e04220420", Ed25519: "302e020100300506032b657004220420" };
-var pk8 = (prefix, d) => Uint8Array.from([...prefix.match(/../g).map((h) => parseInt(h, 16)), ...d]);
-var P256_PKCS8 = "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420";
-async function deriveKeys(root) {
-  const ikm = unb64u(root.privateKeyJwk.d);
-  const j = root.privateKeyJwk;
-  const sc = BigInt("0x" + (hexOf(ikm) || "0"));
-  if (ikm.length !== 32 || sc <= 0n || sc >= N) throw new Error("the root private key is no P-256 scalar");
-  await globalThis.crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", d: j.d, x: j.x, y: j.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
-  let vapid;
-  for (let i = 0; ; i++) {
-    const b = await hk(ikm, "vapid/" + i);
-    const d = BigInt("0x" + hexOf(b));
-    if (d > 0n && d < N) {
-      const k = await globalThis.crypto.subtle.importKey("pkcs8", pk8(P256_PKCS8, b), { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
-      vapid = await globalThis.crypto.subtle.exportKey("jwk", k);
-      break;
-    }
-  }
-  const x = await globalThis.crypto.subtle.importKey("pkcs8", pk8(PKCS8.X25519, await hk(ikm, "hpke-push-subscription")), { name: "X25519" }, true, ["deriveBits"]);
-  const e = await globalThis.crypto.subtle.importKey("pkcs8", pk8(PKCS8.Ed25519, await hk(ikm, "ipns-mailbox")), { name: "Ed25519" }, true, ["sign"]);
-  return { vapid, hpke: await globalThis.crypto.subtle.exportKey("jwk", x), ipns: await globalThis.crypto.subtle.exportKey("jwk", e) };
-}
-
 // src/engine/verdantRootIdentity.ts
-init_push_engine();
+var init_verdantRootIdentity = __esm({
+  "src/engine/verdantRootIdentity.ts"() {
+    init_verdantGatewayRegistry();
+    init_history_identity();
+    init_history_envelope();
+    init_push_engine();
+    init_verdantOpenTransport();
+  }
+});
 
 // src/engine/verdantIpnsMailbox.ts
-var RELEASE_STEWARD_KEYS = Object.freeze([
-  {
-    role: "verdantui-release-steward",
-    publicKeyXY: ["uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I", "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4"]
-  }
-]);
-var CHUNK_BYTES = 4800;
-var te3 = new TextEncoder();
-var td = new TextDecoder();
 async function sha256HexBytes(bytes) {
   const subtle2 = globalThis.crypto?.subtle;
   if (!subtle2) throw new Error("refused: WebCrypto SubtleCrypto unavailable");
@@ -2663,12 +2740,12 @@ async function prepareV2OnlyPartsSigned(bytes, role = "part") {
   }
   return { sha256: await sha256HexBytes(bytes), parts, signedRecords };
 }
-var MAX_INLINE_ENVELOPE_BYTES = 3e3;
-async function fetchPartRecord(routingBase, ipnsName, fetchImpl, via = IPNS_READ_VIA_BROWSER, nowMs = Date.now()) {
+async function fetchPartRecord(route, ipnsName, fetchImpl, via = IPNS_READ_VIA_BROWSER, nowMs = Date.now()) {
+  const routingBase = (typeof route === "string" ? route : route.url).replace(/\/+$/, "");
   if (isGatewayRateLimited(routingBase, nowMs)) {
     return null;
   }
-  const plain = ipnsRecordReadUrl(routingBase, ipnsName, via);
+  const plain = typeof route !== "string" && route.kind === "trustless-gateway" ? `${routingBase}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record` : ipnsRecordReadUrl(routingBase, ipnsName, via);
   for (const url of [plain, `${plain}&r=${nowMs.toString(36)}`]) {
     try {
       const res = await fetchImpl(url, {
@@ -2689,14 +2766,19 @@ async function fetchPartRecord(routingBase, ipnsName, fetchImpl, via = IPNS_READ
   return null;
 }
 async function readVerifiedParts(routingUrl, ref, fetchImpl, via = IPNS_READ_VIA_BROWSER) {
-  const base = routingUrl.replace(/\/+$/, "");
+  const routes = typeof routingUrl === "string" ? [routingUrl] : routingUrl;
   const chunks = [];
   for (const part of ref.parts) {
-    const bytes = await fetchPartRecord(base, part.ipns, fetchImpl, via);
-    if (!bytes) return null;
-    if (bytes.byteLength !== part.bytes) return null;
-    if (await sha256HexBytes(bytes) !== part.sha256) return null;
-    chunks.push(bytes);
+    let verified = null;
+    for (const route of routes) {
+      const bytes = await fetchPartRecord(route, part.ipns, fetchImpl, via);
+      if (bytes && bytes.byteLength === part.bytes && await sha256HexBytes(bytes) === part.sha256) {
+        verified = bytes;
+        break;
+      }
+    }
+    if (!verified) return null;
+    chunks.push(verified);
   }
   const whole = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
   let off = 0;
@@ -2721,262 +2803,2104 @@ async function resolveRelayPayload(envelope, routingUrl, fetchImpl, via = IPNS_R
     return void 0;
   }
 }
-var MemoryMailboxReservationStore = class {
-  constructor(persistPrefix) {
-    this.persistPrefix = persistPrefix;
-    this.locks = /* @__PURE__ */ new Map();
-    this.reservations = /* @__PURE__ */ new Map();
-    this.checkpoints = /* @__PURE__ */ new Map();
-    this.highestFences = /* @__PURE__ */ new Map();
-    this.activeTurns = /* @__PURE__ */ new Map();
-  }
-  storageGet(key) {
-    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return null;
-    try {
-      return window.localStorage.getItem(`${this.persistPrefix}:${key}`);
-    } catch {
-      return null;
-    }
-  }
-  storageSet(key, val) {
-    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
-    try {
-      window.localStorage.setItem(`${this.persistPrefix}:${key}`, val);
-    } catch {
-    }
-  }
-  storageRemove(key) {
-    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
-    try {
-      window.localStorage.removeItem(`${this.persistPrefix}:${key}`);
-    } catch {
-    }
-  }
-  nextFenceToken(mailboxId) {
-    const rawStored = this.storageGet(`fence:${mailboxId}`);
-    const storedFence = rawStored ? Number(rawStored) || 0 : 0;
-    const prev = Math.max(this.highestFences.get(mailboxId) ?? 0, storedFence);
-    const next = prev + 1;
-    this.highestFences.set(mailboxId, next);
-    this.storageSet(`fence:${mailboxId}`, String(next));
-    return next;
-  }
-  async runLocked(mailboxId, fn) {
-    const prev = this.locks.get(mailboxId) ?? Promise.resolve();
-    const runViaLock = async () => fn();
-    const run = prev.then(() => {
-      const navLocks = globalThis.navigator?.locks;
-      if (this.persistPrefix && navLocks && typeof navLocks.request === "function") {
-        return navLocks.request(`${this.persistPrefix}:lock:${mailboxId}`, runViaLock);
+var RELEASE_STEWARD_KEYS, CHUNK_BYTES, te3, td, MAX_INLINE_ENVELOPE_BYTES, MemoryMailboxReservationStore, DEFAULT_BROWSER_MAILBOX_RESERVATION_STORE;
+var init_verdantIpnsMailbox = __esm({
+  "src/engine/verdantIpnsMailbox.ts"() {
+    init_history_walk();
+    init_history_envelope();
+    init_verdantVerifiedMailboxHead();
+    init_verdantEnvelopeV2();
+    init_verdantOpenTransport();
+    init_verdantGatewayRegistry();
+    init_verdantRootIdentity();
+    RELEASE_STEWARD_KEYS = Object.freeze([
+      {
+        role: "verdantui-release-steward",
+        publicKeyXY: ["uBtD5UjZQyIbiVXBH0_qRVCDGnXhv6efSEo7okP67_I", "yuIYL0qt0WCuwx7hO7zzKva2WUM-thtxaj8Lmm0WWV4"]
       }
-      return runViaLock();
-    });
-    const tail = run.then(
-      () => void 0,
-      () => void 0
-    );
-    this.locks.set(mailboxId, tail);
-    try {
-      return await run;
-    } finally {
-      if (this.locks.get(mailboxId) === tail) {
-        this.locks.delete(mailboxId);
+    ]);
+    CHUNK_BYTES = 4800;
+    te3 = new TextEncoder();
+    td = new TextDecoder();
+    MAX_INLINE_ENVELOPE_BYTES = 3e3;
+    MemoryMailboxReservationStore = class {
+      constructor(persistPrefix) {
+        this.persistPrefix = persistPrefix;
+        this.locks = /* @__PURE__ */ new Map();
+        this.reservations = /* @__PURE__ */ new Map();
+        this.checkpoints = /* @__PURE__ */ new Map();
+        this.highestFences = /* @__PURE__ */ new Map();
+        this.activeTurns = /* @__PURE__ */ new Map();
       }
-    }
-  }
-  async loadReservation(mailboxId) {
-    const mem = this.reservations.get(mailboxId);
-    if (mem) return mem;
-    const raw = this.storageGet(`res:${mailboxId}`);
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed?.schema === "verdant/mailbox-head-reservation/1") {
-        this.reservations.set(mailboxId, parsed);
-        return parsed;
-      }
-    } catch {
-    }
-    return null;
-  }
-  async saveReservation(reservation, opts) {
-    const existing = await this.loadReservation(reservation.mailboxId);
-    if (opts?.expectedFenceToken !== void 0 && existing && existing.fenceToken !== opts.expectedFenceToken) {
-      throw new Error(
-        `refused ERR_STALE_FENCE_TOKEN: expected fence ${opts.expectedFenceToken}, active fence ${existing.fenceToken}`
-      );
-    }
-    const maxKnownFence = Math.max(
-      this.highestFences.get(reservation.mailboxId) ?? 0,
-      Number(this.storageGet(`fence:${reservation.mailboxId}`) ?? "0") || 0
-    );
-    if (opts?.expectedFenceToken !== void 0 && opts.expectedFenceToken < maxKnownFence) {
-      throw new Error(
-        `refused ERR_STALE_FENCE_TOKEN: fence ${opts.expectedFenceToken} superseded by ${maxKnownFence}`
-      );
-    }
-    this.highestFences.set(reservation.mailboxId, Math.max(maxKnownFence, reservation.fenceToken));
-    this.storageSet(`fence:${reservation.mailboxId}`, String(Math.max(maxKnownFence, reservation.fenceToken)));
-    const next = { ...reservation, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-    this.reservations.set(reservation.mailboxId, next);
-    this.storageSet(`res:${reservation.mailboxId}`, JSON.stringify(next));
-    return next;
-  }
-  async acquireReservation(params) {
-    return this.runLocked(params.mailboxId, async () => {
-      const existing = await this.loadReservation(params.mailboxId);
-      if (existing) {
-        if (existing.eventId !== params.eventId) {
-          return { status: "other-reserved", reservation: existing };
+      storageGet(key) {
+        if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return null;
+        try {
+          return window.localStorage.getItem(`${this.persistPrefix}:${key}`);
+        } catch {
+          return null;
         }
-        return { status: "resumed", reservation: existing };
       }
-      const checkpoint = await this.loadCheckpoint(params.mailboxId);
-      const fenceToken = this.nextFenceToken(params.mailboxId);
-      const created = {
-        schema: "verdant/mailbox-head-reservation/1",
-        mailboxId: params.mailboxId,
-        reservationId: `rsv-${fenceToken}-${params.eventId.slice(0, 16)}`,
-        fenceToken,
-        writerId: params.writerId,
-        eventId: params.eventId,
-        ...params.threadId ? { threadId: params.threadId } : {},
-        ...params.originalAudience ? { originalAudience: [...params.originalAudience] } : {},
-        ...params.destinationKeyId ? { destinationKeyId: params.destinationKeyId } : {},
-        verifiedParentSeq: checkpoint?.sequence ?? 0,
-        ...checkpoint?.envelopeId ? { verifiedParentEnvelopeId: checkpoint.envelopeId } : {},
-        ...checkpoint?.digest ? { verifiedParentEnvelopeDigest: checkpoint.digest } : {},
-        ...checkpoint?.envelopeJson ? { verifiedParentEnvelopeJson: checkpoint.envelopeJson } : {},
-        nextSequence: (checkpoint?.sequence ?? 0) + 1,
-        state: "reserved",
-        outcomeUnknown: false,
-        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      await this.saveReservation(created);
-      return { status: "acquired", reservation: created };
-    });
-  }
-  async fenceReservation(params) {
-    return this.runLocked(params.mailboxId, async () => {
-      const existing = await this.loadReservation(params.mailboxId);
-      if (!existing) {
-        throw new Error(`refused ERR_RESERVATION_MISSING: no active reservation for ${params.mailboxId}`);
+      storageSet(key, val) {
+        if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
+        try {
+          window.localStorage.setItem(`${this.persistPrefix}:${key}`, val);
+        } catch {
+        }
       }
-      if (existing.eventId !== params.eventId) {
-        throw new Error(`refused ERR_OTHER_EVENT_RESERVED: mailbox reserved by ${existing.eventId}`);
+      storageRemove(key) {
+        if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
+        try {
+          window.localStorage.removeItem(`${this.persistPrefix}:${key}`);
+        } catch {
+        }
       }
-      if (existing.fenceToken !== params.expectedFenceToken) {
-        throw new Error(
-          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.expectedFenceToken}, active fence ${existing.fenceToken}`
+      nextFenceToken(mailboxId) {
+        const rawStored = this.storageGet(`fence:${mailboxId}`);
+        const storedFence = rawStored ? Number(rawStored) || 0 : 0;
+        const prev = Math.max(this.highestFences.get(mailboxId) ?? 0, storedFence);
+        const next = prev + 1;
+        this.highestFences.set(mailboxId, next);
+        this.storageSet(`fence:${mailboxId}`, String(next));
+        return next;
+      }
+      async runLocked(mailboxId, fn) {
+        const prev = this.locks.get(mailboxId) ?? Promise.resolve();
+        const runViaLock = async () => fn();
+        const run = prev.then(() => {
+          const navLocks = globalThis.navigator?.locks;
+          if (this.persistPrefix && navLocks && typeof navLocks.request === "function") {
+            return navLocks.request(`${this.persistPrefix}:lock:${mailboxId}`, runViaLock);
+          }
+          return runViaLock();
+        });
+        const tail = run.then(
+          () => void 0,
+          () => void 0
         );
+        this.locks.set(mailboxId, tail);
+        try {
+          return await run;
+        } finally {
+          if (this.locks.get(mailboxId) === tail) {
+            this.locks.delete(mailboxId);
+          }
+        }
       }
-      const nextFence = this.nextFenceToken(params.mailboxId);
-      const fenced = {
-        ...existing,
-        fenceToken: nextFence,
-        writerId: params.writerId,
-        candidateRecordBase64: void 0,
-        signedDependencies: void 0,
-        prev: void 0,
-        envelopeId: void 0,
-        envelopeDigest: void 0,
-        envelopeJson: void 0,
-        outcomeUnknown: false,
-        state: "reserved",
-        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      return this.saveReservation(fenced);
-    });
-  }
-  async commitCheckpointAndRelease(params) {
-    return this.runLocked(params.mailboxId, async () => {
-      const existing = await this.loadReservation(params.mailboxId);
-      if (!existing || existing.reservationId !== params.reservationId) {
-        throw new Error(`refused ERR_RESERVATION_MISMATCH: cannot commit released or foreign reservation`);
+      async loadReservation(mailboxId) {
+        const mem = this.reservations.get(mailboxId);
+        if (mem) return mem;
+        const raw = this.storageGet(`res:${mailboxId}`);
+        if (!raw) return null;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed?.schema === "verdant/mailbox-head-reservation/1") {
+            this.reservations.set(mailboxId, parsed);
+            return parsed;
+          }
+        } catch {
+        }
+        return null;
       }
-      if (existing.fenceToken !== params.fenceToken) {
-        throw new Error(
-          `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.fenceToken}, active fence ${existing.fenceToken}`
+      async saveReservation(reservation, opts) {
+        const existing = await this.loadReservation(reservation.mailboxId);
+        if (opts?.expectedFenceToken !== void 0 && existing && existing.fenceToken !== opts.expectedFenceToken) {
+          throw new Error(
+            `refused ERR_STALE_FENCE_TOKEN: expected fence ${opts.expectedFenceToken}, active fence ${existing.fenceToken}`
+          );
+        }
+        const maxKnownFence = Math.max(
+          this.highestFences.get(reservation.mailboxId) ?? 0,
+          Number(this.storageGet(`fence:${reservation.mailboxId}`) ?? "0") || 0
         );
+        if (opts?.expectedFenceToken !== void 0 && opts.expectedFenceToken < maxKnownFence) {
+          throw new Error(
+            `refused ERR_STALE_FENCE_TOKEN: fence ${opts.expectedFenceToken} superseded by ${maxKnownFence}`
+          );
+        }
+        this.highestFences.set(reservation.mailboxId, Math.max(maxKnownFence, reservation.fenceToken));
+        this.storageSet(`fence:${reservation.mailboxId}`, String(Math.max(maxKnownFence, reservation.fenceToken)));
+        const next = { ...reservation, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        this.reservations.set(reservation.mailboxId, next);
+        this.storageSet(`res:${reservation.mailboxId}`, JSON.stringify(next));
+        return next;
       }
-      const prevCp = await this.loadCheckpoint(params.mailboxId);
-      const nextCp = {
-        schema: "verdant/mailbox-checkpoint/1",
-        mailboxId: params.mailboxId,
-        sequence: Math.max(prevCp?.sequence ?? 0, params.sequence),
-        fenceToken: params.fenceToken,
-        envelopeId: params.envelopeId,
-        digest: params.digest,
-        envelopeJson: params.envelopeJson,
-        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      await this.saveCheckpoint(nextCp);
-      this.reservations.delete(params.mailboxId);
-      this.storageRemove(`res:${params.mailboxId}`);
-      return nextCp;
-    });
+      async acquireReservation(params) {
+        return this.runLocked(params.mailboxId, async () => {
+          const existing = await this.loadReservation(params.mailboxId);
+          if (existing) {
+            if (existing.eventId !== params.eventId) {
+              return { status: "other-reserved", reservation: existing };
+            }
+            return { status: "resumed", reservation: existing };
+          }
+          const checkpoint = await this.loadCheckpoint(params.mailboxId);
+          const fenceToken = this.nextFenceToken(params.mailboxId);
+          const created = {
+            schema: "verdant/mailbox-head-reservation/1",
+            mailboxId: params.mailboxId,
+            reservationId: `rsv-${fenceToken}-${params.eventId.slice(0, 16)}`,
+            fenceToken,
+            writerId: params.writerId,
+            eventId: params.eventId,
+            ...params.threadId ? { threadId: params.threadId } : {},
+            ...params.originalAudience ? { originalAudience: [...params.originalAudience] } : {},
+            ...params.destinationKeyId ? { destinationKeyId: params.destinationKeyId } : {},
+            verifiedParentSeq: checkpoint?.sequence ?? 0,
+            ...checkpoint?.envelopeId ? { verifiedParentEnvelopeId: checkpoint.envelopeId } : {},
+            ...checkpoint?.digest ? { verifiedParentEnvelopeDigest: checkpoint.digest } : {},
+            ...checkpoint?.envelopeJson ? { verifiedParentEnvelopeJson: checkpoint.envelopeJson } : {},
+            nextSequence: (checkpoint?.sequence ?? 0) + 1,
+            state: "reserved",
+            outcomeUnknown: false,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          await this.saveReservation(created);
+          return { status: "acquired", reservation: created };
+        });
+      }
+      async fenceReservation(params) {
+        return this.runLocked(params.mailboxId, async () => {
+          const existing = await this.loadReservation(params.mailboxId);
+          if (!existing) {
+            throw new Error(`refused ERR_RESERVATION_MISSING: no active reservation for ${params.mailboxId}`);
+          }
+          if (existing.eventId !== params.eventId) {
+            throw new Error(`refused ERR_OTHER_EVENT_RESERVED: mailbox reserved by ${existing.eventId}`);
+          }
+          if (existing.fenceToken !== params.expectedFenceToken) {
+            throw new Error(
+              `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.expectedFenceToken}, active fence ${existing.fenceToken}`
+            );
+          }
+          const nextFence = this.nextFenceToken(params.mailboxId);
+          const fenced = {
+            ...existing,
+            fenceToken: nextFence,
+            writerId: params.writerId,
+            candidateRecordBase64: void 0,
+            signedDependencies: void 0,
+            prev: void 0,
+            envelopeId: void 0,
+            envelopeDigest: void 0,
+            envelopeJson: void 0,
+            outcomeUnknown: false,
+            state: "reserved",
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          return this.saveReservation(fenced);
+        });
+      }
+      async commitCheckpointAndRelease(params) {
+        return this.runLocked(params.mailboxId, async () => {
+          const existing = await this.loadReservation(params.mailboxId);
+          if (!existing || existing.reservationId !== params.reservationId) {
+            throw new Error(`refused ERR_RESERVATION_MISMATCH: cannot commit released or foreign reservation`);
+          }
+          if (existing.fenceToken !== params.fenceToken) {
+            throw new Error(
+              `refused ERR_STALE_FENCE_TOKEN: expected fence ${params.fenceToken}, active fence ${existing.fenceToken}`
+            );
+          }
+          const prevCp = await this.loadCheckpoint(params.mailboxId);
+          const nextCp = {
+            schema: "verdant/mailbox-checkpoint/1",
+            mailboxId: params.mailboxId,
+            sequence: Math.max(prevCp?.sequence ?? 0, params.sequence),
+            fenceToken: params.fenceToken,
+            envelopeId: params.envelopeId,
+            digest: params.digest,
+            envelopeJson: params.envelopeJson,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          await this.saveCheckpoint(nextCp);
+          this.reservations.delete(params.mailboxId);
+          this.storageRemove(`res:${params.mailboxId}`);
+          return nextCp;
+        });
+      }
+      async loadCheckpoint(mailboxId) {
+        const mem = this.checkpoints.get(mailboxId);
+        if (mem) return mem;
+        const raw = this.storageGet(`cp:${mailboxId}`);
+        if (!raw) return null;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed?.schema === "verdant/mailbox-checkpoint/1") {
+            this.checkpoints.set(mailboxId, parsed);
+            return parsed;
+          }
+        } catch {
+        }
+        return null;
+      }
+      async saveCheckpoint(checkpoint) {
+        const prev = await this.loadCheckpoint(checkpoint.mailboxId);
+        if (prev && prev.sequence > checkpoint.sequence) return;
+        this.checkpoints.set(checkpoint.mailboxId, checkpoint);
+        this.storageSet(`cp:${checkpoint.mailboxId}`, JSON.stringify(checkpoint));
+      }
+      async waitForActiveTurn(mailboxId) {
+        const active = this.activeTurns.get(mailboxId);
+        if (!active) return false;
+        await active.promise;
+        return true;
+      }
+      beginActiveTurn(mailboxId) {
+        let resolveFn = () => {
+        };
+        const promise = new Promise((res) => {
+          resolveFn = res;
+        });
+        const entry = { promise, resolve: resolveFn };
+        this.activeTurns.set(mailboxId, entry);
+        return () => {
+          if (this.activeTurns.get(mailboxId) === entry) {
+            this.activeTurns.delete(mailboxId);
+          }
+          resolveFn();
+        };
+      }
+    };
+    DEFAULT_BROWSER_MAILBOX_RESERVATION_STORE = new MemoryMailboxReservationStore("verdant:mbx:v1");
   }
-  async loadCheckpoint(mailboxId) {
-    const mem = this.checkpoints.get(mailboxId);
-    if (mem) return mem;
-    const raw = this.storageGet(`cp:${mailboxId}`);
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed?.schema === "verdant/mailbox-checkpoint/1") {
-        this.checkpoints.set(mailboxId, parsed);
-        return parsed;
-      }
-    } catch {
-    }
+});
+
+// src/engine/verdantEncryptedChat.ts
+async function sealChatPayload(params) {
+  const entries = Object.entries(params.recipientHpkeKeys).filter(
+    ([id, pk]) => id.startsWith("prism:") && typeof pk === "string" && pk.length > 0
+  );
+  if (entries.length === 0) {
+    throw new Error("refused ERR_NO_RECIPIENT_KEYS: at least one recipient HPKE public key is required");
+  }
+  const plaintext = te4.encode(JSON.stringify(params.innerPayload));
+  const recipients = {};
+  for (const [prismId, pkB64u] of entries) {
+    const pkBytes = unb64u2(pkB64u);
+    const { enc: enc3, ct } = await sealOffer(pkBytes, plaintext);
+    recipients[prismId] = {
+      enc: b64u(enc3),
+      ct: b64u(ct)
+    };
+  }
+  return {
+    type: ENCRYPTED_CHAT_SCHEMA,
+    schema: ENCRYPTED_CHAT_SCHEMA,
+    suite: HPKE_SUITE_ID,
+    threadId: params.threadId,
+    senderPrismId: params.senderPrismId,
+    at: params.at ?? (/* @__PURE__ */ new Date()).toISOString(),
+    recipients
+  };
+}
+async function openChatPayload(params) {
+  if (!params.sealed || params.sealed.schema !== ENCRYPTED_CHAT_SCHEMA || !params.sealed.recipients) {
     return null;
   }
-  async saveCheckpoint(checkpoint) {
-    const prev = await this.loadCheckpoint(checkpoint.mailboxId);
-    if (prev && prev.sequence > checkpoint.sequence) return;
-    this.checkpoints.set(checkpoint.mailboxId, checkpoint);
-    this.storageSet(`cp:${checkpoint.mailboxId}`, JSON.stringify(checkpoint));
+  const matchId = params.recipientPrismIds.find(
+    (id) => Object.prototype.hasOwnProperty.call(params.sealed.recipients, id)
+  );
+  if (!matchId) return null;
+  const box = params.sealed.recipients[matchId];
+  if (!box?.enc || !box?.ct || !params.hpkePrivateJwk?.d) return null;
+  const sk = await x25519Private(unb64u2(params.hpkePrivateJwk.d));
+  const pt = await openOffer(sk, unb64u2(box.enc), unb64u2(box.ct));
+  return JSON.parse(td2.decode(pt));
+}
+var ENCRYPTED_CHAT_SCHEMA, SUBSTRATE_PROFILE_SCHEMA, HPKE_SUITE_ID, te4, td2;
+var init_verdantEncryptedChat = __esm({
+  "src/engine/verdantEncryptedChat.ts"() {
+    init_push_engine();
+    ENCRYPTED_CHAT_SCHEMA = "verdant/encrypted-chat/1";
+    SUBSTRATE_PROFILE_SCHEMA = "verdant/substrate-profile/1";
+    HPKE_SUITE_ID = "DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305";
+    te4 = new TextEncoder();
+    td2 = new TextDecoder();
   }
-  async waitForActiveTurn(mailboxId) {
-    const active = this.activeTurns.get(mailboxId);
-    if (!active) return false;
-    await active.promise;
-    return true;
+});
+
+// src/engine/verdantDurablePushRoutes.ts
+var init_verdantDurablePushRoutes = __esm({
+  "src/engine/verdantDurablePushRoutes.ts"() {
+    init_verdantEncryptedChat();
   }
-  beginActiveTurn(mailboxId) {
-    let resolveFn = () => {
-    };
-    const promise = new Promise((res) => {
-      resolveFn = res;
-    });
-    const entry = { promise, resolve: resolveFn };
-    this.activeTurns.set(mailboxId, entry);
-    return () => {
-      if (this.activeTurns.get(mailboxId) === entry) {
-        this.activeTurns.delete(mailboxId);
+});
+
+// src/generated/studio/push-flow.mjs
+var init_push_flow = __esm({
+  "src/generated/studio/push-flow.mjs"() {
+  }
+});
+
+// src/engine/verdantPushClient.ts
+async function sha256HexBytes2(bytes) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) throw new Error("refused ERR_CRYPTO_UNAVAILABLE: SubtleCrypto missing");
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const digest = new Uint8Array(await subtle2.digest("SHA-256", buf));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function createSignedDirectDeliveryReceipt(params) {
+  if (!params.recipientIdentity.privateKeyJwk) {
+    throw new Error("refused ERR_RECEIPT_KEY_MISSING: recipient privateKeyJwk required");
+  }
+  const body = {
+    schema: DIRECT_DELIVERY_RECEIPT_SCHEMA,
+    eventId: params.eventId,
+    threadId: params.threadId,
+    recipientPrismId: params.recipientIdentity.prismId,
+    sealedHash: params.sealedHash,
+    issuedAt: params.issuedAt ?? (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const key = await globalThis.crypto.subtle.importKey(
+    "jwk",
+    { ...params.recipientIdentity.privateKeyJwk, key_ops: ["sign"], ext: true },
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const sig = new Uint8Array(
+    await globalThis.crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      te5.encode(canonicalJson(body))
+    )
+  );
+  const signatureHex = Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
+  return {
+    ...body,
+    signatureHex,
+    publicKeyJwk: params.recipientIdentity.publicKeyJwk
+  };
+}
+async function verifyDirectDeliveryReceipt(receipt2, expected) {
+  if (!receipt2 || typeof receipt2 !== "object") {
+    return { ok: false, reason: "invalid receipt payload" };
+  }
+  if (receipt2.schema !== DIRECT_DELIVERY_RECEIPT_SCHEMA) {
+    return { ok: false, reason: "schema mismatch" };
+  }
+  if (!expected.originalAudience.includes(expected.recipientPrismId)) {
+    return { ok: false, reason: "recipient outside original audience" };
+  }
+  if (receipt2.eventId !== expected.eventId) {
+    return { ok: false, reason: "eventId mismatch" };
+  }
+  if (receipt2.threadId !== expected.threadId) {
+    return { ok: false, reason: "threadId mismatch" };
+  }
+  if (receipt2.recipientPrismId !== expected.recipientPrismId) {
+    return { ok: false, reason: "recipientPrismId mismatch" };
+  }
+  if (receipt2.sealedHash !== expected.sealedHash) {
+    return { ok: false, reason: "sealedHash mismatch" };
+  }
+  if (!prismIdMatchesP256KeySync(receipt2.recipientPrismId, receipt2.publicKeyJwk)) {
+    return { ok: false, reason: "receipt publicKeyJwk does not match recipientPrismId" };
+  }
+  if (expected.expectedPublicKeyJwk && (expected.expectedPublicKeyJwk.x !== receipt2.publicKeyJwk.x || expected.expectedPublicKeyJwk.y !== receipt2.publicKeyJwk.y)) {
+    return { ok: false, reason: "receipt signing key does not match pinned recipient key" };
+  }
+  if (typeof receipt2.signatureHex !== "string" || !/^[0-9a-f]+$/i.test(receipt2.signatureHex) || receipt2.signatureHex.length % 2 !== 0) {
+    return { ok: false, reason: "malformed receipt signatureHex" };
+  }
+  const body = {
+    schema: receipt2.schema,
+    eventId: receipt2.eventId,
+    threadId: receipt2.threadId,
+    recipientPrismId: receipt2.recipientPrismId,
+    sealedHash: receipt2.sealedHash,
+    issuedAt: receipt2.issuedAt
+  };
+  try {
+    const verifyKey = await globalThis.crypto.subtle.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: receipt2.publicKeyJwk.x, y: receipt2.publicKeyJwk.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = new Uint8Array(
+      receipt2.signatureHex.match(/../g).map((h) => parseInt(h, 16))
+    );
+    const valid = await globalThis.crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      verifyKey,
+      sigBytes,
+      te5.encode(canonicalJson(body))
+    );
+    return valid ? { ok: true } : { ok: false, reason: "invalid ECDSA signature" };
+  } catch {
+    return { ok: false, reason: "receipt signature verification threw" };
+  }
+}
+function directClaimKey(eventId, recipientPrismId) {
+  return `${eventId}::${recipientPrismId}`;
+}
+var DIRECT_DELIVERY_RECEIPT_SCHEMA, DIRECT_PUSH_BLOCK_SCHEMA, DEFAULT_DIRECT_CLAIM_LEASE_MS, DEFAULT_DIRECT_RECEIPT_WAIT_MS, te5, MemoryDirectRecipientClaimStore, DEFAULT_BROWSER_DIRECT_CLAIM_STORE;
+var init_verdantPushClient = __esm({
+  "src/engine/verdantPushClient.ts"() {
+    init_push_engine();
+    init_push_flow();
+    init_history_identity();
+    init_verdantAccessControl();
+    init_verdantGatewayRegistry();
+    init_studioGeneratorCatalog();
+    DIRECT_DELIVERY_RECEIPT_SCHEMA = "verdant/direct-receipt/1";
+    DIRECT_PUSH_BLOCK_SCHEMA = "verdant/direct-push-block/1";
+    DEFAULT_DIRECT_CLAIM_LEASE_MS = 4e3;
+    DEFAULT_DIRECT_RECEIPT_WAIT_MS = 1e4;
+    te5 = new TextEncoder();
+    MemoryDirectRecipientClaimStore = class {
+      constructor(persistPrefix) {
+        this.persistPrefix = persistPrefix;
+        this.locks = /* @__PURE__ */ new Map();
+        this.claims = /* @__PURE__ */ new Map();
       }
-      resolveFn();
+      storageGet(key) {
+        if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return null;
+        try {
+          return window.localStorage.getItem(`${this.persistPrefix}:${key}`);
+        } catch {
+          return null;
+        }
+      }
+      storageSet(key, value) {
+        if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
+        try {
+          window.localStorage.setItem(`${this.persistPrefix}:${key}`, value);
+        } catch {
+        }
+      }
+      async runClaimLocked(eventId, recipientPrismId, fn) {
+        const key = directClaimKey(eventId, recipientPrismId);
+        const prev = this.locks.get(key) ?? Promise.resolve();
+        const nextRun = prev.then(fn, fn);
+        const tail = nextRun.then(
+          () => void 0,
+          () => void 0
+        );
+        this.locks.set(key, tail);
+        try {
+          return await nextRun;
+        } finally {
+          if (this.locks.get(key) === tail) {
+            this.locks.delete(key);
+          }
+        }
+      }
+      async loadClaim(eventId, recipientPrismId) {
+        const key = directClaimKey(eventId, recipientPrismId);
+        const mem = this.claims.get(key);
+        if (mem) return mem;
+        const raw = this.storageGet(key);
+        if (!raw) return null;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed?.schema === "verdant/direct-claim/1") {
+            this.claims.set(key, parsed);
+            return parsed;
+          }
+        } catch {
+        }
+        return null;
+      }
+      async saveClaim(state) {
+        const key = directClaimKey(state.eventId, state.recipientPrismId);
+        this.claims.set(key, state);
+        this.storageSet(key, JSON.stringify(state));
+      }
+      async claimRecipient(params) {
+        return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+          const nowMs = params.nowMs ?? Date.now();
+          const leaseMs = params.leaseMs ?? DEFAULT_DIRECT_CLAIM_LEASE_MS;
+          const existing = await this.loadClaim(params.eventId, params.recipientPrismId) ?? {
+            schema: "verdant/direct-claim/1",
+            eventId: params.eventId,
+            recipientPrismId: params.recipientPrismId,
+            threadId: params.threadId,
+            originalAudience: [...params.originalAudience],
+            sealedHash: params.sealedHash,
+            token: 0,
+            owner: null,
+            leaseUntilMs: 0,
+            transportAckCount: 0,
+            waitUntilMs: 0,
+            verifiedReceipt: null,
+            updatedAt: new Date(nowMs).toISOString()
+          };
+          const outsideOriginalAudience = !params.originalAudience.includes(params.recipientPrismId);
+          const directClaimHeldElsewhere = existing.leaseUntilMs > nowMs && existing.owner !== null && existing.owner !== params.owner;
+          const transportAccepted = existing.transportAckCount > 0;
+          const receiptWaitActive = transportAccepted && existing.waitUntilMs > nowMs;
+          const decision = evaluateGatewayDirectRecipientDecision({
+            scopeDenied: params.facts.scopeDenied,
+            audienceChanged: params.facts.audienceChanged,
+            outsideOriginalAudience,
+            verifiedReceipt: Boolean(existing.verifiedReceipt),
+            directClaimHeldElsewhere,
+            transportAccepted,
+            receiptWaitActive,
+            routeAuthorized: params.facts.routeAuthorized,
+            routeCapable: params.facts.routeCapable,
+            routeReachable: params.facts.routeReachable,
+            cooldownElapsed: params.facts.cooldownElapsed
+          });
+          if (decision !== "claimDirectRecipient") {
+            return { action: decision, state: existing };
+          }
+          const nextToken = existing.token + 1;
+          const updated = {
+            ...existing,
+            token: nextToken,
+            owner: params.owner,
+            leaseUntilMs: nowMs + leaseMs,
+            updatedAt: new Date(nowMs).toISOString()
+          };
+          await this.saveClaim(updated);
+          return { action: "claimDirectRecipient", token: nextToken, state: updated };
+        });
+      }
+      async dispatchWithClaim(params) {
+        const preCheck = await this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+          const nowMs = params.nowMs ?? Date.now();
+          const row = await this.loadClaim(params.eventId, params.recipientPrismId);
+          if (!row) return { stop: true, action: "keepPending", row: null };
+          const outsideOriginalAudience = !row.originalAudience.includes(params.recipientPrismId);
+          const directClaimHeldElsewhere = row.leaseUntilMs > nowMs && row.owner !== null && row.owner !== params.owner;
+          const transportAccepted = row.transportAckCount > 0;
+          const receiptWaitActive = transportAccepted && row.waitUntilMs > nowMs;
+          const decision = evaluateGatewayDirectRecipientDecision({
+            scopeDenied: params.facts.scopeDenied,
+            audienceChanged: params.facts.audienceChanged,
+            outsideOriginalAudience,
+            verifiedReceipt: Boolean(row.verifiedReceipt),
+            directClaimHeldElsewhere,
+            transportAccepted,
+            receiptWaitActive,
+            routeAuthorized: params.facts.routeAuthorized,
+            routeCapable: params.facts.routeCapable,
+            routeReachable: params.facts.routeReachable,
+            cooldownElapsed: params.facts.cooldownElapsed
+          });
+          if (decision !== "claimDirectRecipient") {
+            return { stop: true, action: decision, row };
+          }
+          if (row.owner !== params.owner || row.token !== params.token || row.leaseUntilMs <= nowMs) {
+            return { stop: true, action: "fenced", row };
+          }
+          return { stop: false, row };
+        });
+        if (preCheck.stop) {
+          return { action: preCheck.action, state: preCheck.row };
+        }
+        const tx = await params.sendFn();
+        return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+          const nowMs = params.nowMs ?? Date.now();
+          const row = await this.loadClaim(params.eventId, params.recipientPrismId);
+          if (!row || row.owner !== params.owner || row.token !== params.token) {
+            return { action: "fenced", result: tx.result, state: row };
+          }
+          if (tx.transportAccepted || tx.delivered) {
+            const waitMs = params.receiptWaitMs ?? DEFAULT_DIRECT_RECEIPT_WAIT_MS;
+            let nextReceipt = row.verifiedReceipt;
+            if (tx.receipt) {
+              const v = await verifyDirectDeliveryReceipt(tx.receipt, {
+                eventId: row.eventId,
+                threadId: row.threadId,
+                recipientPrismId: row.recipientPrismId,
+                originalAudience: row.originalAudience,
+                sealedHash: row.sealedHash
+              });
+              if (v.ok) nextReceipt = tx.receipt;
+            }
+            const directDeliveredOnly = Boolean(tx.delivered && !tx.transportAccepted);
+            const settledNow = Boolean(nextReceipt || directDeliveredOnly);
+            const updated = {
+              ...row,
+              transportAckCount: row.transportAckCount + 1,
+              waitUntilMs: settledNow ? 0 : nowMs + waitMs,
+              leaseUntilMs: 0,
+              owner: null,
+              verifiedReceipt: nextReceipt,
+              updatedAt: new Date(nowMs).toISOString()
+            };
+            await this.saveClaim(updated);
+            return {
+              action: settledNow ? "settled" : "transportAccepted",
+              result: tx.result,
+              state: updated
+            };
+          }
+          const released = {
+            ...row,
+            leaseUntilMs: 0,
+            owner: null,
+            updatedAt: new Date(nowMs).toISOString()
+          };
+          await this.saveClaim(released);
+          return { action: "keepPending", result: tx.result, state: released };
+        });
+      }
+      async settleVerifiedReceipt(params) {
+        const verified = await verifyDirectDeliveryReceipt(params.receipt, {
+          eventId: params.eventId,
+          threadId: params.threadId,
+          recipientPrismId: params.recipientPrismId,
+          originalAudience: params.originalAudience,
+          sealedHash: params.sealedHash,
+          expectedPublicKeyJwk: params.expectedPublicKeyJwk
+        });
+        if (!verified.ok) return "refused";
+        return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
+          const existing = await this.loadClaim(params.eventId, params.recipientPrismId);
+          if (existing?.verifiedReceipt) {
+            return "duplicate";
+          }
+          const next = {
+            schema: "verdant/direct-claim/1",
+            eventId: params.eventId,
+            recipientPrismId: params.recipientPrismId,
+            threadId: params.threadId,
+            originalAudience: [...params.originalAudience],
+            sealedHash: params.sealedHash,
+            token: existing?.token ?? 0,
+            owner: null,
+            leaseUntilMs: 0,
+            transportAckCount: existing?.transportAckCount ?? 0,
+            waitUntilMs: 0,
+            verifiedReceipt: params.receipt,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          await this.saveClaim(next);
+          return "recorded";
+        });
+      }
+    };
+    DEFAULT_BROWSER_DIRECT_CLAIM_STORE = new MemoryDirectRecipientClaimStore("verdant:direct-claim:v1");
+  }
+});
+
+// src/engine/verdantBrowserPushInbox.ts
+var init_verdantBrowserPushInbox = __esm({
+  "src/engine/verdantBrowserPushInbox.ts"() {
+    init_verdantPushClient();
+  }
+});
+
+// src/engine/verdantStewardship.ts
+function stewardsOf(grants, context, at) {
+  return [...new Set(grants.filter((g2) => g2.context === context && Date.parse(g2.at) <= at && live(g2, at)).map((g2) => g2.subject))];
+}
+function mayAct(grants, subject, context, action, at) {
+  const held = grants.filter((g2) => g2.subject === subject && g2.context === context && live(g2, at) && Date.parse(g2.at) <= at);
+  if (held.length === 0) return { ok: false, reason: `ERR_NOT_STEWARD: ${subject} holds no grant for context ${context}` };
+  if (!held.some((g2) => g2.actions.includes(action))) return { ok: false, reason: `ERR_ACTION_SCOPE: ${action} is outside ${subject}'s grant for ${context}` };
+  return { ok: true };
+}
+function admitEnrollment(params) {
+  const { request, policy } = params;
+  const now = Date.parse(params.at);
+  const ctx = request.context;
+  const quorum = policy.admissionQuorum[ctx];
+  if (!Number.isInteger(quorum) || quorum < 1) return { ok: false, reason: `ERR_NO_DECLARED_QUORUM: context ${ctx} has no declared admission quorum` };
+  const signers = [...new Set(params.signers)];
+  if (signers.includes(request.applicant)) return { ok: false, reason: "ERR_SELF_ADMISSION: an applicant cannot sign their own admission" };
+  const current = stewardsOf(params.grants, ctx, now);
+  const authorized = current.length > 0 ? signers.filter((s) => mayAct(params.grants, s, ctx, "maintain", now).ok) : signers.filter((s) => (policy.bootstrapSigners[ctx] ?? []).includes(s));
+  if (authorized.length < signers.length) {
+    return { ok: false, reason: `ERR_SIGNER_SCOPE: a signer is not authorized to admit stewards for ${ctx}` };
+  }
+  if (authorized.length < quorum) return { ok: false, reason: `ERR_QUORUM: ${authorized.length} of ${quorum} required signers for ${ctx}` };
+  return {
+    ok: true,
+    grant: {
+      schema: STEWARD_GRANT_SCHEMA,
+      id: params.id,
+      subject: request.applicant,
+      context: ctx,
+      actions: [...new Set(params.actions)],
+      grantedBy: authorized,
+      enrollment: request.id,
+      at: params.at
+    }
+  };
+}
+function bootstrapGrant(policy, context, subject, actions, at, id) {
+  if (!(policy.bootstrapSigners[context] ?? []).includes(subject)) {
+    throw new Error(`ERR_NOT_BOOTSTRAP_SIGNER: ${subject} is not a recorded bootstrap signer for ${context}`);
+  }
+  if (context === "*" || context.includes("*")) throw new Error("ERR_WILDCARD_CONTEXT");
+  return { schema: STEWARD_GRANT_SCHEMA, id, subject, context, actions: [...new Set(actions)], grantedBy: [subject], enrollment: null, at };
+}
+function isStewardGovernanceEvent(ev) {
+  const schema = ev.data?.schema;
+  return typeof schema === "string" && GOVERNANCE_EVENT_SCHEMAS.has(schema);
+}
+function signedByKeys(keys2) {
+  return (e) => keys2.some((k) => k.publicKeyXY[0] === e.publicKeyJwk?.x && k.publicKeyXY[1] === e.publicKeyJwk?.y);
+}
+function foldStewardship(events, isTrustedRoot) {
+  const ordered = [...events].sort((a, b) => a.at === b.at ? a.id < b.id ? -1 : 1 : a.at < b.at ? -1 : 1);
+  const grants = [];
+  const thresholds = {};
+  const bootstrapSigners = {};
+  const enrollments = /* @__PURE__ */ new Map();
+  const pending = /* @__PURE__ */ new Map();
+  const refusals = [];
+  for (const e of ordered) {
+    const d = e.data && typeof e.data === "object" ? e.data : {};
+    const at = Date.parse(e.at);
+    if (d.schema === STEWARD_BOOTSTRAP_SCHEMA) {
+      const contexts = Array.isArray(d.contexts) ? d.contexts.filter((c) => typeof c === "string" && !!c && !c.includes("*")) : [];
+      if (!isTrustedRoot(e)) {
+        refusals.push(`${e.id}: bootstrap by an untrusted signer`);
+        continue;
+      }
+      for (const ctx of contexts) {
+        if (stewardsOf(grants, ctx, at).length > 0) {
+          refusals.push(`${e.id}: ${ctx} already has stewards`);
+          continue;
+        }
+        (bootstrapSigners[ctx] ??= []).push(e.senderPrismId);
+        grants.push(bootstrapGrant({ bootstrapSigners, admissionQuorum: {} }, ctx, e.senderPrismId, ["maintain", "publish", "curate", "moderate"], e.at, `${e.id}:${ctx}`));
+      }
+    } else if (d.schema === STEWARD_THRESHOLD_SCHEMA) {
+      const ctx = typeof d.context === "string" ? d.context : "";
+      const t = Number(d.threshold);
+      if (!mayAct(grants, e.senderPrismId, ctx, "maintain", at).ok) {
+        refusals.push(`${e.id}: threshold by a non-steward of ${ctx}`);
+        continue;
+      }
+      if (!Number.isInteger(t) || t < 1) {
+        refusals.push(`${e.id}: threshold must be a whole number of at least 1`);
+        continue;
+      }
+      thresholds[ctx] = t;
+    } else if (d.schema === STEWARD_ENROLLMENT_SCHEMA) {
+      if (d.applicant !== e.senderPrismId) {
+        refusals.push(`${e.id}: enrollment for someone else`);
+        continue;
+      }
+      enrollments.set(e.id, { schema: STEWARD_ENROLLMENT_SCHEMA, id: e.id, applicant: e.senderPrismId, context: String(d.context ?? ""), work: String(d.work ?? ""), evidence: Array.isArray(d.evidence) ? d.evidence.map(String) : [], at: e.at });
+    } else if (d.schema === STEWARD_GRANT_SCHEMA) {
+      const req = enrollments.get(String(d.enrollment ?? ""));
+      if (!req) {
+        refusals.push(`${e.id}: admission names no enrollment`);
+        continue;
+      }
+      if (grants.some((g2) => g2.enrollment === req.id)) continue;
+      const actions = (Array.isArray(d.actions) ? d.actions : []).filter((a) => ["maintain", "publish", "curate", "moderate"].includes(String(a))).sort();
+      const pend = pending.get(req.id) ?? { signers: [], actions };
+      if (pend.actions.join(",") !== actions.join(",")) {
+        refusals.push(`${e.id}: admission names different actions`);
+        continue;
+      }
+      if (!mayAct(grants, e.senderPrismId, req.context, "maintain", at).ok) {
+        refusals.push(`${e.id}: admission by a non-steward of ${req.context}`);
+        continue;
+      }
+      if (!pend.signers.includes(e.senderPrismId)) pend.signers.push(e.senderPrismId);
+      pending.set(req.id, pend);
+      const res = admitEnrollment({ request: req, signers: pend.signers, actions, grants, policy: { bootstrapSigners, admissionQuorum: thresholds }, at: e.at, id: e.id });
+      if (res.ok) grants.push(res.grant);
+      else if (!/ERR_QUORUM/.test(res.reason)) refusals.push(`${e.id}: ${res.reason}`);
+    }
+  }
+  return { grants, thresholds, enrollments: [...enrollments.values()], refusals };
+}
+var STEWARD_ENROLLMENT_SCHEMA, STEWARD_GRANT_SCHEMA, PART_SEAL_SCHEMA, live, STEWARD_THRESHOLD_SCHEMA, STEWARD_BOOTSTRAP_SCHEMA, GOVERNANCE_EVENT_SCHEMAS;
+var init_verdantStewardship = __esm({
+  "src/engine/verdantStewardship.ts"() {
+    STEWARD_ENROLLMENT_SCHEMA = "verdant-ui/steward-enrollment/1";
+    STEWARD_GRANT_SCHEMA = "verdant-ui/steward-grant/1";
+    PART_SEAL_SCHEMA = "verdant-ui/part-seal/1";
+    live = (g2, at) => !g2.revokedAt || Date.parse(g2.revokedAt) > at;
+    STEWARD_THRESHOLD_SCHEMA = "verdant-ui/steward-threshold/1";
+    STEWARD_BOOTSTRAP_SCHEMA = "verdant-ui/steward-bootstrap/1";
+    GOVERNANCE_EVENT_SCHEMAS = /* @__PURE__ */ new Set([
+      STEWARD_BOOTSTRAP_SCHEMA,
+      STEWARD_ENROLLMENT_SCHEMA,
+      STEWARD_GRANT_SCHEMA,
+      STEWARD_THRESHOLD_SCHEMA,
+      PART_SEAL_SCHEMA
+    ]);
+  }
+});
+
+// src/engine/contactReturnAckOutbox.ts
+var init_contactReturnAckOutbox = __esm({
+  "src/engine/contactReturnAckOutbox.ts"() {
+  }
+});
+
+// src/engine/verdantReleaseDeployer.ts
+var init_verdantReleaseDeployer = __esm({
+  "src/engine/verdantReleaseDeployer.ts"() {
+    init_studioGeneratorCatalog();
+    init_verdantLiveUpdater();
+  }
+});
+
+// src/engine/stitchKernelCustody.ts
+function toHex(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+function bytesEq(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+async function sha256Bytes(bytes) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    throw new Error("refused: WebCrypto SubtleCrypto unavailable for STCH2 verification");
+  }
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return new Uint8Array(await subtle2.digest("SHA-256", bytes));
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Uint8Array(await subtle2.digest("SHA-256", copy));
+}
+async function sha256Hex(bytes) {
+  return toHex(await sha256Bytes(bytes));
+}
+function gf256Mul(aIn, bIn) {
+  let a = aIn & 255;
+  let b = bIn & 255;
+  let p = 0;
+  for (let i = 0; i < 8; i++) {
+    if ((b & 1) !== 0) p ^= a;
+    const carry = (a & 128) !== 0;
+    a = a << 1 & 255;
+    if (carry) a ^= GF256_POLY_LOW;
+    b >>= 1;
+  }
+  return p;
+}
+function gf256Pow(baseIn, expIn) {
+  let base = baseIn & 255;
+  let exp = expIn;
+  let acc = 1;
+  while (exp > 0) {
+    if ((exp & 1) !== 0) acc = gf256Mul(acc, base);
+    base = gf256Mul(base, base);
+    exp >>= 1;
+  }
+  return acc;
+}
+function gf256Inv(a) {
+  const v = a & 255;
+  return v === 0 ? 0 : gf256Pow(v, 254);
+}
+function cauchyParityCoeff(parityRow, dataCol, k) {
+  const x = k + parityRow & 255;
+  return gf256Inv(x ^ dataCol & 255);
+}
+function invertGf256Matrix(matIn) {
+  const k = matIn.length;
+  const mat = matIn.map((row) => row.slice());
+  const inv = Array.from({ length: k }, (_, i) => {
+    const row = new Array(k).fill(0);
+    row[i] = 1;
+    return row;
+  });
+  for (let col = 0; col < k; col++) {
+    let pivot = col;
+    while (pivot < k && mat[pivot][col] === 0) pivot++;
+    if (pivot === k) {
+      throw new Error("refused: singular GF(2^8) Reed-Solomon decoding matrix");
+    }
+    if (pivot !== col) {
+      [mat[col], mat[pivot]] = [mat[pivot], mat[col]];
+      [inv[col], inv[pivot]] = [inv[pivot], inv[col]];
+    }
+    const invDiag = gf256Inv(mat[col][col]);
+    for (let j = 0; j < k; j++) {
+      mat[col][j] = gf256Mul(mat[col][j], invDiag);
+      inv[col][j] = gf256Mul(inv[col][j], invDiag);
+    }
+    for (let row = 0; row < k; row++) {
+      if (row === col) continue;
+      const factor = mat[row][col];
+      if (factor !== 0) {
+        for (let j = 0; j < k; j++) {
+          mat[row][j] ^= gf256Mul(factor, mat[col][j]);
+          inv[row][j] ^= gf256Mul(factor, inv[col][j]);
+        }
+      }
+    }
+  }
+  return inv;
+}
+async function shardStch2KofN(capsuleBytes, k = 4, n = 8) {
+  if (!Number.isInteger(k) || !Number.isInteger(n) || k < 1 || k > 32 || n < k || n > 64) {
+    throw new Error(`refused: invalid STCH2 geometry k=${k} n=${n}`);
+  }
+  const originalByteLen = capsuleBytes.byteLength;
+  if (originalByteLen < 1 || originalByteLen >= 2 ** 32) {
+    throw new Error(`refused: STCH2 capsule length out of range (${originalByteLen})`);
+  }
+  const manifestRoot = await sha256Bytes(capsuleBytes);
+  const manifestRootHex = toHex(manifestRoot);
+  const shardPayloadLen = Math.ceil(originalByteLen / k);
+  const magicBytes = te6.encode(STCH2_MAGIC);
+  const dataPayloads = [];
+  for (let i = 0; i < k; i++) {
+    const buf = new Uint8Array(shardPayloadLen);
+    const start = i * shardPayloadLen;
+    if (start < originalByteLen) {
+      const end = Math.min(originalByteLen, start + shardPayloadLen);
+      buf.set(capsuleBytes.subarray(start, end), 0);
+    }
+    dataPayloads.push(buf);
+  }
+  const shards = [];
+  for (let index = 0; index < n; index++) {
+    let payload;
+    if (index < k) {
+      payload = dataPayloads[index];
+    } else {
+      const parityRow = index - k;
+      payload = new Uint8Array(shardPayloadLen);
+      for (let col = 0; col < k; col++) {
+        const coeff = cauchyParityCoeff(parityRow, col, k);
+        const src = dataPayloads[col];
+        for (let b = 0; b < shardPayloadLen; b++) {
+          payload[b] ^= gf256Mul(coeff, src[b]);
+        }
+      }
+    }
+    const payloadRoot = await sha256Bytes(payload);
+    const rawBytes = new Uint8Array(STCH2_HEADER_BYTES + shardPayloadLen);
+    rawBytes.set(magicBytes, 0);
+    rawBytes[8] = k;
+    rawBytes[9] = n;
+    rawBytes[10] = index;
+    rawBytes[11] = 0;
+    new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength).setUint32(
+      12,
+      originalByteLen,
+      true
+    );
+    rawBytes.set(manifestRoot, 16);
+    rawBytes.set(payloadRoot, 48);
+    rawBytes.set(payload, STCH2_HEADER_BYTES);
+    shards.push({
+      k,
+      n,
+      index,
+      originalByteLen,
+      manifestRootHex,
+      payloadRootHex: toHex(payloadRoot),
+      rawBytes
+    });
+  }
+  return shards;
+}
+async function verifyStch2Shard(rawBytesInput, expectedManifestRootHex = null) {
+  const u8 = rawBytesInput instanceof Uint8Array ? rawBytesInput : new Uint8Array(rawBytesInput);
+  if (u8.byteLength <= STCH2_HEADER_BYTES || td3.decode(u8.subarray(0, 8)) !== STCH2_MAGIC) {
+    throw new Error("refused: invalid STCH2 shard header");
+  }
+  const k = u8[8];
+  const n = u8[9];
+  const index = u8[10];
+  const originalByteLen = new DataView(u8.buffer, u8.byteOffset, u8.byteLength).getUint32(12, true);
+  const manifestRoot = u8.subarray(16, 48);
+  const payloadRoot = u8.subarray(48, 80);
+  const payload = u8.subarray(STCH2_HEADER_BYTES);
+  if (k < 1 || k > 32 || n < k || n > 64 || index >= n) {
+    throw new Error(`refused: invalid STCH2 shard geometry k=${k} n=${n} index=${index}`);
+  }
+  const expectedPayloadLen = Math.ceil(originalByteLen / k);
+  if (originalByteLen < 1 || payload.byteLength !== expectedPayloadLen) {
+    throw new Error(`refused: STCH2 shard ${index} payload length mismatch`);
+  }
+  const digest = await sha256Bytes(payload);
+  if (!bytesEq(digest, payloadRoot)) {
+    throw new Error(`refused: STCH2 shard ${index} payload SHA-256 mismatch`);
+  }
+  const manifestRootHex = toHex(manifestRoot);
+  if (expectedManifestRootHex && manifestRootHex !== expectedManifestRootHex.toLowerCase()) {
+    throw new Error(`refused: STCH2 shard ${index} manifestRoot mismatch`);
+  }
+  return {
+    k,
+    n,
+    index,
+    originalByteLen,
+    manifestRootHex,
+    payloadRootHex: toHex(payloadRoot),
+    rawBytes: u8
+  };
+}
+async function recoverStch2KofN(rawShards, expectedManifestRootHex = null) {
+  if (rawShards.length === 0) {
+    throw new Error("refused: no STCH2 shards supplied for recovery");
+  }
+  const expected = expectedManifestRootHex ? expectedManifestRootHex.toLowerCase() : null;
+  const verified = [];
+  const seenIndices = /* @__PURE__ */ new Set();
+  const skipped = [];
+  let first = null;
+  for (const raw of rawShards) {
+    let s;
+    try {
+      s = await verifyStch2Shard(raw, expected ?? first?.manifestRootHex ?? null);
+    } catch (err) {
+      skipped.push(err instanceof Error ? err.message : String(err));
+      continue;
+    }
+    if (!first) {
+      first = s;
+    } else if (s.k !== first.k || s.n !== first.n || s.originalByteLen !== first.originalByteLen) {
+      skipped.push(`refused: incompatible STCH2 shard ${s.index}`);
+      continue;
+    }
+    if (!seenIndices.has(s.index)) {
+      seenIndices.add(s.index);
+      verified.push(s);
+    }
+  }
+  if (!first || verified.length < first.k) {
+    throw new Error(
+      `refused: insufficient STCH2 shards (${verified.length}/${first?.k ?? 1} required)` + (skipped.length ? `; skipped ${skipped.length}: ${skipped[0]}` : "")
+    );
+  }
+  const chosen = verified.slice(0, first.k);
+  const k = first.k;
+  const payloadLen = chosen[0].rawBytes.byteLength - STCH2_HEADER_BYTES;
+  const encMatrix = chosen.map((s) => {
+    if (s.index < k) {
+      const row = new Array(k).fill(0);
+      row[s.index] = 1;
+      return row;
+    }
+    const parityRow = s.index - k;
+    return Array.from({ length: k }, (_, col) => cauchyParityCoeff(parityRow, col, k));
+  });
+  const decMatrix = invertGf256Matrix(encMatrix);
+  const recovered = new Uint8Array(k * payloadLen);
+  for (let dataIdx = 0; dataIdx < k; dataIdx++) {
+    const destOffset = dataIdx * payloadLen;
+    const decRow = decMatrix[dataIdx];
+    for (let srcIdx = 0; srcIdx < k; srcIdx++) {
+      const coeff = decRow[srcIdx];
+      if (coeff === 0) continue;
+      const srcPayload = chosen[srcIdx].rawBytes.subarray(STCH2_HEADER_BYTES);
+      for (let b = 0; b < payloadLen; b++) {
+        recovered[destOffset + b] ^= gf256Mul(coeff, srcPayload[b]);
+      }
+    }
+  }
+  const capsuleBytes = recovered.subarray(0, first.originalByteLen);
+  const actualHex = await sha256Hex(capsuleBytes);
+  if (actualHex !== first.manifestRootHex) {
+    throw new Error(
+      `refused: recovered STCH2 capsule SHA-256 ${actualHex} != manifestRoot ${first.manifestRootHex}`
+    );
+  }
+  return {
+    capsuleBytes: new Uint8Array(capsuleBytes),
+    manifestRootHex: actualHex,
+    k: first.k,
+    n: first.n
+  };
+}
+function kernelVerificationPassed(v) {
+  return Boolean(
+    v && v.verdict === KERNEL_VERDICT_PASSED && Array.isArray(v.checks) && v.checks.length > 0 && v.checks.every((c) => c.verdict === KERNEL_VERDICT_PASSED)
+  );
+}
+function createSelfVerifiedKernelRecord(params) {
+  const passed = params.checks.length > 0 && params.checks.every((c) => c.verdict === KERNEL_VERDICT_PASSED);
+  return {
+    kappa: params.kappa,
+    genesisKappa: params.genesisKappa ?? params.kappa,
+    parent: params.parent ?? null,
+    verification: {
+      verifier: params.verifier ?? params.kappa,
+      verdict: passed ? KERNEL_VERDICT_PASSED : "failed",
+      checks: params.checks
+    },
+    maintainer: KERNEL_MAINTAINER
+  };
+}
+function createKernelCatalog(initialLineage = []) {
+  const chain2 = [...initialLineage];
+  return {
+    genesis: () => chain2.length > 0 ? chain2[0] : null,
+    head: () => chain2.length > 0 ? chain2[chain2.length - 1] : null,
+    lineage: () => [...chain2],
+    admit(r) {
+      const c = r.kappa;
+      if (r.signature !== void 0 && r.signature !== null) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} carries a key signature, but the kernel is keyless: no key can sign for it, and only the Observer's own verification admits it ${REQ_KERNEL_MAINTAINER}`
+        };
+      }
+      if (r.maintainer !== KERNEL_MAINTAINER) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} names the maintainer ${r.maintainer}, but the kernel's only maintainer is the Verdant Observer ${REQ_KERNEL_MAINTAINER}`
+        };
+      }
+      if (!kernelVerificationPassed(r.verification)) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: the Observer's checks did not pass on kernel ${c}, so it is not admitted`
+        };
+      }
+      const v = r.verification.verifier;
+      if (r.parent === null || r.parent === void 0) {
+        if (chain2.length > 0) {
+          const head2 = chain2[chain2.length - 1];
+          return {
+            ok: false,
+            refused: true,
+            message: `refused: kernel ${c} names no parent, but the kernel's genesis is already made and the current kernel is ${head2}`
+          };
+        }
+        if (v !== c || r.genesisKappa !== c) {
+          return {
+            ok: false,
+            refused: true,
+            message: `refused: the genesis kernel ${c} was verified by ${v}, not by its own Observer`
+          };
+        }
+        chain2.push(c);
+        return {
+          ok: true,
+          refused: false,
+          message: `admitted: kernel ${c} is the kernel's genesis, verified by its own Observer with no key ${REQ_KERNEL_MAINTAINER}`
+        };
+      }
+      const genesis = chain2.length > 0 ? chain2[0] : null;
+      if (!chain2.includes(r.parent) || genesis !== r.genesisKappa) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: the lineage of kernel ${c} does not reach the kernel's genesis (W3C PROV-O wasDerivedFrom)`
+        };
+      }
+      const head = chain2[chain2.length - 1];
+      if (r.parent !== head) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} derives from ${r.parent}, not from the current kernel ${head}`
+        };
+      }
+      if (v !== head) {
+        return {
+          ok: false,
+          refused: true,
+          message: `refused: kernel ${c} was verified by ${v}, not by the Observer of the current kernel ${head}, and no verifier outside the kernel admits a kernel`
+        };
+      }
+      chain2.push(c);
+      return {
+        ok: true,
+        refused: false,
+        message: `admitted: kernel ${c} follows ${head}, verified by the Observer of ${head} with no key ${REQ_KERNEL_MAINTAINER}`
+      };
+    }
+  };
+}
+function parseKernelPin(input) {
+  const pin = typeof input === "string" ? JSON.parse(input) : input;
+  if (pin?.spec !== KERNEL_PIN_SPEC) {
+    throw new Error(`refused: expected ${KERNEL_PIN_SPEC} pin document`);
+  }
+  const name = String(pin.name ?? "");
+  if (!VERDANT_PIN_NAME_RE.test(name)) {
+    throw new Error("refused: pin name must be stitch://verdant/<name>");
+  }
+  const capsuleKappa = String(pin.capsuleKappa ?? "").toLowerCase();
+  if (!HEX64_RE.test(capsuleKappa)) {
+    throw new Error("refused: pin capsuleKappa must be a 64-char SHA-256 hex digest");
+  }
+  const dataShardsK = Number(pin.dataShardsK);
+  const totalShardsN = Number(pin.totalShardsN);
+  const capsuleByteLen = Number(pin.capsuleByteLen);
+  if (!Number.isInteger(dataShardsK) || !Number.isInteger(totalShardsN) || dataShardsK < 1 || dataShardsK > 32 || totalShardsN < dataShardsK || totalShardsN > 64) {
+    throw new Error(`refused: invalid pin geometry k=${dataShardsK} n=${totalShardsN}`);
+  }
+  if (!Number.isInteger(capsuleByteLen) || capsuleByteLen < 1 || capsuleByteLen >= 2 ** 32) {
+    throw new Error("refused: pin capsuleByteLen must be in [1, 2^32 - 1]");
+  }
+  const mirrors = Array.isArray(pin.mirrors) ? pin.mirrors.map(String) : void 0;
+  const shardFiles = Array.isArray(pin.shardFiles) ? pin.shardFiles.map(String) : void 0;
+  const kernel = pin.kernel && typeof pin.kernel === "object" ? pin.kernel : void 0;
+  let head;
+  if (pin.head !== void 0) {
+    if (typeof pin.head !== "string" || !pin.head.startsWith("refs/")) throw new Error("refused: pin head must be a refs/ name");
+    head = pin.head;
+  }
+  let refs;
+  if (pin.refs !== void 0) {
+    if (!pin.refs || typeof pin.refs !== "object" || Array.isArray(pin.refs)) throw new Error("refused: pin refs must be an object");
+    refs = {};
+    for (const [ref, oid] of Object.entries(pin.refs)) {
+      if (!ref.startsWith("refs/") || typeof oid !== "string" || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) {
+        throw new Error(`refused: pin ref ${ref} is malformed`);
+      }
+      refs[ref] = oid;
+    }
+  }
+  const closure = pin.closure;
+  return {
+    spec: KERNEL_PIN_SPEC,
+    name,
+    capsuleKappa,
+    capsuleByteLen,
+    dataShardsK,
+    totalShardsN,
+    ...mirrors ? { mirrors } : {},
+    ...shardFiles ? { shardFiles } : {},
+    ...kernel ? { kernel } : {},
+    ...head ? { head } : {},
+    ...refs ? { refs } : {},
+    ...closure !== void 0 ? { closure } : {}
+  };
+}
+function kernelShardByteLen(pin) {
+  return STCH2_HEADER_BYTES + Math.ceil(pin.capsuleByteLen / pin.dataShardsK);
+}
+async function verifyKernelShard(pin, rawBytes) {
+  const s = await verifyStch2Shard(rawBytes, pin.capsuleKappa);
+  if (s.k !== pin.dataShardsK || s.n !== pin.totalShardsN || s.originalByteLen !== pin.capsuleByteLen || s.rawBytes.byteLength !== kernelShardByteLen(pin)) {
+    throw new Error(`refused: shard ${s.index} geometry or length differs from pin`);
+  }
+  return s;
+}
+async function createPrismIdentity(options) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    throw new Error("refused: WebCrypto SubtleCrypto unavailable for Prism identity generation");
+  }
+  const carrier = options?.carrier ?? "browser";
+  const cleanSlug = (options?.slug ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  const keyPair = await subtle2.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const publicKeyJwk = await subtle2.exportKey("jwk", keyPair.publicKey);
+  const privateKeyJwk = await subtle2.exportKey("jwk", keyPair.privateKey);
+  const fp = (await sha256Hex(te6.encode(JSON.stringify({ x: publicKeyJwk.x, y: publicKeyJwk.y })))).slice(0, 8);
+  return {
+    schema: "verdant/prism-identity/1",
+    prismId: cleanSlug ? `prism:${cleanSlug}-${fp}` : `prism:${fp}`,
+    serviceInstanceId: `${carrier}-${fp}`,
+    carrier,
+    publicKeyJwk,
+    privateKeyJwk,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function assertStrictKeys(obj, allowed, label) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      throw new Error(
+        `refused: ${label} forbids unknown or carrier field "${key}" (${CATALOG_PIN_SPEC})`
+      );
+    }
+  }
+}
+function parseCatalogReference(raw, label) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`refused: ${label} must be an object`);
+  }
+  const rec = raw;
+  assertStrictKeys(rec, CATALOG_REF_KEYS, label);
+  const name = typeof rec.name === "string" ? rec.name : "";
+  if (!CATALOG_NAME_RE.test(name)) {
+    throw new Error(`refused: ${label}.name must match stitch://verdant/<seg>(/<seg>)*`);
+  }
+  const capsuleKappa = typeof rec.capsuleKappa === "string" ? rec.capsuleKappa : "";
+  if (!HEX64_RE.test(capsuleKappa) || capsuleKappa !== capsuleKappa.toLowerCase()) {
+    throw new Error(`refused: ${label}.capsuleKappa must be 64 lowercase hex characters`);
+  }
+  const visibility = rec.visibility;
+  if (visibility !== CATALOG_VISIBILITY_SHARED && visibility !== CATALOG_VISIBILITY_PRIVATE) {
+    throw new Error(`refused: ${label}.visibility must be "shared" or "private"`);
+  }
+  return { name, capsuleKappa, visibility };
+}
+function parseCatalogPin(input) {
+  const parsed = typeof input === "string" ? JSON.parse(input) : input;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`refused: ${CATALOG_PIN_SPEC} document must be a JSON object`);
+  }
+  const rec = parsed;
+  assertStrictKeys(rec, CATALOG_PIN_KEYS, "catalog pin");
+  if (rec.spec !== CATALOG_PIN_SPEC) {
+    throw new Error(`refused: expected spec "${CATALOG_PIN_SPEC}"`);
+  }
+  const name = typeof rec.name === "string" ? rec.name : "";
+  if (!CATALOG_NAME_RE.test(name)) {
+    throw new Error("refused: catalog pin name must match stitch://verdant/<seg>(/<seg>)*");
+  }
+  const kernel = parseCatalogReference(rec.kernel, "catalog pin kernel");
+  if (!Array.isArray(rec.entries)) {
+    throw new Error("refused: catalog pin entries must be an array");
+  }
+  const entries = rec.entries.map(
+    (entry, idx) => parseCatalogReference(entry, `catalog pin entries[${idx}]`)
+  );
+  return {
+    spec: CATALOG_PIN_SPEC,
+    name,
+    kernel,
+    entries
+  };
+}
+async function checkCatalogPin(pin, expectedKernelKappa, holoHost) {
+  const kernelMatches = pin.kernel.capsuleKappa === expectedKernelKappa;
+  const kernelIsShared = pin.kernel.visibility === CATALOG_VISIBILITY_SHARED;
+  const seen = /* @__PURE__ */ new Set();
+  let hasDupOrKernelEntry = false;
+  for (const entry of pin.entries) {
+    if (entry.name === pin.kernel.name || seen.has(entry.name)) {
+      hasDupOrKernelEntry = true;
+      break;
+    }
+    seen.add(entry.name);
+  }
+  if (holoHost && holoHost.isVerified()) {
+    const gate = await holoHost.verifyCatalogPin({
+      hasUnknownOrCarrier: false,
+      kernelMatchesCurrent: kernelMatches,
+      kernelIsShared,
+      hasDupOrKernelEntry
+    });
+    if (!gate.ok || gate.refused) {
+      throw new Error(gate.raw);
+    }
+  }
+  if (!kernelMatches) {
+    throw new Error(
+      `refused: catalog pin kernel kappa ${pin.kernel.capsuleKappa} != current kernel ${expectedKernelKappa}`
+    );
+  }
+  if (!kernelIsShared) {
+    throw new Error('refused: catalog pin kernel visibility must be "shared"');
+  }
+  if (hasDupOrKernelEntry) {
+    throw new Error("refused: catalog pin contains duplicate entry or repeats kernel name");
+  }
+  const canonical = {
+    spec: CATALOG_PIN_SPEC,
+    name: pin.name,
+    kernel: {
+      name: pin.kernel.name,
+      capsuleKappa: pin.kernel.capsuleKappa,
+      visibility: pin.kernel.visibility
+    },
+    entries: pin.entries.map((e) => ({
+      name: e.name,
+      capsuleKappa: e.capsuleKappa,
+      visibility: e.visibility
+    }))
+  };
+  const catalogKappa = await sha256Hex(te6.encode(JSON.stringify(canonical)));
+  return { ok: true, catalogKappa };
+}
+function pinSignaturePreimage(params) {
+  return te6.encode(
+    [
+      PIN_SIGNATURE_SPEC,
+      "verdant/pin/1",
+      params.name,
+      params.capsuleKappa,
+      params.headRef,
+      params.headCommit,
+      params.parentKappa ?? "genesis",
+      params.signerPrismId,
+      params.signedAt
+    ].join("\n")
+  );
+}
+async function signHostedPin(identity, params) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2 || !identity.privateKeyJwk) {
+    throw new Error("refused: maintainer private key unavailable to sign VE-88 pin");
+  }
+  if (!CATALOG_NAME_RE.test(params.name)) {
+    throw new Error("refused: VE-88 pin name must match stitch://verdant/<seg>(/<seg>)*");
+  }
+  const signedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const privKey = await subtle2.importKey(
+    "jwk",
+    identity.privateKeyJwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const preimage = pinSignaturePreimage({
+    ...params,
+    signerPrismId: identity.prismId,
+    signedAt
+  });
+  const sigBuf = await subtle2.sign({ name: "ECDSA", hash: "SHA-256" }, privKey, new Uint8Array(preimage));
+  return {
+    spec: PIN_SIGNATURE_SPEC,
+    action: "verdant/pin/1",
+    name: params.name,
+    capsuleKappa: params.capsuleKappa,
+    headRef: params.headRef,
+    headCommit: params.headCommit,
+    parentKappa: params.parentKappa,
+    signerPrismId: identity.prismId,
+    signedAt,
+    publicKeyJwk: identity.publicKeyJwk,
+    signatureHex: toHex(new Uint8Array(sigBuf))
+  };
+}
+var te6, td3, KERNEL_PIN_SPEC, KERNEL_CHANNEL_LABEL, KERNEL_CHUNK_BYTES, STCH2_MAGIC, STCH2_HEADER_BYTES, KERNEL_SEND_HIGH_BYTES, KERNEL_SEND_LOW_BYTES, GF256_POLY_LOW, HEX64_RE, VERDANT_PIN_NAME_RE, STITCH_BUDGET_DEFAULTS, KERNEL_MAINTAINER, KERNEL_VERDICT_PASSED, REQ_KERNEL_MAINTAINER, CATALOG_PIN_SPEC, CATALOG_VISIBILITY_SHARED, CATALOG_VISIBILITY_PRIVATE, CATALOG_NAME_RE, CATALOG_REF_KEYS, CATALOG_PIN_KEYS, PIN_SIGNATURE_SPEC;
+var init_stitchKernelCustody = __esm({
+  "src/engine/stitchKernelCustody.ts"() {
+    te6 = new TextEncoder();
+    td3 = new TextDecoder();
+    KERNEL_PIN_SPEC = "verdant/git-history-pin/2";
+    KERNEL_CHANNEL_LABEL = "verdant-kernel-v1";
+    KERNEL_CHUNK_BYTES = 16 * 1024;
+    STCH2_MAGIC = "STCH2_RS";
+    STCH2_HEADER_BYTES = 80;
+    KERNEL_SEND_HIGH_BYTES = 1024 * 1024;
+    KERNEL_SEND_LOW_BYTES = 256 * 1024;
+    GF256_POLY_LOW = 29;
+    HEX64_RE = /^[0-9a-f]{64}$/;
+    VERDANT_PIN_NAME_RE = /^stitch:\/\/verdant\/[a-z0-9][a-z0-9-]*(\/[a-z0-9][a-z0-9-]*)*$/;
+    STITCH_BUDGET_DEFAULTS = Object.freeze({
+      requests: 4096,
+      transferBytes: 16 * 1024 * 1024,
+      storageBytes: 16 * 1024 * 1024,
+      computeSteps: 1e6
+    });
+    KERNEL_MAINTAINER = "observer";
+    KERNEL_VERDICT_PASSED = "passed";
+    REQ_KERNEL_MAINTAINER = "(REQ-KERNEL-MAINTAINER)";
+    CATALOG_PIN_SPEC = "verdant/catalog-pin/1";
+    CATALOG_VISIBILITY_SHARED = "shared";
+    CATALOG_VISIBILITY_PRIVATE = "private";
+    CATALOG_NAME_RE = /^stitch:\/\/verdant\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/;
+    CATALOG_REF_KEYS = /* @__PURE__ */ new Set(["name", "capsuleKappa", "visibility"]);
+    CATALOG_PIN_KEYS = /* @__PURE__ */ new Set(["spec", "name", "kernel", "entries"]);
+    PIN_SIGNATURE_SPEC = "verdant/pin-signature/1";
+  }
+});
+
+// src/engine/verdantAgentIdentity.ts
+var te7;
+var init_verdantAgentIdentity = __esm({
+  "src/engine/verdantAgentIdentity.ts"() {
+    init_stitchKernelCustody();
+    init_studioGeneratorCatalog();
+    init_verdantOpenTransport();
+    te7 = new TextEncoder();
+  }
+});
+
+// src/engine/verdantHelperOnboarding.ts
+function hexToBytes3(hex3) {
+  const clean = hex3.trim();
+  if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
+    throw new Error("Invalid hex signature");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+async function verifyDigestP256(publicKeyJwk, digest, signatureHex) {
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2 || !publicKeyJwk) return false;
+  try {
+    const key = await subtle2.importKey(
+      "jwk",
+      publicKeyJwk,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const sig = hexToBytes3(signatureHex);
+    const sigArr = new Uint8Array(sig.byteLength);
+    sigArr.set(sig);
+    return await subtle2.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      sigArr,
+      te8.encode(digest)
+    );
+  } catch {
+    return false;
+  }
+}
+async function verifyHelperAuthorization(params) {
+  const a = params.authz;
+  if (!a || a.schema !== HELPER_AUTHORIZATION_SCHEMA) {
+    return { ok: false, reason: "ERR_INVALID_AUTHZ_SCHEMA" };
+  }
+  if (params.revokedPrismIds.has(a.helperPrismId)) {
+    return { ok: false, reason: `ERR_HELPER_REVOKED: ${a.helperPrismId} has been revoked` };
+  }
+  if (params.expectedHelperPrismId && a.helperPrismId !== params.expectedHelperPrismId) {
+    return { ok: false, reason: "ERR_AUTHZ_HELPER_MISMATCH" };
+  }
+  if (params.expectedOwnerKey && (a.ownerPublicKeyJwk?.x !== params.expectedOwnerKey.x || a.ownerPublicKeyJwk?.y !== params.expectedOwnerKey.y)) {
+    return { ok: false, reason: "ERR_AUTHZ_UNTRUSTED_OWNER_KEY" };
+  }
+  const unsigned = {
+    schema: a.schema,
+    grantId: a.grantId,
+    inviteId: a.inviteId,
+    ownerPrismId: a.ownerPrismId,
+    ownerPublicKeyJwk: a.ownerPublicKeyJwk,
+    helperPrismId: a.helperPrismId,
+    helperIpnsMailbox: a.helperIpnsMailbox,
+    helperPublicKeyJwk: a.helperPublicKeyJwk,
+    helperHpkePublicKey: a.helperHpkePublicKey,
+    label: a.label,
+    scopes: a.scopes,
+    issuedAt: a.issuedAt
+  };
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  if (expectedDigest !== a.digest) {
+    return { ok: false, reason: "ERR_AUTHZ_DIGEST_MISMATCH" };
+  }
+  const validSig = await verifyDigestP256(a.ownerPublicKeyJwk, a.digest, a.signatureHex);
+  if (!validSig) {
+    return { ok: false, reason: "ERR_AUTHZ_SIGNATURE_INVALID" };
+  }
+  return { ok: true };
+}
+async function verifyHelperRevocation(params) {
+  const r = params.revocation;
+  if (!r || r.schema !== HELPER_REVOCATION_SCHEMA || !r.targetPrismId) {
+    return { ok: false, reason: "ERR_INVALID_REVOCATION_SCHEMA" };
+  }
+  if (params.trustedOwnerKeys && params.trustedOwnerKeys.length > 0) {
+    const matchesOwner = params.trustedOwnerKeys.some(
+      (k) => k.x === r.ownerPublicKeyJwk?.x && k.y === r.ownerPublicKeyJwk?.y
+    );
+    if (!matchesOwner) {
+      return { ok: false, reason: "ERR_REVOCATION_UNTRUSTED_SIGNER" };
+    }
+  }
+  const unsigned = {
+    schema: r.schema,
+    revocationId: r.revocationId,
+    ownerPrismId: r.ownerPrismId,
+    ownerPublicKeyJwk: r.ownerPublicKeyJwk,
+    targetPrismId: r.targetPrismId,
+    ...r.targetIpnsMailbox ? { targetIpnsMailbox: r.targetIpnsMailbox } : {},
+    reason: r.reason,
+    revokedAt: r.revokedAt
+  };
+  const expectedDigest = blake3Digest(canonicalJson(unsigned));
+  if (expectedDigest !== r.digest) {
+    return { ok: false, reason: "ERR_REVOCATION_DIGEST_MISMATCH" };
+  }
+  const validSig = await verifyDigestP256(r.ownerPublicKeyJwk, r.digest, r.signatureHex);
+  if (!validSig) {
+    return { ok: false, reason: "ERR_REVOCATION_SIGNATURE_INVALID" };
+  }
+  return { ok: true };
+}
+var HELPER_AUTHORIZATION_SCHEMA, HELPER_REVOCATION_SCHEMA, te8;
+var init_verdantHelperOnboarding = __esm({
+  "src/engine/verdantHelperOnboarding.ts"() {
+    init_studioGeneratorCatalog();
+    init_verdantOpenTransport();
+    HELPER_AUTHORIZATION_SCHEMA = "verdant/helper-authorization/1";
+    HELPER_REVOCATION_SCHEMA = "verdant/helper-revocation/1";
+    te8 = new TextEncoder();
+  }
+});
+
+// src/engine/verdantStitchSync.ts
+function fromHex(hex3) {
+  if (typeof hex3 !== "string" || hex3.length === 0 || hex3.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex3)) {
+    return null;
+  }
+  const out = new Uint8Array(hex3.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex3.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+function p256KeyThumbprint(jwk) {
+  if (!jwk || jwk.kty !== "EC" || jwk.crv !== "P-256") return null;
+  if (typeof jwk.x !== "string" || typeof jwk.y !== "string" || !jwk.x || !jwk.y) return null;
+  return `${jwk.x}.${jwk.y}`;
+}
+async function verifyStitchThreadEvent(params) {
+  const { event: ev, thread, pinnedKeys, humanHandleAliases } = params;
+  if (!ev || ev.schema !== "verdant/thread-event/1") {
+    return { ok: false, reason: "refused: unsupported thread event schema" };
+  }
+  if (!thread) {
+    return { ok: false, reason: `refused: unknown thread ${ev.threadId}` };
+  }
+  const thumb = p256KeyThumbprint(ev.publicKeyJwk);
+  if (!thumb) {
+    return { ok: false, reason: "refused: missing or non-P-256 publicKeyJwk" };
+  }
+  const sigBytes = fromHex(ev.signatureHex);
+  if (!sigBytes || sigBytes.length < 64) {
+    return { ok: false, reason: "refused: missing or malformed ECDSA signatureHex" };
+  }
+  const isMember = thread.participants.some((p) => {
+    if (p.prismId === ev.senderPrismId) return true;
+    if (p.kind === "human" && p.githubHandle && p.prismId === `prism:${p.githubHandle}` && humanHandleAliases?.get(p.githubHandle)?.has(ev.senderPrismId)) {
+      return true;
+    }
+    return false;
+  });
+  if (!isMember) {
+    return {
+      ok: false,
+      reason: `refused: sender ${ev.senderPrismId} is not a member of thread ${thread.id}`
     };
   }
-};
-var DEFAULT_BROWSER_MAILBOX_RESERVATION_STORE = new MemoryMailboxReservationStore("verdant:mbx:v1");
+  const pinned = pinnedKeys.get(ev.senderPrismId);
+  if (pinned && pinned !== thumb) {
+    return {
+      ok: false,
+      reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`
+    };
+  }
+  if (!pinned && /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.test(ev.senderPrismId) && !prismIdMatchesP256KeySync(ev.senderPrismId, ev.publicKeyJwk)) {
+    return {
+      ok: false,
+      reason: `refused ERR_KEY_BINDING: publicKeyJwk does not derive ${ev.senderPrismId}`
+    };
+  }
+  return verifyStitchEventContent(ev, thumb, sigBytes);
+}
+async function verifyStitchEventContent(ev, thumb, sigBytes) {
+  const unsigned = {
+    schema: "verdant/thread-event/1",
+    threadId: ev.threadId,
+    kind: ev.kind,
+    at: ev.at,
+    senderPrismId: ev.senderPrismId,
+    senderKind: ev.senderKind,
+    mlsEpoch: ev.mlsEpoch,
+    body: ev.body,
+    ...ev.data !== void 0 ? { data: ev.data } : {}
+  };
+  const orderConflict = keyOrderConflict(unsigned);
+  if (orderConflict) {
+    return {
+      ok: false,
+      reason: `refused ERR_KEY_ORDER: locale-ambiguous key pair (${orderConflict[0]}, ${orderConflict[1]})`
+    };
+  }
+  const expectedDigest = `blake3:${blake3(te9.encode(jcs(unsigned)))}`;
+  if (ev.digest !== expectedDigest) {
+    return { ok: false, reason: `refused: BLAKE3 digest mismatch on ${ev.id}` };
+  }
+  const expectedId = `evt-${expectedDigest.slice(7, 19)}`;
+  if (ev.id !== expectedId) {
+    return { ok: false, reason: `refused: event id mismatch (${ev.id} != ${expectedId})` };
+  }
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) {
+    return { ok: false, reason: "refused: WebCrypto SubtleCrypto unavailable for verification" };
+  }
+  try {
+    const verifyKey = await subtle2.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: ev.publicKeyJwk.x, y: ev.publicKeyJwk.y, ext: true },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    const valid = await subtle2.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      verifyKey,
+      new Uint8Array(sigBytes),
+      te9.encode(jcs({ ...unsigned, digest: ev.digest }))
+    );
+    if (!valid) {
+      return { ok: false, reason: `refused: invalid ECDSA P-256 signature on ${ev.id}` };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `refused: signature verification error (${err instanceof Error ? err.message : String(err)})`
+    };
+  }
+  return { ok: true, keyThumbprint: thumb };
+}
+function threadRecordRefusal(held, incoming, envelopeSender, revokedPrismIds) {
+  if (revokedPrismIds && revokedPrismIds.size > 0) {
+    if (revokedPrismIds.has(envelopeSender)) {
+      return `refused ERR_HELPER_REVOKED: ${envelopeSender} is revoked and cannot update ${incoming.id}`;
+    }
+    const revokedMember = incoming.participants.find((p) => revokedPrismIds.has(p.prismId));
+    if (revokedMember) {
+      return `refused ERR_REVOKED_MEMBER_READMISSION: ${revokedMember.prismId} is revoked and cannot be admitted to ${incoming.id}`;
+    }
+  }
+  const authorizedBy = held ?? incoming;
+  const senderEntry = authorizedBy.participants.find((p) => p.prismId === envelopeSender);
+  if (!senderEntry) {
+    return `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${incoming.id}`;
+  }
+  if (held) {
+    const heldIds = new Set(held.participants.map((p) => p.prismId));
+    const incomingIds = new Set(incoming.participants.map((p) => p.prismId));
+    const membershipChanged = heldIds.size !== incomingIds.size || [...incomingIds].some((id) => !heldIds.has(id));
+    const heldHasHuman = held.participants.some((p) => p.kind === "human");
+    if (membershipChanged && heldHasHuman && senderEntry.kind === "agent") {
+      return `refused ERR_UNAUTHORIZED_ROSTER_MUTATION: agent ${envelopeSender} cannot mutate membership of human-owned thread ${incoming.id}`;
+    }
+  }
+  return null;
+}
+var te9;
+var init_verdantStitchSync = __esm({
+  "src/engine/verdantStitchSync.ts"() {
+    init_verdantDurablePushRoutes();
+    init_history_envelope();
+    init_verdantPushClient();
+    init_verdantBrowserPushInbox();
+    init_verdantPushClient();
+    init_verdantStewardship();
+    init_studioGeneratorCatalog();
+    init_verdantEnvelopeV2();
+    init_verdantIpnsMailbox();
+    init_verdantGatewayRegistry();
+    init_contactReturnAckOutbox();
+    init_verdantAccessControl();
+    init_verdantReleaseDeployer();
+    init_verdantRootIdentity();
+    init_verdantEncryptedChat();
+    init_verdantAgentIdentity();
+    init_verdantHelperOnboarding();
+    init_verdantPairedChatPush();
+    te9 = new TextEncoder();
+  }
+});
+
+// src/engine/verdantPairedChatPush.ts
+function pushTopic(route) {
+  const topic = route.grant.grantId + "." + route.threadId;
+  const guests = route.guestPrismIds ?? [];
+  return guests.length ? topic + ".group." + [...guests].sort().join(",") : topic;
+}
+function pairedThread(thread, route) {
+  if (!thread || thread.id !== route.threadId) return false;
+  const guests = route.guestPrismIds ?? [];
+  const expected = [route.grant.ownerPrismId, route.grant.helperPrismId, ...guests];
+  const members = new Map(thread.participants.map((p) => [p.prismId, p.kind]));
+  return new Set(expected).size === expected.length && members.size === thread.participants.length && members.size === expected.length && expected.every((id) => members.has(id)) && guests.every((id) => members.get(id) === "human");
+}
+function hasGroupRecipients(route, recipients) {
+  const expected = [route.grant.ownerPrismId, route.grant.helperPrismId, ...route.guestPrismIds ?? []];
+  return Boolean(recipients && Object.keys(recipients).length === expected.length && expected.every((id) => Object.hasOwn(recipients, id)));
+}
+async function sendAlongsidePairedChat(durable, paired) {
+  let resolveStored;
+  const stored = new Promise((resolve5) => {
+    resolveStored = resolve5;
+  });
+  let attempt;
+  const normal = durable((sealed) => {
+    attempt = paired(sealed);
+    void attempt.then(resolveStored, () => {
+    });
+  }).then((result) => {
+    if (!attempt) return result;
+    return attempt.catch(() => result);
+  });
+  return Promise.race([normal, stored]);
+}
+function localPushUrl(port) {
+  if (typeof port !== "string" || !/^\d{1,5}$/.test(port) || Number(port) < 1024 || Number(port) > 65535)
+    throw new Error("Invalid local helper port");
+  return "http://127.0.0.1:" + Number(port);
+}
+async function postPairedChat(route, identity, sealedChat, eventId) {
+  if (sealedChat.threadId !== route.threadId || sealedChat.senderPrismId !== identity.prismId)
+    throw new Error("Sealed chat does not match the paired route");
+  const receiver = identity.prismId === route.grant.ownerPrismId ? route.grant.helperPrismId : route.grant.ownerPrismId;
+  if (!sealedChat.recipients?.[receiver] || !hasGroupRecipients(route, sealedChat.recipients))
+    throw new Error("Missing sealed payload for the paired recipient");
+  const envelope = await createSignedEnvelopeV2(identity, {
+    destinationKeyId: pushTopic(route),
+    deliveryClass: "persistent",
+    payloadKind: "mls-ciphertext",
+    payload: { eventId, relayPayload: { type: ENCRYPTED_CHAT_SCHEMA, sealedChat } }
+  });
+  const res = await fetch(route.url + "/mailbox/envelope", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(envelope),
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(4e3)
+  });
+  if (!res.ok) throw new Error("Paired chat publish failed (" + res.status + ")");
+  const { ack } = await res.json();
+  const helper = route.grant.helperPrismId;
+  const pin = p256KeyThumbprint(route.grant.helperPublicKeyJwk);
+  if (!pin) throw new Error("Missing helper key");
+  const checked = await verifyEnvelopeV2(ack, {
+    allowedMembers: /* @__PURE__ */ new Set([helper]),
+    knownKeyThumbprints: /* @__PURE__ */ new Map([[helper, pin]]),
+    requireKnownKey: true
+  });
+  if (!checked.ok || checked.envelope.payloadKind !== "ack" || checked.envelope.inReplyTo !== envelope.id)
+    throw new Error("Missing signed acknowledgement from the paired helper");
+}
+async function openPairedEvent(raw, route, peer, thread, open) {
+  if (!pairedThread(thread, route)) throw new Error("Paired thread membership changed");
+  const g2 = route.grant;
+  const key = peer === g2.ownerPrismId ? g2.ownerPublicKeyJwk : peer === g2.helperPrismId ? g2.helperPublicKeyJwk : null;
+  const pin = p256KeyThumbprint(key);
+  if (!pin) throw new Error("Unknown chat peer");
+  const pins = /* @__PURE__ */ new Map([[peer, pin]]);
+  const checked = await verifyEnvelopeV2(raw, {
+    allowedMembers: /* @__PURE__ */ new Set([peer]),
+    knownKeyThumbprints: pins,
+    requireKnownKey: true
+  });
+  if (!checked.ok) throw new Error(checked.reason);
+  const env = checked.envelope;
+  const wire = env.payload.relayPayload;
+  const sealed = wire?.sealedChat;
+  if (env.destinationKeyId !== pushTopic(route) || env.payloadKind !== "mls-ciphertext" || wire?.type !== ENCRYPTED_CHAT_SCHEMA || sealed?.schema !== ENCRYPTED_CHAT_SCHEMA || sealed.threadId !== route.threadId || sealed.senderPrismId !== peer || !hasGroupRecipients(route, sealed.recipients))
+    throw new Error("Unexpected chat envelope");
+  const inner = await open(sealed);
+  const ev = inner?.event;
+  if (inner?.type !== "verdant/thread-event/1" || !ev || ev.kind !== "message" || ev.id !== env.payload.eventId || ev.threadId !== route.threadId || ev.senderPrismId !== peer || ev.mlsEpoch !== thread.mlsEpoch)
+    throw new Error("Unexpected inner chat event");
+  const verdict = await verifyStitchThreadEvent({ event: ev, thread, pinnedKeys: pins });
+  if (!verdict.ok) throw new Error(verdict.reason);
+  return ev;
+}
+var init_verdantPairedChatPush = __esm({
+  "src/engine/verdantPairedChatPush.ts"() {
+    init_verdantEnvelopeV2();
+    init_verdantEncryptedChat();
+    init_verdantStitchSync();
+  }
+});
+
+// scripts/verdant-paired-push-peer.ts
+var verdant_paired_push_peer_exports = {};
+__export(verdant_paired_push_peer_exports, {
+  startPairedPushPeer: () => startPairedPushPeer
+});
+import { createServer as createServer4 } from "node:http";
+import { mkdirSync as mkdirSync5, chmodSync } from "node:fs";
+import { join as join5 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+async function startPairedPushPeer(options) {
+  const { route, identity } = options;
+  const g2 = route.grant;
+  const topic = pushTopic(route);
+  const pins = /* @__PURE__ */ new Map([
+    [g2.ownerPrismId, p256KeyThumbprint(g2.ownerPublicKeyJwk)],
+    [g2.helperPrismId, p256KeyThumbprint(g2.helperPublicKeyJwk)]
+  ]);
+  const port = Number(new URL(route.url).port);
+  mkdirSync5(options.directory, { recursive: true, mode: 448 });
+  const path = join5(options.directory, "paired-chat-push.sqlite");
+  const db = new DatabaseSync(path);
+  chmodSync(path, 384);
+  db.exec(
+    "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS frames(seq INTEGER PRIMARY KEY, topic TEXT NOT NULL, id TEXT UNIQUE NOT NULL, envelope TEXT NOT NULL); CREATE INDEX IF NOT EXISTS frames_topic ON frames(topic,seq); CREATE TABLE IF NOT EXISTS proofs(id TEXT PRIMARY KEY, expires INTEGER NOT NULL)"
+  );
+  const store = db.prepare("INSERT OR IGNORE INTO frames(topic,id,envelope) VALUES(?,?,?)");
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS displayed(topic TEXT NOT NULL, id TEXT PRIMARY KEY, event_id TEXT NOT NULL, at TEXT NOT NULL)"
+  );
+  const after = db.prepare(
+    "SELECT seq,envelope FROM frames WHERE topic=? AND seq>? ORDER BY seq LIMIT 16"
+  );
+  const streams = /* @__PURE__ */ new Map();
+  const server = createServer4(async (req, res) => {
+    const origin = req.headers.origin;
+    if (req.headers.host !== "127.0.0.1:" + port || origin && origin !== options.browserOrigin) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Cache-Control", "no-store");
+    const streamPath = "/mailbox/" + encodeURIComponent(topic) + "/stream";
+    if (req.url !== "/mailbox/envelope" && req.url !== "/mailbox/receipt" && req.url !== streamPath) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept");
+      if (origin) res.setHeader("Access-Control-Allow-Private-Network", "true");
+      res.writeHead(204).end();
+      return;
+    }
+    if (req.method !== "POST" || !options.active()) {
+      res.writeHead(403).end();
+      return;
+    }
+    try {
+      const chunks = [];
+      let size = 0;
+      for await (const piece of req) {
+        size += piece.length;
+        if (size > 2 * 1024 * 1024) {
+          res.writeHead(413).end();
+          return;
+        }
+        chunks.push(piece);
+      }
+      const raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const checked = await verifyEnvelopeV2(raw, {
+        allowedMembers: new Set(pins.keys()),
+        knownKeyThumbprints: pins,
+        requireKnownKey: true
+      });
+      if (!checked.ok || checked.envelope.destinationKeyId !== topic || !options.active()) {
+        res.writeHead(403).end();
+        return;
+      }
+      const env = checked.envelope;
+      if (req.url === "/mailbox/receipt") {
+        const eventId = env.payload.eventId;
+        if (env.senderPrismId !== g2.ownerPrismId || env.payloadKind !== "ack" || env.deliveryClass !== "ephemeral" || env.payload.op !== "displayed" || !env.inReplyTo || typeof eventId !== "string" || !db.prepare(
+          "SELECT 1 FROM frames WHERE topic=? AND id=? AND json_extract(envelope,'$.payload.eventId')=?"
+        ).get(topic, env.inReplyTo, eventId)) {
+          res.writeHead(403).end();
+          return;
+        }
+        const at = (/* @__PURE__ */ new Date()).toISOString();
+        if (db.prepare("INSERT OR IGNORE INTO displayed VALUES(?,?,?,?)").run(topic, env.inReplyTo, eventId, at).changes)
+          options.displayed(eventId, at);
+        res.writeHead(204).end();
+        return;
+      }
+      if (req.url === streamPath) {
+        const since = env.payload.since;
+        const expiry = Date.parse(env.expiresAt ?? "");
+        if (env.senderPrismId !== g2.ownerPrismId || env.deliveryClass !== "ephemeral" || env.payloadKind !== "ack" || env.inReplyTo !== g2.grantId || env.payload.op !== "open-chat-stream" || !Number.isSafeInteger(since) || since < 0 || !(expiry > Date.now() && expiry <= Date.now() + 6e4)) {
+          res.writeHead(403).end();
+          return;
+        }
+        db.prepare("DELETE FROM proofs WHERE expires<=?").run(Date.now());
+        if (!db.prepare("INSERT OR IGNORE INTO proofs VALUES (?,?)").run(env.id, expiry).changes) {
+          res.writeHead(409).end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "text/event-stream", "X-Accel-Buffering": "no" });
+        res.write(": ready\n\n");
+        let cursor = since, waiting = false;
+        const pump = () => {
+          if (waiting || res.destroyed) return;
+          if (!options.active()) {
+            res.end();
+            return;
+          }
+          for (; ; ) {
+            const rows = after.all(topic, cursor);
+            if (!rows.length) return;
+            for (const row of rows) {
+              cursor = Number(row.seq);
+              const canWrite = res.write("id: " + cursor + "\ndata: " + row.envelope + "\n\n");
+              if (!canWrite) {
+                waiting = true;
+                res.once("drain", () => {
+                  waiting = false;
+                  pump();
+                });
+                return;
+              }
+            }
+          }
+        };
+        streams.set(res, pump);
+        res.on("close", () => streams.delete(res));
+        pump();
+        return;
+      }
+      const receiver = env.senderPrismId === g2.ownerPrismId ? g2.helperPrismId : g2.ownerPrismId;
+      const wire = env.payload.relayPayload;
+      if (env.payloadKind !== "mls-ciphertext" || env.deliveryClass !== "persistent" || typeof env.payload.eventId !== "string" || wire?.type !== "verdant/encrypted-chat/1" || wire.sealedChat?.schema !== wire.type || wire.sealedChat.threadId !== route.threadId || wire.sealedChat.senderPrismId !== env.senderPrismId || !wire.sealedChat.recipients?.[receiver] || !hasGroupRecipients(route, wire.sealedChat.recipients)) {
+        res.writeHead(400).end();
+        return;
+      }
+      if (env.senderPrismId === g2.ownerPrismId) {
+        await options.acceptOwner(env);
+      } else {
+        store.run(topic, env.id, JSON.stringify(env));
+        for (const pump of streams.values()) pump();
+      }
+      const ack = await createSignedAckEnvelope(identity, env);
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ack }));
+    } catch {
+      if (!res.headersSent) res.writeHead(400);
+      res.end();
+    }
+  });
+  try {
+    await new Promise((ok, fail2) => {
+      server.once("error", fail2);
+      server.listen(port, "127.0.0.1", ok);
+    });
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+  return {
+    async close() {
+      for (const res of streams.keys()) res.end();
+      await new Promise((ok, fail2) => server.close((err) => err ? fail2(err) : ok()));
+      db.close();
+    }
+  };
+}
+var init_verdant_paired_push_peer = __esm({
+  "scripts/verdant-paired-push-peer.ts"() {
+    init_verdantEnvelopeV2();
+    init_verdantStitchSync();
+    init_verdantPairedChatPush();
+  }
+});
 
 // scripts/verdant-mcp-server.ts
+init_verdantGatewayRegistry();
+init_verdantOpenTransport();
+init_verdantAccessControl();
+init_verdantIpnsMailbox();
 import { execFileSync as execFileSync2 } from "node:child_process";
 import {
   appendFileSync as appendFileSync2,
   closeSync,
   existsSync as existsSync4,
-  mkdirSync as mkdirSync4,
+  mkdirSync as mkdirSync6,
   openSync,
   readdirSync as readdirSync3,
   readFileSync as readFileSync4,
   rmSync as rmSync2,
   statSync as statSync2,
-  unlinkSync,
+  unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync4
 } from "node:fs";
-import { join as join4, resolve as resolve4 } from "node:path";
+import { join as join6, resolve as resolve4 } from "node:path";
 
 // src/engine/observerStreamBus.ts
 var MAX_EVENTS = 512;
@@ -3488,7 +5412,10 @@ var ObserverStreamBus = class {
   }
 };
 
-// node_modules/prism-code/src/errors.mjs
+// scripts/verdant-mcp-server.ts
+init_verdantPairedChatPush();
+
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/errors.mjs
 var PrismError = class extends Error {
   /**
    * @param {string} message
@@ -3669,7 +5596,7 @@ function fail(code, message, details) {
   throw new PrismCodeError(code, message, details);
 }
 
-// node_modules/prism-code/src/blake3.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/blake3.mjs
 var IV2 = new Uint32Array([
   1779033703,
   3144134277,
@@ -3925,19 +5852,19 @@ function blake32(bytes, length = 32) {
   return new Blake3().update(bytes).digest(length);
 }
 var HEX = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, "0"));
-function toHex(bytes) {
+function toHex2(bytes) {
   let s = "";
   for (const b of bytes) s += HEX[b];
   return s;
 }
 function blake3Hex2(bytes) {
-  return toHex(blake32(bytes));
+  return toHex2(blake32(bytes));
 }
 function kappa(bytes) {
   return `blake3:${blake3Hex2(bytes)}`;
 }
 
-// node_modules/prism-code/src/sha256.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/sha256.mjs
 var K = Uint32Array.of(
   1116352408,
   1899447441,
@@ -4048,13 +5975,13 @@ function sha256HexSync2(bytes) {
   return s;
 }
 
-// node_modules/prism-code/src/uorc.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/uorc.mjs
 var MAGIC = Uint8Array.of(85, 79, 82, 67, 2, 1);
 var MAGIC_V6 = Uint8Array.of(85, 79, 82, 67, 2, 2);
 var SEAL_LENGTH = 32;
 var APPLICATION_BUDGET = Object.freeze({ objects: 16, bytes: 2 ** 30 });
 var TAG = new TextEncoder().encode("UORC-SHA256-CHAIN-v1\0");
-function fromHex(hex3) {
+function fromHex2(hex3) {
   const out = new Uint8Array(hex3.length / 2);
   for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex3.slice(2 * i, 2 * i + 2), 16);
   return out;
@@ -4068,7 +5995,7 @@ function concat2(parts) {
   }
   return out;
 }
-var sha2562 = (parts) => fromHex(sha256HexSync2(concat2(parts)));
+var sha2562 = (parts) => fromHex2(sha256HexSync2(concat2(parts)));
 function kappa2(bytes) {
   return `sha256:${sha256HexSync2(bytes)}`;
 }
@@ -4168,7 +6095,7 @@ function readObjects(bytes, budget = APPLICATION_BUDGET) {
   return layout(bytes, budget).objects.map((object) => object.bytes);
 }
 
-// node_modules/prism-code/src/archive.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/archive.mjs
 var MAGIC2 = "HOLO";
 var VERSION = 4;
 var MANIFEST_SCHEMA_V5 = "prism/holo/5";
@@ -4595,7 +6522,7 @@ function resolveArchiveV5(parsed) {
 }
 var encoder = new TextEncoder();
 
-// node_modules/prism-code/src/capabilities.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/capabilities.mjs
 var DEFAULT_SET = "default";
 var CAPABILITY_KINDS = Object.freeze(["outbound-hosts", "key-value-stores", "variables", "providers"]);
 var ENTRY = Object.freeze({
@@ -4680,13 +6607,13 @@ function grantOf(capabilities, setName = DEFAULT_SET) {
 }
 var NO_CAPABILITIES = grantOf(null);
 
-// node_modules/prism-code/src/session.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/session.mjs
 var SESSION_CONTRACT = "hologram:guest/core-wasm@2";
 var SESSION_EXPORTS = Object.freeze(["holo_alloc", "holo_step", "memory"]);
 var CHECKPOINT_CONTRACT = "hologram:guest/core-wasm@3";
 var CHECKPOINT_EXPORTS = Object.freeze(["holo_alloc", "holo_restore", "holo_state", "holo_step", "memory"]);
 
-// node_modules/prism-code/src/core.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/core.mjs
 var CORE_CONTRACT = "hologram:guest/core-wasm@1";
 var REQUIRED_EXPORTS = Object.freeze({
   [CORE_CONTRACT]: ["memory", "holo_alloc", "holo_run"],
@@ -4754,7 +6681,7 @@ async function runAcceptance(vectors, dispatch) {
   return { total: vectors.length, passed: vectors.length - failed.length, failed };
 }
 
-// node_modules/prism-code/src/middleware.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/middleware.mjs
 var MIDDLEWARE_STEPS = Object.freeze(["verify", "instantiate", "dispatch", "record"]);
 var PRIORITIES = ["high", "normal", "low"];
 var RELATIONS = ["before", "after"];
@@ -4903,7 +6830,7 @@ function createMiddlewareStack() {
   return new MiddlewareStack();
 }
 
-// node_modules/prism-code/src/tracing.mjs
+// ../../../../../../Desktop/VerdantUI/node_modules/prism-code/src/tracing.mjs
 var STATUS_ERROR = 2;
 var KIND_INTERNAL = 0;
 var TRACING_TAG = "tracing";
@@ -5371,1283 +7298,16 @@ var VerdantHoloHost = class {
   }
 };
 
-// src/engine/stitchKernelCustody.ts
-var te4 = new TextEncoder();
-var td2 = new TextDecoder();
-var KERNEL_PIN_SPEC = "verdant/git-history-pin/2";
-var KERNEL_CHANNEL_LABEL = "verdant-kernel-v1";
-var KERNEL_CHUNK_BYTES = 16 * 1024;
-var STCH2_MAGIC = "STCH2_RS";
-var STCH2_HEADER_BYTES = 80;
-var KERNEL_SEND_HIGH_BYTES = 1024 * 1024;
-var KERNEL_SEND_LOW_BYTES = 256 * 1024;
-var GF256_POLY_LOW = 29;
-var HEX64_RE = /^[0-9a-f]{64}$/;
-var VERDANT_PIN_NAME_RE = /^stitch:\/\/verdant\/[a-z0-9][a-z0-9-]*(\/[a-z0-9][a-z0-9-]*)*$/;
-var STITCH_BUDGET_DEFAULTS = Object.freeze({
-  requests: 4096,
-  transferBytes: 16 * 1024 * 1024,
-  storageBytes: 16 * 1024 * 1024,
-  computeSteps: 1e6
-});
-function toHex2(bytes) {
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, "0");
-  }
-  return out;
-}
-function bytesEq(a, b) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
-}
-async function sha256Bytes(bytes) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    throw new Error("refused: WebCrypto SubtleCrypto unavailable for STCH2 verification");
-  }
-  if (bytes.buffer instanceof ArrayBuffer) {
-    return new Uint8Array(await subtle2.digest("SHA-256", bytes));
-  }
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return new Uint8Array(await subtle2.digest("SHA-256", copy));
-}
-async function sha256Hex(bytes) {
-  return toHex2(await sha256Bytes(bytes));
-}
-function gf256Mul(aIn, bIn) {
-  let a = aIn & 255;
-  let b = bIn & 255;
-  let p = 0;
-  for (let i = 0; i < 8; i++) {
-    if ((b & 1) !== 0) p ^= a;
-    const carry = (a & 128) !== 0;
-    a = a << 1 & 255;
-    if (carry) a ^= GF256_POLY_LOW;
-    b >>= 1;
-  }
-  return p;
-}
-function gf256Pow(baseIn, expIn) {
-  let base = baseIn & 255;
-  let exp = expIn;
-  let acc = 1;
-  while (exp > 0) {
-    if ((exp & 1) !== 0) acc = gf256Mul(acc, base);
-    base = gf256Mul(base, base);
-    exp >>= 1;
-  }
-  return acc;
-}
-function gf256Inv(a) {
-  const v = a & 255;
-  return v === 0 ? 0 : gf256Pow(v, 254);
-}
-function cauchyParityCoeff(parityRow, dataCol, k) {
-  const x = k + parityRow & 255;
-  return gf256Inv(x ^ dataCol & 255);
-}
-function invertGf256Matrix(matIn) {
-  const k = matIn.length;
-  const mat = matIn.map((row) => row.slice());
-  const inv = Array.from({ length: k }, (_, i) => {
-    const row = new Array(k).fill(0);
-    row[i] = 1;
-    return row;
-  });
-  for (let col = 0; col < k; col++) {
-    let pivot = col;
-    while (pivot < k && mat[pivot][col] === 0) pivot++;
-    if (pivot === k) {
-      throw new Error("refused: singular GF(2^8) Reed-Solomon decoding matrix");
-    }
-    if (pivot !== col) {
-      [mat[col], mat[pivot]] = [mat[pivot], mat[col]];
-      [inv[col], inv[pivot]] = [inv[pivot], inv[col]];
-    }
-    const invDiag = gf256Inv(mat[col][col]);
-    for (let j = 0; j < k; j++) {
-      mat[col][j] = gf256Mul(mat[col][j], invDiag);
-      inv[col][j] = gf256Mul(inv[col][j], invDiag);
-    }
-    for (let row = 0; row < k; row++) {
-      if (row === col) continue;
-      const factor = mat[row][col];
-      if (factor !== 0) {
-        for (let j = 0; j < k; j++) {
-          mat[row][j] ^= gf256Mul(factor, mat[col][j]);
-          inv[row][j] ^= gf256Mul(factor, inv[col][j]);
-        }
-      }
-    }
-  }
-  return inv;
-}
-async function shardStch2KofN(capsuleBytes, k = 4, n = 8) {
-  if (!Number.isInteger(k) || !Number.isInteger(n) || k < 1 || k > 32 || n < k || n > 64) {
-    throw new Error(`refused: invalid STCH2 geometry k=${k} n=${n}`);
-  }
-  const originalByteLen = capsuleBytes.byteLength;
-  if (originalByteLen < 1 || originalByteLen >= 2 ** 32) {
-    throw new Error(`refused: STCH2 capsule length out of range (${originalByteLen})`);
-  }
-  const manifestRoot = await sha256Bytes(capsuleBytes);
-  const manifestRootHex = toHex2(manifestRoot);
-  const shardPayloadLen = Math.ceil(originalByteLen / k);
-  const magicBytes = te4.encode(STCH2_MAGIC);
-  const dataPayloads = [];
-  for (let i = 0; i < k; i++) {
-    const buf = new Uint8Array(shardPayloadLen);
-    const start = i * shardPayloadLen;
-    if (start < originalByteLen) {
-      const end = Math.min(originalByteLen, start + shardPayloadLen);
-      buf.set(capsuleBytes.subarray(start, end), 0);
-    }
-    dataPayloads.push(buf);
-  }
-  const shards = [];
-  for (let index = 0; index < n; index++) {
-    let payload;
-    if (index < k) {
-      payload = dataPayloads[index];
-    } else {
-      const parityRow = index - k;
-      payload = new Uint8Array(shardPayloadLen);
-      for (let col = 0; col < k; col++) {
-        const coeff = cauchyParityCoeff(parityRow, col, k);
-        const src = dataPayloads[col];
-        for (let b = 0; b < shardPayloadLen; b++) {
-          payload[b] ^= gf256Mul(coeff, src[b]);
-        }
-      }
-    }
-    const payloadRoot = await sha256Bytes(payload);
-    const rawBytes = new Uint8Array(STCH2_HEADER_BYTES + shardPayloadLen);
-    rawBytes.set(magicBytes, 0);
-    rawBytes[8] = k;
-    rawBytes[9] = n;
-    rawBytes[10] = index;
-    rawBytes[11] = 0;
-    new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength).setUint32(
-      12,
-      originalByteLen,
-      true
-    );
-    rawBytes.set(manifestRoot, 16);
-    rawBytes.set(payloadRoot, 48);
-    rawBytes.set(payload, STCH2_HEADER_BYTES);
-    shards.push({
-      k,
-      n,
-      index,
-      originalByteLen,
-      manifestRootHex,
-      payloadRootHex: toHex2(payloadRoot),
-      rawBytes
-    });
-  }
-  return shards;
-}
-async function verifyStch2Shard(rawBytesInput, expectedManifestRootHex = null) {
-  const u8 = rawBytesInput instanceof Uint8Array ? rawBytesInput : new Uint8Array(rawBytesInput);
-  if (u8.byteLength <= STCH2_HEADER_BYTES || td2.decode(u8.subarray(0, 8)) !== STCH2_MAGIC) {
-    throw new Error("refused: invalid STCH2 shard header");
-  }
-  const k = u8[8];
-  const n = u8[9];
-  const index = u8[10];
-  const originalByteLen = new DataView(u8.buffer, u8.byteOffset, u8.byteLength).getUint32(12, true);
-  const manifestRoot = u8.subarray(16, 48);
-  const payloadRoot = u8.subarray(48, 80);
-  const payload = u8.subarray(STCH2_HEADER_BYTES);
-  if (k < 1 || k > 32 || n < k || n > 64 || index >= n) {
-    throw new Error(`refused: invalid STCH2 shard geometry k=${k} n=${n} index=${index}`);
-  }
-  const expectedPayloadLen = Math.ceil(originalByteLen / k);
-  if (originalByteLen < 1 || payload.byteLength !== expectedPayloadLen) {
-    throw new Error(`refused: STCH2 shard ${index} payload length mismatch`);
-  }
-  const digest = await sha256Bytes(payload);
-  if (!bytesEq(digest, payloadRoot)) {
-    throw new Error(`refused: STCH2 shard ${index} payload SHA-256 mismatch`);
-  }
-  const manifestRootHex = toHex2(manifestRoot);
-  if (expectedManifestRootHex && manifestRootHex !== expectedManifestRootHex.toLowerCase()) {
-    throw new Error(`refused: STCH2 shard ${index} manifestRoot mismatch`);
-  }
-  return {
-    k,
-    n,
-    index,
-    originalByteLen,
-    manifestRootHex,
-    payloadRootHex: toHex2(payloadRoot),
-    rawBytes: u8
-  };
-}
-async function recoverStch2KofN(rawShards, expectedManifestRootHex = null) {
-  if (rawShards.length === 0) {
-    throw new Error("refused: no STCH2 shards supplied for recovery");
-  }
-  const expected = expectedManifestRootHex ? expectedManifestRootHex.toLowerCase() : null;
-  const verified = [];
-  const seenIndices = /* @__PURE__ */ new Set();
-  const skipped = [];
-  let first = null;
-  for (const raw of rawShards) {
-    let s;
-    try {
-      s = await verifyStch2Shard(raw, expected ?? first?.manifestRootHex ?? null);
-    } catch (err) {
-      skipped.push(err instanceof Error ? err.message : String(err));
-      continue;
-    }
-    if (!first) {
-      first = s;
-    } else if (s.k !== first.k || s.n !== first.n || s.originalByteLen !== first.originalByteLen) {
-      skipped.push(`refused: incompatible STCH2 shard ${s.index}`);
-      continue;
-    }
-    if (!seenIndices.has(s.index)) {
-      seenIndices.add(s.index);
-      verified.push(s);
-    }
-  }
-  if (!first || verified.length < first.k) {
-    throw new Error(
-      `refused: insufficient STCH2 shards (${verified.length}/${first?.k ?? 1} required)` + (skipped.length ? `; skipped ${skipped.length}: ${skipped[0]}` : "")
-    );
-  }
-  const chosen = verified.slice(0, first.k);
-  const k = first.k;
-  const payloadLen = chosen[0].rawBytes.byteLength - STCH2_HEADER_BYTES;
-  const encMatrix = chosen.map((s) => {
-    if (s.index < k) {
-      const row = new Array(k).fill(0);
-      row[s.index] = 1;
-      return row;
-    }
-    const parityRow = s.index - k;
-    return Array.from({ length: k }, (_, col) => cauchyParityCoeff(parityRow, col, k));
-  });
-  const decMatrix = invertGf256Matrix(encMatrix);
-  const recovered = new Uint8Array(k * payloadLen);
-  for (let dataIdx = 0; dataIdx < k; dataIdx++) {
-    const destOffset = dataIdx * payloadLen;
-    const decRow = decMatrix[dataIdx];
-    for (let srcIdx = 0; srcIdx < k; srcIdx++) {
-      const coeff = decRow[srcIdx];
-      if (coeff === 0) continue;
-      const srcPayload = chosen[srcIdx].rawBytes.subarray(STCH2_HEADER_BYTES);
-      for (let b = 0; b < payloadLen; b++) {
-        recovered[destOffset + b] ^= gf256Mul(coeff, srcPayload[b]);
-      }
-    }
-  }
-  const capsuleBytes = recovered.subarray(0, first.originalByteLen);
-  const actualHex = await sha256Hex(capsuleBytes);
-  if (actualHex !== first.manifestRootHex) {
-    throw new Error(
-      `refused: recovered STCH2 capsule SHA-256 ${actualHex} != manifestRoot ${first.manifestRootHex}`
-    );
-  }
-  return {
-    capsuleBytes: new Uint8Array(capsuleBytes),
-    manifestRootHex: actualHex,
-    k: first.k,
-    n: first.n
-  };
-}
-var KERNEL_MAINTAINER = "observer";
-var KERNEL_VERDICT_PASSED = "passed";
-var REQ_KERNEL_MAINTAINER = "(REQ-KERNEL-MAINTAINER)";
-function kernelVerificationPassed(v) {
-  return Boolean(
-    v && v.verdict === KERNEL_VERDICT_PASSED && Array.isArray(v.checks) && v.checks.length > 0 && v.checks.every((c) => c.verdict === KERNEL_VERDICT_PASSED)
-  );
-}
-function createSelfVerifiedKernelRecord(params) {
-  const passed = params.checks.length > 0 && params.checks.every((c) => c.verdict === KERNEL_VERDICT_PASSED);
-  return {
-    kappa: params.kappa,
-    genesisKappa: params.genesisKappa ?? params.kappa,
-    parent: params.parent ?? null,
-    verification: {
-      verifier: params.verifier ?? params.kappa,
-      verdict: passed ? KERNEL_VERDICT_PASSED : "failed",
-      checks: params.checks
-    },
-    maintainer: KERNEL_MAINTAINER
-  };
-}
-function createKernelCatalog(initialLineage = []) {
-  const chain2 = [...initialLineage];
-  return {
-    genesis: () => chain2.length > 0 ? chain2[0] : null,
-    head: () => chain2.length > 0 ? chain2[chain2.length - 1] : null,
-    lineage: () => [...chain2],
-    admit(r) {
-      const c = r.kappa;
-      if (r.signature !== void 0 && r.signature !== null) {
-        return {
-          ok: false,
-          refused: true,
-          message: `refused: kernel ${c} carries a key signature, but the kernel is keyless: no key can sign for it, and only the Observer's own verification admits it ${REQ_KERNEL_MAINTAINER}`
-        };
-      }
-      if (r.maintainer !== KERNEL_MAINTAINER) {
-        return {
-          ok: false,
-          refused: true,
-          message: `refused: kernel ${c} names the maintainer ${r.maintainer}, but the kernel's only maintainer is the Verdant Observer ${REQ_KERNEL_MAINTAINER}`
-        };
-      }
-      if (!kernelVerificationPassed(r.verification)) {
-        return {
-          ok: false,
-          refused: true,
-          message: `refused: the Observer's checks did not pass on kernel ${c}, so it is not admitted`
-        };
-      }
-      const v = r.verification.verifier;
-      if (r.parent === null || r.parent === void 0) {
-        if (chain2.length > 0) {
-          const head2 = chain2[chain2.length - 1];
-          return {
-            ok: false,
-            refused: true,
-            message: `refused: kernel ${c} names no parent, but the kernel's genesis is already made and the current kernel is ${head2}`
-          };
-        }
-        if (v !== c || r.genesisKappa !== c) {
-          return {
-            ok: false,
-            refused: true,
-            message: `refused: the genesis kernel ${c} was verified by ${v}, not by its own Observer`
-          };
-        }
-        chain2.push(c);
-        return {
-          ok: true,
-          refused: false,
-          message: `admitted: kernel ${c} is the kernel's genesis, verified by its own Observer with no key ${REQ_KERNEL_MAINTAINER}`
-        };
-      }
-      const genesis = chain2.length > 0 ? chain2[0] : null;
-      if (!chain2.includes(r.parent) || genesis !== r.genesisKappa) {
-        return {
-          ok: false,
-          refused: true,
-          message: `refused: the lineage of kernel ${c} does not reach the kernel's genesis (W3C PROV-O wasDerivedFrom)`
-        };
-      }
-      const head = chain2[chain2.length - 1];
-      if (r.parent !== head) {
-        return {
-          ok: false,
-          refused: true,
-          message: `refused: kernel ${c} derives from ${r.parent}, not from the current kernel ${head}`
-        };
-      }
-      if (v !== head) {
-        return {
-          ok: false,
-          refused: true,
-          message: `refused: kernel ${c} was verified by ${v}, not by the Observer of the current kernel ${head}, and no verifier outside the kernel admits a kernel`
-        };
-      }
-      chain2.push(c);
-      return {
-        ok: true,
-        refused: false,
-        message: `admitted: kernel ${c} follows ${head}, verified by the Observer of ${head} with no key ${REQ_KERNEL_MAINTAINER}`
-      };
-    }
-  };
-}
-function parseKernelPin(input) {
-  const pin = typeof input === "string" ? JSON.parse(input) : input;
-  if (pin?.spec !== KERNEL_PIN_SPEC) {
-    throw new Error(`refused: expected ${KERNEL_PIN_SPEC} pin document`);
-  }
-  const name = String(pin.name ?? "");
-  if (!VERDANT_PIN_NAME_RE.test(name)) {
-    throw new Error("refused: pin name must be stitch://verdant/<name>");
-  }
-  const capsuleKappa = String(pin.capsuleKappa ?? "").toLowerCase();
-  if (!HEX64_RE.test(capsuleKappa)) {
-    throw new Error("refused: pin capsuleKappa must be a 64-char SHA-256 hex digest");
-  }
-  const dataShardsK = Number(pin.dataShardsK);
-  const totalShardsN = Number(pin.totalShardsN);
-  const capsuleByteLen = Number(pin.capsuleByteLen);
-  if (!Number.isInteger(dataShardsK) || !Number.isInteger(totalShardsN) || dataShardsK < 1 || dataShardsK > 32 || totalShardsN < dataShardsK || totalShardsN > 64) {
-    throw new Error(`refused: invalid pin geometry k=${dataShardsK} n=${totalShardsN}`);
-  }
-  if (!Number.isInteger(capsuleByteLen) || capsuleByteLen < 1 || capsuleByteLen >= 2 ** 32) {
-    throw new Error("refused: pin capsuleByteLen must be in [1, 2^32 - 1]");
-  }
-  const mirrors = Array.isArray(pin.mirrors) ? pin.mirrors.map(String) : void 0;
-  const shardFiles = Array.isArray(pin.shardFiles) ? pin.shardFiles.map(String) : void 0;
-  const kernel = pin.kernel && typeof pin.kernel === "object" ? pin.kernel : void 0;
-  let head;
-  if (pin.head !== void 0) {
-    if (typeof pin.head !== "string" || !pin.head.startsWith("refs/")) throw new Error("refused: pin head must be a refs/ name");
-    head = pin.head;
-  }
-  let refs;
-  if (pin.refs !== void 0) {
-    if (!pin.refs || typeof pin.refs !== "object" || Array.isArray(pin.refs)) throw new Error("refused: pin refs must be an object");
-    refs = {};
-    for (const [ref, oid] of Object.entries(pin.refs)) {
-      if (!ref.startsWith("refs/") || typeof oid !== "string" || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) {
-        throw new Error(`refused: pin ref ${ref} is malformed`);
-      }
-      refs[ref] = oid;
-    }
-  }
-  const closure = pin.closure;
-  return {
-    spec: KERNEL_PIN_SPEC,
-    name,
-    capsuleKappa,
-    capsuleByteLen,
-    dataShardsK,
-    totalShardsN,
-    ...mirrors ? { mirrors } : {},
-    ...shardFiles ? { shardFiles } : {},
-    ...kernel ? { kernel } : {},
-    ...head ? { head } : {},
-    ...refs ? { refs } : {},
-    ...closure !== void 0 ? { closure } : {}
-  };
-}
-function kernelShardByteLen(pin) {
-  return STCH2_HEADER_BYTES + Math.ceil(pin.capsuleByteLen / pin.dataShardsK);
-}
-async function verifyKernelShard(pin, rawBytes) {
-  const s = await verifyStch2Shard(rawBytes, pin.capsuleKappa);
-  if (s.k !== pin.dataShardsK || s.n !== pin.totalShardsN || s.originalByteLen !== pin.capsuleByteLen || s.rawBytes.byteLength !== kernelShardByteLen(pin)) {
-    throw new Error(`refused: shard ${s.index} geometry or length differs from pin`);
-  }
-  return s;
-}
-async function createPrismIdentity(options) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    throw new Error("refused: WebCrypto SubtleCrypto unavailable for Prism identity generation");
-  }
-  const carrier = options?.carrier ?? "browser";
-  const cleanSlug = (options?.slug ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-  const keyPair = await subtle2.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const publicKeyJwk = await subtle2.exportKey("jwk", keyPair.publicKey);
-  const privateKeyJwk = await subtle2.exportKey("jwk", keyPair.privateKey);
-  const fp = (await sha256Hex(te4.encode(JSON.stringify({ x: publicKeyJwk.x, y: publicKeyJwk.y })))).slice(0, 8);
-  return {
-    schema: "verdant/prism-identity/1",
-    prismId: cleanSlug ? `prism:${cleanSlug}-${fp}` : `prism:${fp}`,
-    serviceInstanceId: `${carrier}-${fp}`,
-    carrier,
-    publicKeyJwk,
-    privateKeyJwk,
-    createdAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-}
-var CATALOG_PIN_SPEC = "verdant/catalog-pin/1";
-var CATALOG_VISIBILITY_SHARED = "shared";
-var CATALOG_VISIBILITY_PRIVATE = "private";
-var CATALOG_NAME_RE = /^stitch:\/\/verdant\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/;
-var CATALOG_REF_KEYS = /* @__PURE__ */ new Set(["name", "capsuleKappa", "visibility"]);
-var CATALOG_PIN_KEYS = /* @__PURE__ */ new Set(["spec", "name", "kernel", "entries"]);
-function assertStrictKeys(obj, allowed, label) {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) {
-      throw new Error(
-        `refused: ${label} forbids unknown or carrier field "${key}" (${CATALOG_PIN_SPEC})`
-      );
-    }
-  }
-}
-function parseCatalogReference(raw, label) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`refused: ${label} must be an object`);
-  }
-  const rec = raw;
-  assertStrictKeys(rec, CATALOG_REF_KEYS, label);
-  const name = typeof rec.name === "string" ? rec.name : "";
-  if (!CATALOG_NAME_RE.test(name)) {
-    throw new Error(`refused: ${label}.name must match stitch://verdant/<seg>(/<seg>)*`);
-  }
-  const capsuleKappa = typeof rec.capsuleKappa === "string" ? rec.capsuleKappa : "";
-  if (!HEX64_RE.test(capsuleKappa) || capsuleKappa !== capsuleKappa.toLowerCase()) {
-    throw new Error(`refused: ${label}.capsuleKappa must be 64 lowercase hex characters`);
-  }
-  const visibility = rec.visibility;
-  if (visibility !== CATALOG_VISIBILITY_SHARED && visibility !== CATALOG_VISIBILITY_PRIVATE) {
-    throw new Error(`refused: ${label}.visibility must be "shared" or "private"`);
-  }
-  return { name, capsuleKappa, visibility };
-}
-function parseCatalogPin(input) {
-  const parsed = typeof input === "string" ? JSON.parse(input) : input;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`refused: ${CATALOG_PIN_SPEC} document must be a JSON object`);
-  }
-  const rec = parsed;
-  assertStrictKeys(rec, CATALOG_PIN_KEYS, "catalog pin");
-  if (rec.spec !== CATALOG_PIN_SPEC) {
-    throw new Error(`refused: expected spec "${CATALOG_PIN_SPEC}"`);
-  }
-  const name = typeof rec.name === "string" ? rec.name : "";
-  if (!CATALOG_NAME_RE.test(name)) {
-    throw new Error("refused: catalog pin name must match stitch://verdant/<seg>(/<seg>)*");
-  }
-  const kernel = parseCatalogReference(rec.kernel, "catalog pin kernel");
-  if (!Array.isArray(rec.entries)) {
-    throw new Error("refused: catalog pin entries must be an array");
-  }
-  const entries = rec.entries.map(
-    (entry, idx) => parseCatalogReference(entry, `catalog pin entries[${idx}]`)
-  );
-  return {
-    spec: CATALOG_PIN_SPEC,
-    name,
-    kernel,
-    entries
-  };
-}
-async function checkCatalogPin(pin, expectedKernelKappa, holoHost) {
-  const kernelMatches = pin.kernel.capsuleKappa === expectedKernelKappa;
-  const kernelIsShared = pin.kernel.visibility === CATALOG_VISIBILITY_SHARED;
-  const seen = /* @__PURE__ */ new Set();
-  let hasDupOrKernelEntry = false;
-  for (const entry of pin.entries) {
-    if (entry.name === pin.kernel.name || seen.has(entry.name)) {
-      hasDupOrKernelEntry = true;
-      break;
-    }
-    seen.add(entry.name);
-  }
-  if (holoHost && holoHost.isVerified()) {
-    const gate = await holoHost.verifyCatalogPin({
-      hasUnknownOrCarrier: false,
-      kernelMatchesCurrent: kernelMatches,
-      kernelIsShared,
-      hasDupOrKernelEntry
-    });
-    if (!gate.ok || gate.refused) {
-      throw new Error(gate.raw);
-    }
-  }
-  if (!kernelMatches) {
-    throw new Error(
-      `refused: catalog pin kernel kappa ${pin.kernel.capsuleKappa} != current kernel ${expectedKernelKappa}`
-    );
-  }
-  if (!kernelIsShared) {
-    throw new Error('refused: catalog pin kernel visibility must be "shared"');
-  }
-  if (hasDupOrKernelEntry) {
-    throw new Error("refused: catalog pin contains duplicate entry or repeats kernel name");
-  }
-  const canonical = {
-    spec: CATALOG_PIN_SPEC,
-    name: pin.name,
-    kernel: {
-      name: pin.kernel.name,
-      capsuleKappa: pin.kernel.capsuleKappa,
-      visibility: pin.kernel.visibility
-    },
-    entries: pin.entries.map((e) => ({
-      name: e.name,
-      capsuleKappa: e.capsuleKappa,
-      visibility: e.visibility
-    }))
-  };
-  const catalogKappa = await sha256Hex(te4.encode(JSON.stringify(canonical)));
-  return { ok: true, catalogKappa };
-}
-var PIN_SIGNATURE_SPEC = "verdant/pin-signature/1";
-function pinSignaturePreimage(params) {
-  return te4.encode(
-    [
-      PIN_SIGNATURE_SPEC,
-      "verdant/pin/1",
-      params.name,
-      params.capsuleKappa,
-      params.headRef,
-      params.headCommit,
-      params.parentKappa ?? "genesis",
-      params.signerPrismId,
-      params.signedAt
-    ].join("\n")
-  );
-}
-async function signHostedPin(identity, params) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2 || !identity.privateKeyJwk) {
-    throw new Error("refused: maintainer private key unavailable to sign VE-88 pin");
-  }
-  if (!CATALOG_NAME_RE.test(params.name)) {
-    throw new Error("refused: VE-88 pin name must match stitch://verdant/<seg>(/<seg>)*");
-  }
-  const signedAt = (/* @__PURE__ */ new Date()).toISOString();
-  const privKey = await subtle2.importKey(
-    "jwk",
-    identity.privateKeyJwk,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"]
-  );
-  const preimage = pinSignaturePreimage({
-    ...params,
-    signerPrismId: identity.prismId,
-    signedAt
-  });
-  const sigBuf = await subtle2.sign({ name: "ECDSA", hash: "SHA-256" }, privKey, new Uint8Array(preimage));
-  return {
-    spec: PIN_SIGNATURE_SPEC,
-    action: "verdant/pin/1",
-    name: params.name,
-    capsuleKappa: params.capsuleKappa,
-    headRef: params.headRef,
-    headCommit: params.headCommit,
-    parentKappa: params.parentKappa,
-    signerPrismId: identity.prismId,
-    signedAt,
-    publicKeyJwk: identity.publicKeyJwk,
-    signatureHex: toHex2(new Uint8Array(sigBuf))
-  };
-}
-
 // scripts/verdant-mcp-server.ts
+init_stitchKernelCustody();
 init_studioGeneratorCatalog();
-
-// src/engine/verdantPushClient.ts
-init_push_engine();
-init_verdantAccessControl();
-init_studioGeneratorCatalog();
-var DIRECT_DELIVERY_RECEIPT_SCHEMA = "verdant/direct-receipt/1";
-var DIRECT_PUSH_BLOCK_SCHEMA = "verdant/direct-push-block/1";
-var DEFAULT_DIRECT_CLAIM_LEASE_MS = 4e3;
-var DEFAULT_DIRECT_RECEIPT_WAIT_MS = 1e4;
-var te5 = new TextEncoder();
-async function sha256HexBytes2(bytes) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) throw new Error("refused ERR_CRYPTO_UNAVAILABLE: SubtleCrypto missing");
-  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  const digest = new Uint8Array(await subtle2.digest("SHA-256", buf));
-  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-async function verifyDirectDeliveryReceipt(receipt2, expected) {
-  if (!receipt2 || typeof receipt2 !== "object") {
-    return { ok: false, reason: "invalid receipt payload" };
-  }
-  if (receipt2.schema !== DIRECT_DELIVERY_RECEIPT_SCHEMA) {
-    return { ok: false, reason: "schema mismatch" };
-  }
-  if (!expected.originalAudience.includes(expected.recipientPrismId)) {
-    return { ok: false, reason: "recipient outside original audience" };
-  }
-  if (receipt2.eventId !== expected.eventId) {
-    return { ok: false, reason: "eventId mismatch" };
-  }
-  if (receipt2.threadId !== expected.threadId) {
-    return { ok: false, reason: "threadId mismatch" };
-  }
-  if (receipt2.recipientPrismId !== expected.recipientPrismId) {
-    return { ok: false, reason: "recipientPrismId mismatch" };
-  }
-  if (receipt2.sealedHash !== expected.sealedHash) {
-    return { ok: false, reason: "sealedHash mismatch" };
-  }
-  if (!prismIdMatchesP256KeySync(receipt2.recipientPrismId, receipt2.publicKeyJwk)) {
-    return { ok: false, reason: "receipt publicKeyJwk does not match recipientPrismId" };
-  }
-  if (expected.expectedPublicKeyJwk && (expected.expectedPublicKeyJwk.x !== receipt2.publicKeyJwk.x || expected.expectedPublicKeyJwk.y !== receipt2.publicKeyJwk.y)) {
-    return { ok: false, reason: "receipt signing key does not match pinned recipient key" };
-  }
-  if (typeof receipt2.signatureHex !== "string" || !/^[0-9a-f]+$/i.test(receipt2.signatureHex) || receipt2.signatureHex.length % 2 !== 0) {
-    return { ok: false, reason: "malformed receipt signatureHex" };
-  }
-  const body = {
-    schema: receipt2.schema,
-    eventId: receipt2.eventId,
-    threadId: receipt2.threadId,
-    recipientPrismId: receipt2.recipientPrismId,
-    sealedHash: receipt2.sealedHash,
-    issuedAt: receipt2.issuedAt
-  };
-  try {
-    const verifyKey = await globalThis.crypto.subtle.importKey(
-      "jwk",
-      { kty: "EC", crv: "P-256", x: receipt2.publicKeyJwk.x, y: receipt2.publicKeyJwk.y, ext: true },
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["verify"]
-    );
-    const sigBytes = new Uint8Array(
-      receipt2.signatureHex.match(/../g).map((h) => parseInt(h, 16))
-    );
-    const valid = await globalThis.crypto.subtle.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      verifyKey,
-      sigBytes,
-      te5.encode(canonicalJson(body))
-    );
-    return valid ? { ok: true } : { ok: false, reason: "invalid ECDSA signature" };
-  } catch {
-    return { ok: false, reason: "receipt signature verification threw" };
-  }
-}
-function directClaimKey(eventId, recipientPrismId) {
-  return `${eventId}::${recipientPrismId}`;
-}
-var MemoryDirectRecipientClaimStore = class {
-  constructor(persistPrefix) {
-    this.persistPrefix = persistPrefix;
-    this.locks = /* @__PURE__ */ new Map();
-    this.claims = /* @__PURE__ */ new Map();
-  }
-  storageGet(key) {
-    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return null;
-    try {
-      return window.localStorage.getItem(`${this.persistPrefix}:${key}`);
-    } catch {
-      return null;
-    }
-  }
-  storageSet(key, value) {
-    if (!this.persistPrefix || typeof window === "undefined" || !window.localStorage) return;
-    try {
-      window.localStorage.setItem(`${this.persistPrefix}:${key}`, value);
-    } catch {
-    }
-  }
-  async runClaimLocked(eventId, recipientPrismId, fn) {
-    const key = directClaimKey(eventId, recipientPrismId);
-    const prev = this.locks.get(key) ?? Promise.resolve();
-    const nextRun = prev.then(fn, fn);
-    const tail = nextRun.then(
-      () => void 0,
-      () => void 0
-    );
-    this.locks.set(key, tail);
-    try {
-      return await nextRun;
-    } finally {
-      if (this.locks.get(key) === tail) {
-        this.locks.delete(key);
-      }
-    }
-  }
-  async loadClaim(eventId, recipientPrismId) {
-    const key = directClaimKey(eventId, recipientPrismId);
-    const mem = this.claims.get(key);
-    if (mem) return mem;
-    const raw = this.storageGet(key);
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed?.schema === "verdant/direct-claim/1") {
-        this.claims.set(key, parsed);
-        return parsed;
-      }
-    } catch {
-    }
-    return null;
-  }
-  async saveClaim(state) {
-    const key = directClaimKey(state.eventId, state.recipientPrismId);
-    this.claims.set(key, state);
-    this.storageSet(key, JSON.stringify(state));
-  }
-  async claimRecipient(params) {
-    return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
-      const nowMs = params.nowMs ?? Date.now();
-      const leaseMs = params.leaseMs ?? DEFAULT_DIRECT_CLAIM_LEASE_MS;
-      const existing = await this.loadClaim(params.eventId, params.recipientPrismId) ?? {
-        schema: "verdant/direct-claim/1",
-        eventId: params.eventId,
-        recipientPrismId: params.recipientPrismId,
-        threadId: params.threadId,
-        originalAudience: [...params.originalAudience],
-        sealedHash: params.sealedHash,
-        token: 0,
-        owner: null,
-        leaseUntilMs: 0,
-        transportAckCount: 0,
-        waitUntilMs: 0,
-        verifiedReceipt: null,
-        updatedAt: new Date(nowMs).toISOString()
-      };
-      const outsideOriginalAudience = !params.originalAudience.includes(params.recipientPrismId);
-      const directClaimHeldElsewhere = existing.leaseUntilMs > nowMs && existing.owner !== null && existing.owner !== params.owner;
-      const transportAccepted = existing.transportAckCount > 0;
-      const receiptWaitActive = transportAccepted && existing.waitUntilMs > nowMs;
-      const decision = evaluateGatewayDirectRecipientDecision({
-        scopeDenied: params.facts.scopeDenied,
-        audienceChanged: params.facts.audienceChanged,
-        outsideOriginalAudience,
-        verifiedReceipt: Boolean(existing.verifiedReceipt),
-        directClaimHeldElsewhere,
-        transportAccepted,
-        receiptWaitActive,
-        routeAuthorized: params.facts.routeAuthorized,
-        routeCapable: params.facts.routeCapable,
-        routeReachable: params.facts.routeReachable,
-        cooldownElapsed: params.facts.cooldownElapsed
-      });
-      if (decision !== "claimDirectRecipient") {
-        return { action: decision, state: existing };
-      }
-      const nextToken = existing.token + 1;
-      const updated = {
-        ...existing,
-        token: nextToken,
-        owner: params.owner,
-        leaseUntilMs: nowMs + leaseMs,
-        updatedAt: new Date(nowMs).toISOString()
-      };
-      await this.saveClaim(updated);
-      return { action: "claimDirectRecipient", token: nextToken, state: updated };
-    });
-  }
-  async dispatchWithClaim(params) {
-    const preCheck = await this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
-      const nowMs = params.nowMs ?? Date.now();
-      const row = await this.loadClaim(params.eventId, params.recipientPrismId);
-      if (!row) return { stop: true, action: "keepPending", row: null };
-      const outsideOriginalAudience = !row.originalAudience.includes(params.recipientPrismId);
-      const directClaimHeldElsewhere = row.leaseUntilMs > nowMs && row.owner !== null && row.owner !== params.owner;
-      const transportAccepted = row.transportAckCount > 0;
-      const receiptWaitActive = transportAccepted && row.waitUntilMs > nowMs;
-      const decision = evaluateGatewayDirectRecipientDecision({
-        scopeDenied: params.facts.scopeDenied,
-        audienceChanged: params.facts.audienceChanged,
-        outsideOriginalAudience,
-        verifiedReceipt: Boolean(row.verifiedReceipt),
-        directClaimHeldElsewhere,
-        transportAccepted,
-        receiptWaitActive,
-        routeAuthorized: params.facts.routeAuthorized,
-        routeCapable: params.facts.routeCapable,
-        routeReachable: params.facts.routeReachable,
-        cooldownElapsed: params.facts.cooldownElapsed
-      });
-      if (decision !== "claimDirectRecipient") {
-        return { stop: true, action: decision, row };
-      }
-      if (row.owner !== params.owner || row.token !== params.token || row.leaseUntilMs <= nowMs) {
-        return { stop: true, action: "fenced", row };
-      }
-      return { stop: false, row };
-    });
-    if (preCheck.stop) {
-      return { action: preCheck.action, state: preCheck.row };
-    }
-    const tx = await params.sendFn();
-    return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
-      const nowMs = params.nowMs ?? Date.now();
-      const row = await this.loadClaim(params.eventId, params.recipientPrismId);
-      if (!row || row.owner !== params.owner || row.token !== params.token) {
-        return { action: "fenced", result: tx.result, state: row };
-      }
-      if (tx.transportAccepted || tx.delivered) {
-        const waitMs = params.receiptWaitMs ?? DEFAULT_DIRECT_RECEIPT_WAIT_MS;
-        let nextReceipt = row.verifiedReceipt;
-        if (tx.receipt) {
-          const v = await verifyDirectDeliveryReceipt(tx.receipt, {
-            eventId: row.eventId,
-            threadId: row.threadId,
-            recipientPrismId: row.recipientPrismId,
-            originalAudience: row.originalAudience,
-            sealedHash: row.sealedHash
-          });
-          if (v.ok) nextReceipt = tx.receipt;
-        }
-        const directDeliveredOnly = Boolean(tx.delivered && !tx.transportAccepted);
-        const settledNow = Boolean(nextReceipt || directDeliveredOnly);
-        const updated = {
-          ...row,
-          transportAckCount: row.transportAckCount + 1,
-          waitUntilMs: settledNow ? 0 : nowMs + waitMs,
-          leaseUntilMs: 0,
-          owner: null,
-          verifiedReceipt: nextReceipt,
-          updatedAt: new Date(nowMs).toISOString()
-        };
-        await this.saveClaim(updated);
-        return {
-          action: settledNow ? "settled" : "transportAccepted",
-          result: tx.result,
-          state: updated
-        };
-      }
-      const released = {
-        ...row,
-        leaseUntilMs: 0,
-        owner: null,
-        updatedAt: new Date(nowMs).toISOString()
-      };
-      await this.saveClaim(released);
-      return { action: "keepPending", result: tx.result, state: released };
-    });
-  }
-  async settleVerifiedReceipt(params) {
-    const verified = await verifyDirectDeliveryReceipt(params.receipt, {
-      eventId: params.eventId,
-      threadId: params.threadId,
-      recipientPrismId: params.recipientPrismId,
-      originalAudience: params.originalAudience,
-      sealedHash: params.sealedHash,
-      expectedPublicKeyJwk: params.expectedPublicKeyJwk
-    });
-    if (!verified.ok) return "refused";
-    return this.runClaimLocked(params.eventId, params.recipientPrismId, async () => {
-      const existing = await this.loadClaim(params.eventId, params.recipientPrismId);
-      if (existing?.verifiedReceipt) {
-        return "duplicate";
-      }
-      const next = {
-        schema: "verdant/direct-claim/1",
-        eventId: params.eventId,
-        recipientPrismId: params.recipientPrismId,
-        threadId: params.threadId,
-        originalAudience: [...params.originalAudience],
-        sealedHash: params.sealedHash,
-        token: existing?.token ?? 0,
-        owner: null,
-        leaseUntilMs: 0,
-        transportAckCount: existing?.transportAckCount ?? 0,
-        waitUntilMs: 0,
-        verifiedReceipt: params.receipt,
-        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      await this.saveClaim(next);
-      return "recorded";
-    });
-  }
-};
-var DEFAULT_BROWSER_DIRECT_CLAIM_STORE = new MemoryDirectRecipientClaimStore("verdant:direct-claim:v1");
-
-// src/engine/verdantStitchSync.ts
-init_studioGeneratorCatalog();
-init_verdantAccessControl();
-
-// src/engine/verdantReleaseDeployer.ts
-init_studioGeneratorCatalog();
-
-// src/engine/verdantEncryptedChat.ts
-init_push_engine();
-var ENCRYPTED_CHAT_SCHEMA = "verdant/encrypted-chat/1";
-var SUBSTRATE_PROFILE_SCHEMA = "verdant/substrate-profile/1";
-var HPKE_SUITE_ID = "DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305";
-var te6 = new TextEncoder();
-var td3 = new TextDecoder();
-async function sealChatPayload(params) {
-  const entries = Object.entries(params.recipientHpkeKeys).filter(
-    ([id, pk]) => id.startsWith("prism:") && typeof pk === "string" && pk.length > 0
-  );
-  if (entries.length === 0) {
-    throw new Error("refused ERR_NO_RECIPIENT_KEYS: at least one recipient HPKE public key is required");
-  }
-  const plaintext = te6.encode(JSON.stringify(params.innerPayload));
-  const recipients = {};
-  for (const [prismId, pkB64u] of entries) {
-    const pkBytes = unb64u2(pkB64u);
-    const { enc: enc3, ct } = await sealOffer(pkBytes, plaintext);
-    recipients[prismId] = {
-      enc: b64u(enc3),
-      ct: b64u(ct)
-    };
-  }
-  return {
-    type: ENCRYPTED_CHAT_SCHEMA,
-    schema: ENCRYPTED_CHAT_SCHEMA,
-    suite: HPKE_SUITE_ID,
-    threadId: params.threadId,
-    senderPrismId: params.senderPrismId,
-    at: params.at ?? (/* @__PURE__ */ new Date()).toISOString(),
-    recipients
-  };
-}
-async function openChatPayload(params) {
-  if (!params.sealed || params.sealed.schema !== ENCRYPTED_CHAT_SCHEMA || !params.sealed.recipients) {
-    return null;
-  }
-  const matchId = params.recipientPrismIds.find(
-    (id) => Object.prototype.hasOwnProperty.call(params.sealed.recipients, id)
-  );
-  if (!matchId) return null;
-  const box = params.sealed.recipients[matchId];
-  if (!box?.enc || !box?.ct || !params.hpkePrivateJwk?.d) return null;
-  const sk = await x25519Private(unb64u2(params.hpkePrivateJwk.d));
-  const pt = await openOffer(sk, unb64u2(box.enc), unb64u2(box.ct));
-  return JSON.parse(td3.decode(pt));
-}
-
-// src/engine/verdantAgentIdentity.ts
-init_studioGeneratorCatalog();
-var te7 = new TextEncoder();
-
-// src/engine/verdantHelperOnboarding.ts
-init_studioGeneratorCatalog();
-var HELPER_AUTHORIZATION_SCHEMA = "verdant/helper-authorization/1";
-var HELPER_REVOCATION_SCHEMA = "verdant/helper-revocation/1";
-var te8 = new TextEncoder();
-function hexToBytes3(hex3) {
-  const clean = hex3.trim();
-  if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
-    throw new Error("Invalid hex signature");
-  }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-async function verifyDigestP256(publicKeyJwk, digest, signatureHex) {
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2 || !publicKeyJwk) return false;
-  try {
-    const key = await subtle2.importKey(
-      "jwk",
-      publicKeyJwk,
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["verify"]
-    );
-    const sig = hexToBytes3(signatureHex);
-    const sigArr = new Uint8Array(sig.byteLength);
-    sigArr.set(sig);
-    return await subtle2.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      key,
-      sigArr,
-      te8.encode(digest)
-    );
-  } catch {
-    return false;
-  }
-}
-async function verifyHelperAuthorization(params) {
-  const a = params.authz;
-  if (!a || a.schema !== HELPER_AUTHORIZATION_SCHEMA) {
-    return { ok: false, reason: "ERR_INVALID_AUTHZ_SCHEMA" };
-  }
-  if (params.revokedPrismIds.has(a.helperPrismId)) {
-    return { ok: false, reason: `ERR_HELPER_REVOKED: ${a.helperPrismId} has been revoked` };
-  }
-  if (params.expectedHelperPrismId && a.helperPrismId !== params.expectedHelperPrismId) {
-    return { ok: false, reason: "ERR_AUTHZ_HELPER_MISMATCH" };
-  }
-  if (params.expectedOwnerKey && (a.ownerPublicKeyJwk?.x !== params.expectedOwnerKey.x || a.ownerPublicKeyJwk?.y !== params.expectedOwnerKey.y)) {
-    return { ok: false, reason: "ERR_AUTHZ_UNTRUSTED_OWNER_KEY" };
-  }
-  const unsigned = {
-    schema: a.schema,
-    grantId: a.grantId,
-    inviteId: a.inviteId,
-    ownerPrismId: a.ownerPrismId,
-    ownerPublicKeyJwk: a.ownerPublicKeyJwk,
-    helperPrismId: a.helperPrismId,
-    helperIpnsMailbox: a.helperIpnsMailbox,
-    helperPublicKeyJwk: a.helperPublicKeyJwk,
-    helperHpkePublicKey: a.helperHpkePublicKey,
-    label: a.label,
-    scopes: a.scopes,
-    issuedAt: a.issuedAt
-  };
-  const expectedDigest = blake3Digest(canonicalJson(unsigned));
-  if (expectedDigest !== a.digest) {
-    return { ok: false, reason: "ERR_AUTHZ_DIGEST_MISMATCH" };
-  }
-  const validSig = await verifyDigestP256(a.ownerPublicKeyJwk, a.digest, a.signatureHex);
-  if (!validSig) {
-    return { ok: false, reason: "ERR_AUTHZ_SIGNATURE_INVALID" };
-  }
-  return { ok: true };
-}
-async function verifyHelperRevocation(params) {
-  const r = params.revocation;
-  if (!r || r.schema !== HELPER_REVOCATION_SCHEMA || !r.targetPrismId) {
-    return { ok: false, reason: "ERR_INVALID_REVOCATION_SCHEMA" };
-  }
-  if (params.trustedOwnerKeys && params.trustedOwnerKeys.length > 0) {
-    const matchesOwner = params.trustedOwnerKeys.some(
-      (k) => k.x === r.ownerPublicKeyJwk?.x && k.y === r.ownerPublicKeyJwk?.y
-    );
-    if (!matchesOwner) {
-      return { ok: false, reason: "ERR_REVOCATION_UNTRUSTED_SIGNER" };
-    }
-  }
-  const unsigned = {
-    schema: r.schema,
-    revocationId: r.revocationId,
-    ownerPrismId: r.ownerPrismId,
-    ownerPublicKeyJwk: r.ownerPublicKeyJwk,
-    targetPrismId: r.targetPrismId,
-    ...r.targetIpnsMailbox ? { targetIpnsMailbox: r.targetIpnsMailbox } : {},
-    reason: r.reason,
-    revokedAt: r.revokedAt
-  };
-  const expectedDigest = blake3Digest(canonicalJson(unsigned));
-  if (expectedDigest !== r.digest) {
-    return { ok: false, reason: "ERR_REVOCATION_DIGEST_MISMATCH" };
-  }
-  const validSig = await verifyDigestP256(r.ownerPublicKeyJwk, r.digest, r.signatureHex);
-  if (!validSig) {
-    return { ok: false, reason: "ERR_REVOCATION_SIGNATURE_INVALID" };
-  }
-  return { ok: true };
-}
-
-// src/engine/verdantStitchSync.ts
-var te9 = new TextEncoder();
-function fromHex2(hex3) {
-  if (typeof hex3 !== "string" || hex3.length === 0 || hex3.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex3)) {
-    return null;
-  }
-  const out = new Uint8Array(hex3.length / 2);
-  for (let i = 0; i < out.length; i += 1) {
-    out[i] = Number.parseInt(hex3.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-function p256KeyThumbprint(jwk) {
-  if (!jwk || jwk.kty !== "EC" || jwk.crv !== "P-256") return null;
-  if (typeof jwk.x !== "string" || typeof jwk.y !== "string" || !jwk.x || !jwk.y) return null;
-  return `${jwk.x}.${jwk.y}`;
-}
-async function verifyStitchThreadEvent(params) {
-  const { event: ev, thread, pinnedKeys, humanHandleAliases } = params;
-  if (!ev || ev.schema !== "verdant/thread-event/1") {
-    return { ok: false, reason: "refused: unsupported thread event schema" };
-  }
-  if (!thread) {
-    return { ok: false, reason: `refused: unknown thread ${ev.threadId}` };
-  }
-  const thumb = p256KeyThumbprint(ev.publicKeyJwk);
-  if (!thumb) {
-    return { ok: false, reason: "refused: missing or non-P-256 publicKeyJwk" };
-  }
-  const sigBytes = fromHex2(ev.signatureHex);
-  if (!sigBytes || sigBytes.length < 64) {
-    return { ok: false, reason: "refused: missing or malformed ECDSA signatureHex" };
-  }
-  const isMember = thread.participants.some((p) => {
-    if (p.prismId === ev.senderPrismId) return true;
-    if (p.kind === "human" && p.githubHandle && p.prismId === `prism:${p.githubHandle}` && humanHandleAliases?.get(p.githubHandle)?.has(ev.senderPrismId)) {
-      return true;
-    }
-    return false;
-  });
-  if (!isMember) {
-    return {
-      ok: false,
-      reason: `refused: sender ${ev.senderPrismId} is not a member of thread ${thread.id}`
-    };
-  }
-  const pinned = pinnedKeys.get(ev.senderPrismId);
-  if (pinned && pinned !== thumb) {
-    return {
-      ok: false,
-      reason: `refused: public key mismatch for ${ev.senderPrismId} (possible impersonation)`
-    };
-  }
-  if (!pinned && /^prism:(?:[a-z0-9-]+-)?([0-9a-f]{8})$/i.test(ev.senderPrismId) && !prismIdMatchesP256KeySync(ev.senderPrismId, ev.publicKeyJwk)) {
-    return {
-      ok: false,
-      reason: `refused ERR_KEY_BINDING: publicKeyJwk does not derive ${ev.senderPrismId}`
-    };
-  }
-  const unsigned = {
-    schema: "verdant/thread-event/1",
-    threadId: ev.threadId,
-    kind: ev.kind,
-    at: ev.at,
-    senderPrismId: ev.senderPrismId,
-    senderKind: ev.senderKind,
-    mlsEpoch: ev.mlsEpoch,
-    body: ev.body,
-    ...ev.data !== void 0 ? { data: ev.data } : {}
-  };
-  const orderConflict = keyOrderConflict(unsigned);
-  if (orderConflict) {
-    return {
-      ok: false,
-      reason: `refused ERR_KEY_ORDER: locale-ambiguous key pair (${orderConflict[0]}, ${orderConflict[1]})`
-    };
-  }
-  const expectedDigest = `blake3:${blake3(te9.encode(jcs(unsigned)))}`;
-  if (ev.digest !== expectedDigest) {
-    return { ok: false, reason: `refused: BLAKE3 digest mismatch on ${ev.id}` };
-  }
-  const expectedId = `evt-${expectedDigest.slice(7, 19)}`;
-  if (ev.id !== expectedId) {
-    return { ok: false, reason: `refused: event id mismatch (${ev.id} != ${expectedId})` };
-  }
-  const subtle2 = globalThis.crypto?.subtle;
-  if (!subtle2) {
-    return { ok: false, reason: "refused: WebCrypto SubtleCrypto unavailable for verification" };
-  }
-  try {
-    const verifyKey = await subtle2.importKey(
-      "jwk",
-      { kty: "EC", crv: "P-256", x: ev.publicKeyJwk.x, y: ev.publicKeyJwk.y, ext: true },
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["verify"]
-    );
-    const valid = await subtle2.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      verifyKey,
-      new Uint8Array(sigBytes),
-      te9.encode(jcs({ ...unsigned, digest: ev.digest }))
-    );
-    if (!valid) {
-      return { ok: false, reason: `refused: invalid ECDSA P-256 signature on ${ev.id}` };
-    }
-  } catch (err) {
-    return {
-      ok: false,
-      reason: `refused: signature verification error (${err instanceof Error ? err.message : String(err)})`
-    };
-  }
-  return { ok: true, keyThumbprint: thumb };
-}
-function threadRecordRefusal(held, incoming, envelopeSender, revokedPrismIds) {
-  if (revokedPrismIds && revokedPrismIds.size > 0) {
-    if (revokedPrismIds.has(envelopeSender)) {
-      return `refused ERR_HELPER_REVOKED: ${envelopeSender} is revoked and cannot update ${incoming.id}`;
-    }
-    const revokedMember = incoming.participants.find((p) => revokedPrismIds.has(p.prismId));
-    if (revokedMember) {
-      return `refused ERR_REVOKED_MEMBER_READMISSION: ${revokedMember.prismId} is revoked and cannot be admitted to ${incoming.id}`;
-    }
-  }
-  const authorizedBy = held ?? incoming;
-  const senderEntry = authorizedBy.participants.find((p) => p.prismId === envelopeSender);
-  if (!senderEntry) {
-    return `refused ERR_SPOOFED_THREAD_MEMBERSHIP: ${envelopeSender} is not a participant of ${incoming.id}`;
-  }
-  if (held) {
-    const heldIds = new Set(held.participants.map((p) => p.prismId));
-    const incomingIds = new Set(incoming.participants.map((p) => p.prismId));
-    const membershipChanged = heldIds.size !== incomingIds.size || [...incomingIds].some((id) => !heldIds.has(id));
-    const heldHasHuman = held.participants.some((p) => p.kind === "human");
-    if (membershipChanged && heldHasHuman && senderEntry.kind === "agent") {
-      return `refused ERR_UNAUTHORIZED_ROSTER_MUTATION: agent ${envelopeSender} cannot mutate membership of human-owned thread ${incoming.id}`;
-    }
-  }
-  return null;
-}
+init_verdantStitchSync();
+init_verdantHelperOnboarding();
+init_verdantEnvelopeV2();
+init_verdantOpenTransport();
 
 // scripts/verdant-forge-bridge.ts
+init_stitchKernelCustody();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash, randomBytes as randomBytes2 } from "node:crypto";
 import {
@@ -6660,6 +7320,7 @@ import { createServer as createServer2 } from "node:http";
 import { dirname, join as join2, resolve as resolve3 } from "node:path";
 
 // scripts/verdant-webrtc-seeder.ts
+init_stitchKernelCustody();
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -8963,15 +9624,17 @@ if (process.argv[1] && resolve3(process.argv[1]) === resolve3(import.meta.filena
 }
 
 // scripts/verdant-mcp-server.ts
-import { createHash as createHash3 } from "node:crypto";
+init_verdantEncryptedChat();
+init_verdantPushClient();
+import { createHash as createHash4 } from "node:crypto";
 
 // scripts/verdant-mcp-studio-adapter.ts
 import { execFileSync, spawn as spawn3 } from "node:child_process";
-import { createHash as createHash2, randomBytes as randomBytes3, randomUUID } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes3, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync as existsSync3,
-  mkdirSync as mkdirSync3,
+  mkdirSync as mkdirSync4,
   mkdtempSync,
   readdirSync as readdirSync2,
   readFileSync as readFileSync3,
@@ -8979,8 +9642,104 @@ import {
   rmSync,
   writeFileSync as writeFileSync3
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { join as join4 } from "node:path";
+
+// scripts/verdant-native-push-owner.ts
+import { createHash as createHash2 } from "node:crypto";
+import { lstatSync, mkdirSync as mkdirSync3, realpathSync, unlinkSync } from "node:fs";
+import { createConnection, createServer as createServer3 } from "node:net";
 import { join as join3 } from "node:path";
+var VerdantNativePushOwner = class {
+  constructor(dataDir, underLock) {
+    this.dataDir = dataDir;
+    this.underLock = underLock;
+    this.watchers = /* @__PURE__ */ new Set();
+    this.generation = 0;
+  }
+  socketPath() {
+    const name = createHash2("sha256").update(realpathSync(this.dataDir)).digest("hex").slice(0, 32);
+    if (process.platform === "win32") return "\\\\.\\pipe\\verdant-push-" + name;
+    const uid = process.getuid();
+    const root = join3("/tmp", "verdant-push-owner-" + uid);
+    mkdirSync3(root, { recursive: true, mode: 448 });
+    const st = lstatSync(root);
+    if (!st.isDirectory() || st.uid !== uid || (st.mode & 63) !== 0)
+      throw new Error("refused: push ownership socket directory must be private to the current user");
+    return join3(root, name + ".sock");
+  }
+  async acquire(onOwnerGone) {
+    const generation = this.generation;
+    return this.underLock(async () => {
+      if (generation !== this.generation) return false;
+      if (this.server) return true;
+      if (this.watcher) return false;
+      const path = this.socketPath();
+      const existing = createConnection(path);
+      const connected = await new Promise((resolve5, reject) => {
+        existing.once("connect", () => resolve5(true));
+        existing.once("error", (err) => {
+          if (err.code === "ENOENT" || err.code === "ECONNREFUSED") resolve5(false);
+          else reject(err);
+        });
+      });
+      if (generation !== this.generation) {
+        existing.destroy();
+        return false;
+      }
+      if (connected) {
+        this.watcher = existing;
+        existing.unref();
+        existing.once("close", () => {
+          if (this.watcher !== existing) return;
+          this.watcher = void 0;
+          onOwnerGone();
+        });
+        return false;
+      }
+      existing.destroy();
+      if (process.platform !== "win32") {
+        try {
+          if (!lstatSync(path).isSocket()) throw new Error("refused: push ownership path is not a socket");
+          unlinkSync(path);
+        } catch (err) {
+          if (err.code !== "ENOENT") throw err;
+        }
+      }
+      const server = createServer3((socket) => {
+        this.watchers.add(socket);
+        socket.unref();
+        socket.once("data", () => socket.destroy());
+        socket.on("error", () => socket.destroy());
+        socket.once("close", () => this.watchers.delete(socket));
+      });
+      await new Promise((resolve5, reject) => {
+        server.once("error", reject);
+        server.listen(path, resolve5);
+      });
+      if (generation !== this.generation) {
+        server.close();
+        return false;
+      }
+      server.unref();
+      this.server = server;
+      return true;
+    });
+  }
+  close() {
+    this.generation++;
+    const watcher = this.watcher;
+    this.watcher = void 0;
+    watcher?.destroy();
+    this.server?.close();
+    this.server = void 0;
+    for (const sock of this.watchers) sock.destroy();
+    this.watchers.clear();
+  }
+};
+
+// scripts/verdant-mcp-studio-adapter.ts
 init_push_engine();
 
 // src/generated/studio/push-mcp-handlers.mjs
@@ -9228,8 +9987,68 @@ async function threadEvent(node, a) {
   return { event: meta, body: b.slice(offset, offset + EVENT_SLICE), offset, nextOffset: offset + EVENT_SLICE < b.length ? offset + EVENT_SLICE : null, bodyLength: b.length };
 }
 
+// scripts/pinned-assessor-key.mjs
+function assessorPinIssue(pins) {
+  if (pins != null && (typeof pins !== "object" || Array.isArray(pins))) {
+    return { state: "refused", reason: "malformed approved assessor binding" };
+  }
+  const { assessorBindingId, assessorBindingSha256 } = pins ?? {};
+  if (assessorBindingId != null && (typeof assessorBindingId !== "string" || !assessorBindingId.trim()) || assessorBindingSha256 != null && (typeof assessorBindingSha256 !== "string" || assessorBindingSha256.length !== 64 || !/^[0-9a-f]{64}$/.test(assessorBindingSha256))) {
+    return { state: "refused", reason: "malformed approved assessor binding" };
+  }
+  if (assessorBindingId == null || assessorBindingSha256 == null) {
+    return { state: "pending", reason: "missing approved assessor binding" };
+  }
+  return null;
+}
+async function resolvePinnedAssessorKey(pins, readBinding) {
+  const issue = assessorPinIssue(pins);
+  if (issue) return issue;
+  const { assessorBindingId, assessorBindingSha256 } = pins;
+  try {
+    const enrolled = await readBinding(assessorBindingId, assessorBindingSha256);
+    if (enrolled?.state === "temporarily-unavailable") {
+      return { state: "pending", reason: "assessor binding temporarily unavailable" };
+    }
+    if (enrolled == null) return { state: "pending", reason: "missing enrolled assessor binding" };
+    if (!(ArrayBuffer.isView(enrolled) && enrolled.BYTES_PER_ELEMENT === 1) && !Array.isArray(enrolled)) {
+      return { state: "refused", reason: "invalid assessor binding bytes" };
+    }
+    const bytes = Uint8Array.from(enrolled);
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const digest = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (digest !== assessorBindingSha256) {
+      return { state: "refused", reason: "assessor binding digest differs" };
+    }
+    const binding = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    const jwk = binding?.signature_trust_root;
+    if (binding?.schema !== "prismpm/authority-binding/1" || binding.id !== assessorBindingId || binding.source_role !== "normative" || !jwk || Object.keys(jwk).sort().join(",") !== "crv,kty,x,y" || jwk.kty !== "EC" || jwk.crv !== "P-256") {
+      return { state: "refused", reason: "invalid assessor binding" };
+    }
+    const assessorKey = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"]
+    );
+    return { state: "resolved", assessorKey };
+  } catch (error) {
+    return { state: "refused", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+// scripts/verdant-mcp-studio-adapter.ts
+init_history_identity();
+
 // src/generated/studio/history-kappa.mjs
 var te12 = new TextEncoder();
+
+// scripts/verdant-mcp-studio-adapter.ts
+init_stitchKernelCustody();
+init_verdantEncryptedChat();
+init_studioGeneratorCatalog();
+init_verdantPushClient();
 
 // src/generated/studio/push-mcp-tools.json
 var push_mcp_tools_default = { tools: [
@@ -9286,7 +10105,7 @@ function writeBytesAtomic(filePath, bytes, mode) {
   renameSync(tmp, filePath);
 }
 function sha256HexNode(bytes) {
-  return createHash2("sha256").update(bytes).digest("hex");
+  return createHash3("sha256").update(bytes).digest("hex");
 }
 function uncompressedP256PublicBytes(jwk) {
   if (!jwk.x || !jwk.y) throw new Error("refused: invalid P-256 public JWK");
@@ -9300,6 +10119,8 @@ function uncompressedP256PublicBytes(jwk) {
 }
 var VerdantMcpStudioAdapter = class {
   constructor(host) {
+    this.generation = 0;
+    this.disposed = false;
     this.autopushStop = null;
     this.autopushConnected = false;
     /** Live listener socket and channel table, so per-peer channels can be registered while connected. */
@@ -9308,19 +10129,20 @@ var VerdantMcpStudioAdapter = class {
     this.autopushEndpointWaiters = /* @__PURE__ */ new Map();
     this.derivedKeyCache = null;
     this.host = host;
-    this.pushDir = join3(host.dataDir, "push");
-    this.pushInboxDir = join3(this.pushDir, "inbox");
-    this.pushBindingsPath = join3(this.pushDir, "bindings.json");
-    this.pushIndexPath = join3(this.pushDir, "inbox-index.json");
-    this.peerProfilesPath = join3(this.pushDir, "peer-profiles.json");
-    this.autopushStatePath = join3(this.pushDir, "autopush-state.json");
-    this.authoritiesDir = join3(host.custodyDir, "authorities");
-    this.forgeJobsDir = join3(host.cwd, ".verdant", "forge", "jobs");
-    this.forgeReceiptsDir = join3(host.cwd, ".verdant", "forge", "receipts");
-    mkdirSync3(this.pushInboxDir, { recursive: true });
-    mkdirSync3(this.authoritiesDir, { recursive: true });
-    mkdirSync3(this.forgeJobsDir, { recursive: true });
-    mkdirSync3(this.forgeReceiptsDir, { recursive: true });
+    this.pushOwner = new VerdantNativePushOwner(host.dataDir, (fn) => host.withPushOwnerLock(fn));
+    this.pushDir = join4(host.dataDir, "push");
+    this.pushInboxDir = join4(this.pushDir, "inbox");
+    this.pushBindingsPath = join4(this.pushDir, "bindings.json");
+    this.pushIndexPath = join4(this.pushDir, "inbox-index.json");
+    this.peerProfilesPath = join4(this.pushDir, "peer-profiles.json");
+    this.autopushStatePath = join4(this.pushDir, "autopush-state.json");
+    this.authoritiesDir = join4(host.custodyDir, "authorities");
+    this.forgeJobsDir = join4(host.cwd, ".verdant", "forge", "jobs");
+    this.forgeReceiptsDir = join4(host.cwd, ".verdant", "forge", "receipts");
+    mkdirSync4(this.pushInboxDir, { recursive: true });
+    mkdirSync4(this.authoritiesDir, { recursive: true });
+    mkdirSync4(this.forgeJobsDir, { recursive: true });
+    mkdirSync4(this.forgeReceiptsDir, { recursive: true });
   }
   async ensureDerivedPushKeys() {
     const id = await this.host.getIdentity();
@@ -9378,7 +10200,7 @@ var VerdantMcpStudioAdapter = class {
     const index = this.readInboxIndex();
     const existing = index.find((e) => e.cid === cid);
     if (existing) return existing;
-    const blockPath = join3(this.pushInboxDir, `${cid}.bin`);
+    const blockPath = join4(this.pushInboxDir, `${cid}.bin`);
     writeBytesAtomic(blockPath, bytes);
     const entry = {
       cid,
@@ -9392,11 +10214,115 @@ var VerdantMcpStudioAdapter = class {
   }
   readInboxBlock(cid) {
     if (!cid || cid.includes("/") || cid.includes("\\") || cid.includes("..")) return null;
-    const p = join3(this.pushInboxDir, `${cid}.bin`);
+    const p = join4(this.pushInboxDir, `${cid}.bin`);
     if (existsSync3(p)) return new Uint8Array(readFileSync3(p));
-    const legacy = join3(this.host.cwd, ".verdant", "forge", "autopush-inbox", `${cid}.bin`);
+    const legacy = join4(this.host.cwd, ".verdant", "forge", "autopush-inbox", `${cid}.bin`);
     if (existsSync3(legacy)) return new Uint8Array(readFileSync3(legacy));
     return null;
+  }
+  /** Full direct envelopes and small legacy messages use the same signature verifier in the host. */
+  async openPushMessage(block2, directOnly = false, replay = false) {
+    const parsed = JSON.parse(new TextDecoder().decode(block2));
+    if (parsed?.schema === DIRECT_DELIVERY_RECEIPT_SCHEMA) {
+      await this.host.onDirectReceipt(parsed);
+      return;
+    }
+    const direct = parsed?.schema === DIRECT_PUSH_BLOCK_SCHEMA;
+    if (directOnly && !direct) return;
+    const sealed = direct ? parsed.sealedEnvelope?.type === ENCRYPTED_CHAT_SCHEMA && parsed.sealedEnvelope.sealedChat : parsed?.schema === ENCRYPTED_CHAT_SCHEMA ? parsed : parsed?.sealedChat;
+    if (!sealed || sealed.schema !== ENCRYPTED_CHAT_SCHEMA || !this.host.onEncryptedChatReceived) return;
+    const inner = await this.tryOpenEncryptedChat(sealed);
+    if (!inner) return;
+    if (direct) {
+      const ev = inner.event;
+      if (inner.type !== "verdant/thread-event/1" || !ev || parsed.threadId !== sealed.threadId || ev.threadId !== sealed.threadId || ev.senderPrismId !== sealed.senderPrismId) return;
+    }
+    const admitted = await this.host.onEncryptedChatReceived(inner, direct);
+    if (!admitted || !direct || !parsed.sealedEnvelope || typeof parsed.eventId !== "string") return;
+    const sender = sealed.senderPrismId;
+    if (this.readBindings()[sender]?.signedBy !== sender || !await this.host.isAuthorizedPeerKey?.(sender, sender)) return;
+    const expectedAudience = this.host.getThreadAudience(sealed.threadId);
+    if (!expectedAudience || !Array.isArray(parsed.originalAudience) || canonicalJson([...expectedAudience].sort()) !== canonicalJson([...parsed.originalAudience].sort()) || canonicalJson(Object.keys(sealed.recipients).sort()) !== canonicalJson([...expectedAudience].sort())) return;
+    const event = inner.event;
+    if (parsed.eventId !== event.digest && parsed.eventId !== blake3Digest(canonicalJson({ threadId: sealed.threadId, inner }))) return;
+    const sealedHash = sha256HexNode(new TextEncoder().encode(canonicalJson(parsed.sealedEnvelope)));
+    const dir = join4(this.pushDir, "direct-receipts");
+    mkdirSync4(dir, { recursive: true, mode: 448 });
+    const name = sha256HexNode(new TextEncoder().encode(canonicalJson([sender, sealed.threadId, parsed.eventId, sealedHash])));
+    const path = join4(dir, name + ".json");
+    const eventId = parsed.eventId;
+    const issued = await this.host.withPushOwnerLock(async () => {
+      if (existsSync3(path)) return JSON.parse(readFileSync3(path, "utf8"));
+      const receipt2 = await createSignedDirectDeliveryReceipt({
+        recipientIdentity: await this.host.getIdentity(),
+        eventId,
+        threadId: sealed.threadId,
+        sealedHash
+      });
+      const record = { receipt: receipt2, accepted: false };
+      writeJsonAtomic(path, record, 384);
+      return record;
+    });
+    if (replay && issued.accepted) return;
+    const res = await this.sendPushFile({ peer: sender, bytes: new TextEncoder().encode(JSON.stringify(issued.receipt)), urgency: "high" });
+    if (res.transport === "accepted") writeJsonAtomic(path, { ...issued, accepted: true }, 384);
+  }
+  async tryDirectManifest(manifestCid, block2, replay = false) {
+    let manifest;
+    try {
+      manifest = JSON.parse(new TextDecoder().decode(block2));
+    } catch {
+      return;
+    }
+    if (manifest?.schema !== "verdant/file-manifest/1" || !Array.isArray(manifest.chunks) || !manifest.chunks.length || !manifest.chunks.every((cid) => typeof cid === "string" && /^bafkrei[a-z2-7]{52}$/.test(cid)) || manifest.contentEncoding !== void 0 || manifest.wrapsManifest || typeof manifest.label !== "string" || !/^(?:direct-|file-[0-9a-f]{12}$)/.test(manifest.label)) return;
+    const first = this.readInboxBlock(manifest.chunks[0]);
+    if (first && !new TextDecoder().decode(first.subarray(0, 100)).startsWith('{"eventId":')) return;
+    for (const cid of manifest.chunks) {
+      if (this.readInboxBlock(cid)) continue;
+      const pending = join4(this.pushDir, "direct-awaiting", cid);
+      mkdirSync4(pending, { recursive: true });
+      writeFileSync3(join4(pending, manifestCid), "", { mode: 384 });
+      return;
+    }
+    const bytes = await receiveFile(manifestCid, (cid) => this.readInboxBlock(cid));
+    await this.openPushMessage(bytes, true, replay);
+  }
+  async replayStoredDirectMessages() {
+    for (const { cid } of this.readInboxIndex()) {
+      const block2 = this.readInboxBlock(cid);
+      if (!block2) continue;
+      try {
+        await this.openPushMessage(block2, true, true);
+      } catch {
+      }
+      try {
+        await this.tryDirectManifest(cid, block2, true);
+      } catch {
+      }
+    }
+  }
+  async receivePushBlock(block2) {
+    const { cid } = await this.acceptInboxBlock(block2);
+    try {
+      await this.openPushMessage(block2);
+    } catch {
+    }
+    try {
+      await this.tryDirectManifest(cid, block2);
+    } catch {
+    }
+    const pending = join4(this.pushDir, "direct-awaiting", cid);
+    if (!existsSync3(pending)) return;
+    for (const manifestCid of readdirSync2(pending)) {
+      const bytes = this.readInboxBlock(manifestCid);
+      if (bytes) {
+        try {
+          await this.tryDirectManifest(manifestCid, bytes);
+        } catch {
+        }
+      }
+      rmSync(join4(pending, manifestCid), { force: true });
+    }
   }
   async buildPushNode() {
     const id = await this.host.getIdentity();
@@ -9489,7 +10415,7 @@ var VerdantMcpStudioAdapter = class {
     };
     const sendBlock = (block2) => this.handlePushTool("verdant_push_send", { peer: params.peer, blockBase64url: E.b64u(block2), ...extra });
     if (bytes.length <= E.MAX_PLAINTEXT && !params.label) return sendBlock(bytes);
-    const sha2564 = createHash2("sha256").update(bytes).digest("hex");
+    const sha2564 = createHash3("sha256").update(bytes).digest("hex");
     const blocks = [];
     const chunkCids = [];
     for (let o = 0; o < bytes.length; o += PUSH_CHUNK_BYTES) {
@@ -9511,7 +10437,7 @@ var VerdantMcpStudioAdapter = class {
         blocks.push(chunk);
         inner.push(await E.cidOf(chunk));
       }
-      const mSha = createHash2("sha256").update(manifest).digest("hex");
+      const mSha = createHash3("sha256").update(manifest).digest("hex");
       const mCid = await E.cidOf(manifest);
       manifest = new TextEncoder().encode(
         JSON.stringify({
@@ -9552,7 +10478,9 @@ var VerdantMcpStudioAdapter = class {
     const h = handlers(node);
     const fn = h[name];
     if (!fn) throw new Error(`refused ERR_UNKNOWN_TOOL: ${name}`);
-    return fn(args);
+    const result = await fn(args);
+    if (name === "verdant_push_register") await this.replayStoredDirectMessages();
+    return result;
   }
   /**
    * Returns the Set of all Git commit OIDs held inside `<custodyDir>/<kappa>/`, caching
@@ -9560,10 +10488,10 @@ var VerdantMcpStudioAdapter = class {
    */
   async getCapsuleCommits(capsuleKappa) {
     const kappa3 = capsuleKappa.trim().toLowerCase();
-    const pkgDir = join3(this.host.custodyDir, kappa3);
-    const pinPath = join3(pkgDir, "pin.json");
+    const pkgDir = join4(this.host.custodyDir, kappa3);
+    const pinPath = join4(pkgDir, "pin.json");
     if (!existsSync3(pinPath)) return null;
-    const cachePath = join3(pkgDir, "commits.json");
+    const cachePath = join4(pkgDir, "commits.json");
     if (existsSync3(cachePath)) {
       try {
         const cached = JSON.parse(readFileSync3(cachePath, "utf8"));
@@ -9588,7 +10516,7 @@ var VerdantMcpStudioAdapter = class {
     if (shardFiles.length >= pin.dataShardsK) {
       try {
         const recovered = await recoverStch2KofN(
-          shardFiles.map((f) => new Uint8Array(readFileSync3(join3(pkgDir, f)))),
+          shardFiles.map((f) => new Uint8Array(readFileSync3(join4(pkgDir, f)))),
           pin.capsuleKappa
         );
         const cap = recovered.capsuleBytes;
@@ -9596,10 +10524,10 @@ var VerdantMcpStudioAdapter = class {
           const metaLen = Number(new DataView(cap.buffer, cap.byteOffset + 16, 8).getBigUint64(0, true));
           const packBytes = cap.subarray(24 + metaLen);
           if (packBytes.byteLength >= 12 && Buffer.from(packBytes.subarray(0, 4)).toString("ascii") === "PACK") {
-            const tmpDir = mkdtempSync(join3(tmpdir(), "verdant-commits-"));
+            const tmpDir = mkdtempSync(join4(tmpdir(), "verdant-commits-"));
             try {
-              const packFile = join3(tmpDir, "capsule.pack");
-              const idxFile = join3(tmpDir, "capsule.idx");
+              const packFile = join4(tmpDir, "capsule.pack");
+              const idxFile = join4(tmpDir, "capsule.idx");
               writeFileSync3(packFile, packBytes);
               execFileSync("git", ["index-pack", "-o", idxFile, packFile], {
                 stdio: ["ignore", "ignore", "pipe"],
@@ -9654,19 +10582,44 @@ var VerdantMcpStudioAdapter = class {
       keys2.push(`kappa-${compact.capsuleKappa.toLowerCase()}`);
     }
     for (const k of keys2) {
-      writeJsonAtomic(join3(this.forgeReceiptsDir, `${k}.json`), compact);
+      writeJsonAtomic(join4(this.forgeReceiptsDir, `${k}.json`), compact);
     }
     return compact;
+  }
+  async readAuthorityBytes(sha2564) {
+    if (sha2564.length !== 64 || !/^[0-9a-f]{64}$/i.test(sha2564)) return null;
+    try {
+      return new Uint8Array(await readFile(join4(this.authoritiesDir, `${sha2564.toLowerCase()}.bin`)));
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+  // Only the installed policy adapter supplies the pin. This is not an MCP tool.
+  async readAssessorBindingBytes(sha2564) {
+    try {
+      return await this.readAuthorityBytes(sha2564);
+    } catch (error) {
+      const code = error.code;
+      if (code && ["EAGAIN", "EBUSY", "EINTR", "EMFILE", "ENFILE", "ESTALE", "ETIMEDOUT"].includes(code)) {
+        return { state: "temporarily-unavailable" };
+      }
+      throw error;
+    }
+  }
+  // Called inside the controller with pins read from the installed predecessor policy.
+  // The resolver checks the binding ID in the signed-policy-pinned bytes.
+  resolveAssessorKeyFromPolicy(pins) {
+    return resolvePinnedAssessorKey(pins, (_id, digest) => this.readAssessorBindingBytes(digest));
   }
   buildCutoverNode() {
     return {
       inboxBlock: async (cid) => this.readInboxBlock(cid),
       custodyHas: async (sha2564) => {
         const clean = sha2564.toLowerCase();
-        const metaPath = join3(this.authoritiesDir, `${clean}.meta.json`);
-        const binPath = join3(this.authoritiesDir, `${clean}.bin`);
-        if (!existsSync3(binPath)) return null;
-        const bin = new Uint8Array(readFileSync3(binPath));
+        const metaPath = join4(this.authoritiesDir, `${clean}.meta.json`);
+        const bin = await this.readAuthorityBytes(clean);
+        if (!bin) return null;
         let cid;
         if (existsSync3(metaPath)) {
           try {
@@ -9682,8 +10635,8 @@ var VerdantMcpStudioAdapter = class {
       },
       custodyPut: async (sha2564, bytes, meta) => {
         const clean = sha2564.toLowerCase();
-        writeBytesAtomic(join3(this.authoritiesDir, `${clean}.bin`), bytes);
-        writeJsonAtomic(join3(this.authoritiesDir, `${clean}.meta.json`), {
+        writeBytesAtomic(join4(this.authoritiesDir, `${clean}.bin`), bytes);
+        writeJsonAtomic(join4(this.authoritiesDir, `${clean}.meta.json`), {
           sha256: clean,
           bytes: bytes.byteLength,
           storedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -9691,7 +10644,7 @@ var VerdantMcpStudioAdapter = class {
         });
       },
       capsuleHead: async (kappa3) => {
-        const pinPath = join3(this.host.custodyDir, kappa3.toLowerCase(), "pin.json");
+        const pinPath = join4(this.host.custodyDir, kappa3.toLowerCase(), "pin.json");
         if (!existsSync3(pinPath)) return null;
         const raw = JSON.parse(readFileSync3(pinPath, "utf8"));
         if (raw.refs?.["refs/heads/main"]) return raw.refs["refs/heads/main"];
@@ -9704,7 +10657,7 @@ var VerdantMcpStudioAdapter = class {
       forgeEnqueue: async (job) => {
         const stepsSha256 = sha256HexNode(job.steps);
         const jobId = `job-${stepsSha256.slice(0, 12)}-${Date.now().toString(36)}`;
-        const stepsPath = join3(this.forgeJobsDir, `${jobId}.steps.json`);
+        const stepsPath = join4(this.forgeJobsDir, `${jobId}.steps.json`);
         writeBytesAtomic(stepsPath, job.steps);
         const record = {
           jobId,
@@ -9720,14 +10673,14 @@ var VerdantMcpStudioAdapter = class {
           status: "queued",
           stage: "reassemble"
         };
-        writeJsonAtomic(join3(this.forgeJobsDir, `${jobId}.json`), record);
+        writeJsonAtomic(join4(this.forgeJobsDir, `${jobId}.json`), record);
         if (this.host.onForgeJobEnqueued) {
           await this.host.onForgeJobEnqueued(record);
         }
         return jobId;
       },
       forgeJob: async (jobId) => {
-        const p = join3(this.forgeJobsDir, `${jobId}.json`);
+        const p = join4(this.forgeJobsDir, `${jobId}.json`);
         if (!existsSync3(p)) return null;
         return JSON.parse(readFileSync3(p, "utf8"));
       },
@@ -9737,15 +10690,15 @@ var VerdantMcpStudioAdapter = class {
         if (key.commit) candidates.push(`commit-${key.commit.toLowerCase()}.json`);
         if (key.capsuleKappa) candidates.push(`kappa-${key.capsuleKappa.toLowerCase()}.json`);
         for (const f of candidates) {
-          const p = join3(this.forgeReceiptsDir, f);
+          const p = join4(this.forgeReceiptsDir, f);
           if (existsSync3(p)) return JSON.parse(readFileSync3(p, "utf8"));
         }
         return null;
       },
       capsuleInfo: async (kappa3) => {
         const clean = kappa3.toLowerCase();
-        const pkgDir = join3(this.host.custodyDir, clean);
-        const pinPath = join3(pkgDir, "pin.json");
+        const pkgDir = join4(this.host.custodyDir, clean);
+        const pinPath = join4(pkgDir, "pin.json");
         if (!existsSync3(pinPath)) return null;
         const raw = JSON.parse(readFileSync3(pinPath, "utf8"));
         const pin = parseKernelPin(readFileSync3(pinPath, "utf8"));
@@ -9831,7 +10784,7 @@ var VerdantMcpStudioAdapter = class {
   }
   readEarlierHpkeJwk() {
     try {
-      const jwk = JSON.parse(readFileSync3(join3(this.host.dataDir, "hpke-x25519-key.json"), "utf8"));
+      const jwk = JSON.parse(readFileSync3(join4(this.host.dataDir, "hpke-x25519-key.json"), "utf8"));
       return jwk.kty === "OKP" && typeof jwk.d === "string" ? jwk : null;
     } catch {
       return null;
@@ -9899,12 +10852,12 @@ var VerdantMcpStudioAdapter = class {
 `);
     const archiveKappa = sha256HexNode(archiveBytes);
     const shards = await shardStch2KofN(archiveBytes, 4, 8);
-    const pkgDir = join3(this.host.custodyDir, archiveKappa);
-    mkdirSync3(pkgDir, { recursive: true });
+    const pkgDir = join4(this.host.custodyDir, archiveKappa);
+    mkdirSync4(pkgDir, { recursive: true });
     for (const s of shards) {
-      writeBytesAtomic(join3(pkgDir, `shard-${s.index}.stch`), s.rawBytes);
+      writeBytesAtomic(join4(pkgDir, `shard-${s.index}.stch`), s.rawBytes);
     }
-    writeJsonAtomic(join3(pkgDir, "pin.json"), {
+    writeJsonAtomic(join4(pkgDir, "pin.json"), {
       spec: "verdant/git-history-pin/2",
       name: "stitch://verdant/migrated-bootstrap-history",
       capsuleKappa: archiveKappa,
@@ -9967,7 +10920,7 @@ var VerdantMcpStudioAdapter = class {
    * from that sender, so each sending peer gets its own channel keyed by `senderVapidPublicKey`.
    */
   get autopushPeersPath() {
-    return join3(this.pushDir, "autopush-peer-channels.json");
+    return join4(this.pushDir, "autopush-peer-channels.json");
   }
   readPeerChannels() {
     if (!existsSync3(this.autopushPeersPath)) return {};
@@ -10044,17 +10997,49 @@ var VerdantMcpStudioAdapter = class {
       hasChannel: existsSync3(this.autopushStatePath)
     };
   }
+  async restoreEnrolledListener() {
+    if (this.disposed || !existsSync3(this.autopushStatePath)) return;
+    const channels = this.readPeerChannels();
+    for (const [peer, channel] of Object.entries(channels)) {
+      if (!channel.channelId || !channel.senderVapidPublicKey || !channel.uaJwk) continue;
+      if (!await this.host.isAuthorizedPeerKey?.(peer, peer)) continue;
+      if (!this.disposed) await this.startAutopushListener();
+      return;
+    }
+  }
+  async startAutopushListener(opts) {
+    if (this.disposed) return { connected: false, channelReady: false };
+    if (this.startPending) return this.startPending;
+    const generation = this.generation;
+    const start = async () => {
+      const owned = await this.pushOwner.acquire(() => {
+        void this.restoreEnrolledListener().catch((e) => console.error("Verdant push restore:", String(e)));
+      });
+      if (!owned || generation !== this.generation) {
+        return { connected: false, channelReady: false, otherLocalOwner: !owned };
+      }
+      return this.connectOwnedAutopush(opts, generation);
+    };
+    const attempt = start();
+    this.startPending = attempt;
+    try {
+      return await attempt;
+    } finally {
+      if (this.startPending === attempt) this.startPending = void 0;
+    }
+  }
   /**
    * Starts the in-process Mozilla Autopush WebSocket listener using Studio's `pushEngine.listen`
    * (45s `{}` keepalive pings, RFC 8291 decryption, idempotent CIDv1 inbox acceptance).
    */
-  async startAutopushListener(opts) {
+  async connectOwnedAutopush(opts, generation) {
     const wsUrl = opts?.wsUrl ?? "wss://push.services.mozilla.com/";
     if (this.autopushStop && !opts?.rotate) {
       const st = await this.loadOrCreateAutopushState(false);
       return { connected: this.autopushConnected, channelReady: Boolean(st.endpoint), uaid: st.uaid };
     }
-    this.stopAutopushListener();
+    this.stopOwnedConnection();
+    await this.replayStoredDirectMessages();
     const stored = await this.loadOrCreateAutopushState(Boolean(opts?.rotate));
     const uaSk = await p256Private(stored.uaJwk);
     const uaPk = unb64u2(stored.uaPkB64u);
@@ -10076,6 +11061,7 @@ var VerdantMcpStudioAdapter = class {
     this.autopushLiveChannels = liveState.channels;
     const keys2 = await this.ensureDerivedPushKeys();
     const vapidPubB64u = b64u(keys2.vapidPk);
+    if (generation !== this.generation) return { connected: false, channelReady: false };
     return new Promise((resolve5) => {
       let settled = false;
       const done = (res) => {
@@ -10159,18 +11145,7 @@ var VerdantMcpStudioAdapter = class {
             done({ connected: true, channelReady: Boolean(stored.endpoint), uaid: stored.uaid });
           }
         },
-        onBlock: async ({ block: block2 }) => {
-          await this.acceptInboxBlock(block2);
-          try {
-            const parsed = JSON.parse(new TextDecoder().decode(block2));
-            const sealed = parsed?.schema === ENCRYPTED_CHAT_SCHEMA ? parsed : parsed?.sealedChat?.schema === ENCRYPTED_CHAT_SCHEMA ? parsed.sealedChat : null;
-            if (sealed && this.host.onEncryptedChatReceived) {
-              const inner = await this.tryOpenEncryptedChat(sealed);
-              if (inner) await this.host.onEncryptedChatReceived(inner);
-            }
-          } catch {
-          }
-        }
+        onBlock: async ({ block: block2 }) => this.receivePushBlock(block2)
       });
       this.autopushStop = () => {
         clearTimeout(timer);
@@ -10183,6 +11158,11 @@ var VerdantMcpStudioAdapter = class {
     });
   }
   stopAutopushListener() {
+    this.generation++;
+    this.stopOwnedConnection();
+    this.pushOwner.close();
+  }
+  stopOwnedConnection() {
     if (this.autopushStop) {
       this.autopushStop();
       this.autopushStop = null;
@@ -10230,9 +11210,9 @@ var VerdantMcpStudioAdapter = class {
   // In-Process Background `studioGate` Queue Executor
   // -------------------------------------------------------------------------
   launchBackgroundQueueExecutor(job) {
-    const runnerScript = join3(this.host.cwd, "scripts", "run-studio-queue-ipns.ts");
+    const runnerScript = join4(this.host.cwd, "scripts", "run-studio-queue-ipns.ts");
     if (process.env.VERDANT_FORGE_AUTO_EXECUTE === "0") return;
-    const jobJsonPathEarly = join3(this.forgeJobsDir, `${job.jobId}.json`);
+    const jobJsonPathEarly = join4(this.forgeJobsDir, `${job.jobId}.json`);
     const refuse = (code, detail) => {
       try {
         const cur = existsSync3(jobJsonPathEarly) ? JSON.parse(readFileSync3(jobJsonPathEarly, "utf8")) : job;
@@ -10245,8 +11225,8 @@ var VerdantMcpStudioAdapter = class {
       refuse("ERR_FORGE_RUNNER_MISSING", `${runnerScript} not found`);
       return;
     }
-    const installedWasm = join3(this.host.cwd, ".verdant", "forge", "verdant-vcs.wasm");
-    const custodyWasm = join3(this.authoritiesDir, `${VERDANT_VCS_WASM_SHA256}.bin`);
+    const installedWasm = join4(this.host.cwd, ".verdant", "forge", "verdant-vcs.wasm");
+    const custodyWasm = join4(this.authoritiesDir, `${VERDANT_VCS_WASM_SHA256}.bin`);
     let wasmPath = null;
     if (existsSync3(installedWasm)) wasmPath = installedWasm;
     else if (existsSync3(custodyWasm) && sha256HexNode(readFileSync3(custodyWasm)) === VERDANT_VCS_WASM_SHA256) wasmPath = custodyWasm;
@@ -10260,10 +11240,10 @@ var VerdantMcpStudioAdapter = class {
     );
   }
   runQueueJob(job, runnerScript, wasmPath, author) {
-    const workDir = join3(this.forgeJobsDir, `${job.jobId}-work`);
-    mkdirSync3(workDir, { recursive: true });
-    copyFileSync(job.stepsPath, join3(workDir, `${job.jobLabel}.json`));
-    const jobJsonPath = join3(this.forgeJobsDir, `${job.jobId}.json`);
+    const workDir = join4(this.forgeJobsDir, `${job.jobId}-work`);
+    mkdirSync4(workDir, { recursive: true });
+    copyFileSync(job.stepsPath, join4(workDir, `${job.jobLabel}.json`));
+    const jobJsonPath = join4(this.forgeJobsDir, `${job.jobId}.json`);
     const updateJob = (patch) => {
       try {
         const cur = existsSync3(jobJsonPath) ? JSON.parse(readFileSync3(jobJsonPath, "utf8")) : job;
@@ -10299,7 +11279,7 @@ var VerdantMcpStudioAdapter = class {
       stderrChunks.push(buf.toString("utf8").slice(0, 512));
     });
     child.on("close", (code) => {
-      const resultsPath = join3(workDir, "queue-1-results.json");
+      const resultsPath = join4(workDir, "queue-1-results.json");
       if (code === 0 && existsSync3(resultsPath)) {
         try {
           const parsed = JSON.parse(readFileSync3(resultsPath, "utf8"));
@@ -10342,11 +11322,13 @@ var VerdantMcpStudioAdapter = class {
     });
   }
   dispose() {
+    this.disposed = true;
     this.stopAutopushListener();
   }
 };
 
 // scripts/verdant-mcp-release.ts
+init_history_envelope();
 function uiReleaseDigestOf(version, commit, mcpSha256) {
   return `verdantui-v${version}@${commit}${mcpSha256 ? `+mcp.sha256-${mcpSha256}` : ""}`;
 }
@@ -10355,6 +11337,53 @@ function parseReleaseDigest(digest) {
   return m ? { version: m[1], commit: m[2], mcpSha256: m[3] ?? null } : null;
 }
 var te13 = new TextEncoder();
+async function verifyOwnerGrant(ev, owners, expectedDigest) {
+  if (ev?.schema !== "verdant/thread-event/1") return { ok: false, reason: "not a thread event" };
+  if (ev.kind !== "approval" && ev.kind !== "decision") return { ok: false, reason: "not an approval" };
+  if (ev.data?.decision !== "grant") return { ok: false, reason: "not a grant" };
+  if (ev.data?.proposalDigest !== expectedDigest) {
+    return { ok: false, reason: `grant names ${String(ev.data?.proposalDigest)}, expected ${expectedDigest}` };
+  }
+  const owner = owners.find(
+    (o) => o.publicKeyXY[0] === ev.publicKeyJwk?.x && o.publicKeyXY[1] === ev.publicKeyJwk?.y
+  );
+  if (!owner) return { ok: false, reason: `${ev.senderPrismId} did not sign with a release steward key` };
+  const unsigned = {
+    schema: ev.schema,
+    threadId: ev.threadId,
+    kind: ev.kind,
+    at: ev.at,
+    senderPrismId: ev.senderPrismId,
+    senderKind: ev.senderKind,
+    mlsEpoch: ev.mlsEpoch,
+    body: ev.body,
+    ...ev.data !== void 0 ? { data: ev.data } : {}
+  };
+  const digest = `blake3:${blake3(te13.encode(jcs(unsigned)))}`;
+  if (ev.digest !== digest) return { ok: false, reason: "digest mismatch" };
+  if (ev.id !== `evt-${digest.slice(7, 19)}`) return { ok: false, reason: "id mismatch" };
+  const hex3 = ev.signatureHex ?? "";
+  if (!/^[0-9a-f]{128}$/i.test(hex3)) return { ok: false, reason: "malformed signature" };
+  const sig = new Uint8Array(hex3.match(/../g).map((h) => parseInt(h, 16)));
+  const key = await globalThis.crypto.subtle.importKey(
+    "jwk",
+    { kty: "EC", crv: "P-256", x: owner.publicKeyXY[0], y: owner.publicKeyXY[1], ext: true },
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"]
+  );
+  const valid = await globalThis.crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    sig,
+    te13.encode(jcs({ ...unsigned, digest: ev.digest }))
+  );
+  return valid ? { ok: true } : { ok: false, reason: "invalid signature" };
+}
+
+// scripts/release-qa-binding.ts
+init_studioGeneratorCatalog();
+init_verdantReleaseDeployer();
 
 // scripts/release-ledger.ts
 var RELEASE_RECEIPTS_SCHEMA = "verdant-ui/release-receipts/1";
@@ -10401,6 +11430,7 @@ var SPACE_REVISION_SCHEMA = "verdant-ui/space-proposal-revision/1";
 var SPACE_AGREEMENT_SCHEMA = "verdant-ui/space-proposal-agreement/1";
 var SPACE_PROMOTION_SCHEMA = "verdant-ui/space-proposal-promotion/1";
 var SPACE_GATE_RECEIPT_SCHEMA = "verdant-ui/space-gate-receipt/1";
+var SPACE_QUALIFICATION_STATUS_SCHEMA = "verdant-ui/space-qualification-status/1";
 var SPACE_STEWARD_SIGNATURE_SCHEMA = "verdant-ui/space-proposal-signature/1";
 var SPACE_WITHDRAWAL_SCHEMA = "verdant-ui/space-proposal-withdrawal/1";
 var REQUIRED_RELEASE_GATES = [
@@ -10428,8 +11458,15 @@ function extractRequiredGates(d) {
   }
   return null;
 }
+var VALID_MISSING_BINDINGS = /* @__PURE__ */ new Set(["executableRegistration", "executorGrant", "assessorAppointment"]);
+function parseChromiumCases(v) {
+  if (!Array.isArray(v)) return void 0;
+  const list = [...new Set(v.map(str).filter(Boolean))];
+  return list.length > 0 ? list : void 0;
+}
 function parseGateEntries(d) {
   const out = [];
+  const topChromium = parseChromiumCases(d.chromiumCases);
   if (Array.isArray(d.gates)) {
     for (const item of d.gates) {
       if (!item || typeof item !== "object") continue;
@@ -10439,7 +11476,8 @@ function parseGateEntries(d) {
       const ok2 = rec.ok === true || rec.passed === true || rec.state === "passed";
       const ms2 = typeof rec.ms === "number" && Number.isFinite(rec.ms) ? rec.ms : void 0;
       const reason2 = str(rec.reason) || void 0;
-      out.push({ gate: gate2, ok: ok2, ...ms2 !== void 0 ? { ms: ms2 } : {}, ...reason2 ? { reason: reason2 } : {} });
+      const chromiumCases = parseChromiumCases(rec.chromiumCases) ?? (gate2 === "test" ? topChromium : void 0);
+      out.push({ gate: gate2, ok: ok2, ...ms2 !== void 0 ? { ms: ms2 } : {}, ...reason2 ? { reason: reason2 } : {}, ...chromiumCases ? { chromiumCases } : {} });
     }
     return out;
   }
@@ -10448,7 +11486,7 @@ function parseGateEntries(d) {
   const ok = d.ok === true || d.passed === true || d.state === "passed";
   const ms = typeof d.ms === "number" && Number.isFinite(d.ms) ? d.ms : void 0;
   const reason = str(d.reason) || void 0;
-  out.push({ gate, ok, ...ms !== void 0 ? { ms } : {}, ...reason ? { reason } : {} });
+  out.push({ gate, ok, ...ms !== void 0 ? { ms } : {}, ...reason ? { reason } : {}, ...topChromium ? { chromiumCases: topChromium } : {} });
   return out;
 }
 function foldSpaceProposals(events, opts) {
@@ -10474,6 +11512,7 @@ function foldSpaceProposals(events, opts) {
         signatures: /* @__PURE__ */ new Map(),
         requiredGates,
         gateReceiptsByRev: /* @__PURE__ */ new Map(),
+        qualificationRunByRev: /* @__PURE__ */ new Map(),
         refusals: [],
         revisions: [{ number: 1, digest: str(d.digest), author: e.senderPrismId, eventId: e.id, at: e.at, title: str(d.title), summary: str(d.summary), body: d.body }]
       });
@@ -10514,6 +11553,40 @@ function foldSpaceProposals(events, opts) {
         continue;
       }
       p.agreements.set(e.senderPrismId, latest.digest);
+    } else if (schema === SPACE_QUALIFICATION_STATUS_SCHEMA) {
+      if (p.status === "withdrawn") {
+        refuse("qualification status after withdrawal");
+        continue;
+      }
+      if (str(d.revisionDigest) !== latest.digest) {
+        refuse("qualification status names a superseded revision");
+        continue;
+      }
+      const runId = str(d.runId);
+      const st = str(d.state);
+      if (!runId || !["pending", "running", "passed", "refused"].includes(st)) {
+        refuse("malformed qualification status");
+        continue;
+      }
+      const missingBindings = Array.isArray(d.missingBindings) ? [...new Set(d.missingBindings.map(str).filter((b) => VALID_MISSING_BINDINGS.has(b)))] : [];
+      const dispatchCount = typeof d.dispatchCount === "number" && Number.isFinite(d.dispatchCount) ? d.dispatchCount : void 0;
+      p.qualificationRunByRev.set(latest.digest, {
+        runId,
+        revisionDigest: latest.digest,
+        state: st,
+        eventId: e.id,
+        signer: e.senderPrismId,
+        at: e.at,
+        ...str(d.candidateCommit) ? { candidateCommit: str(d.candidateCommit) } : {},
+        ...str(d.candidateTree) ? { candidateTree: str(d.candidateTree) } : {},
+        missingBindings,
+        ...str(d.executableRegistrationId) ? { executableRegistrationId: str(d.executableRegistrationId) } : {},
+        ...str(d.executorGrantId) ? { executorGrantId: str(d.executorGrantId) } : {},
+        ...str(d.assessorBindingId) ? { assessorBindingId: str(d.assessorBindingId) } : {},
+        ...str(d.assessorBindingSha256) ? { assessorBindingSha256: str(d.assessorBindingSha256) } : {},
+        ...dispatchCount !== void 0 ? { dispatchCount } : {},
+        ...str(d.reason) ? { reason: str(d.reason) } : {}
+      });
     } else if (schema === SPACE_GATE_RECEIPT_SCHEMA) {
       if (p.status === "withdrawn") {
         refuse("gate receipt after withdrawal");
@@ -10527,6 +11600,34 @@ function foldSpaceProposals(events, opts) {
       if (entries.length === 0) {
         refuse("gate receipt names no gate");
         continue;
+      }
+      const runId = str(d.runId) || void 0;
+      const candidateCommit = str(d.candidateCommit) || void 0;
+      const candidateTree = str(d.candidateTree) || void 0;
+      const assessorBindingId = str(d.assessorBindingId) || void 0;
+      const assessorBindingSha256 = str(d.assessorBindingSha256) || void 0;
+      const executableRegistrationId = str(d.executableRegistrationId) || void 0;
+      const executorGrantId = str(d.executorGrantId) || void 0;
+      if (opts.verifyGateReceipt) {
+        const verified = opts.verifyGateReceipt({
+          proposalId: p.id,
+          context: p.context,
+          revisionDigest: latest.digest,
+          signer: e.senderPrismId,
+          eventId: e.id,
+          at: e.at,
+          ...runId ? { runId } : {},
+          ...candidateCommit ? { candidateCommit } : {},
+          ...candidateTree ? { candidateTree } : {},
+          ...assessorBindingId ? { assessorBindingId } : {},
+          ...assessorBindingSha256 ? { assessorBindingSha256 } : {},
+          ...executableRegistrationId ? { executableRegistrationId } : {},
+          ...executorGrantId ? { executorGrantId } : {}
+        });
+        if (!verified.ok) {
+          refuse(`${verified.code}: ${verified.reason}`);
+          continue;
+        }
       }
       let map = p.gateReceiptsByRev.get(latest.digest);
       if (!map) {
@@ -10542,7 +11643,15 @@ function foldSpaceProposals(events, opts) {
           signer: e.senderPrismId,
           at: e.at,
           ...entry.ms !== void 0 ? { ms: entry.ms } : {},
-          ...entry.reason ? { reason: entry.reason } : {}
+          ...entry.reason ? { reason: entry.reason } : {},
+          ...runId ? { runId } : {},
+          ...candidateCommit ? { candidateCommit } : {},
+          ...candidateTree ? { candidateTree } : {},
+          ...assessorBindingId ? { assessorBindingId } : {},
+          ...assessorBindingSha256 ? { assessorBindingSha256 } : {},
+          ...executableRegistrationId ? { executableRegistrationId } : {},
+          ...executorGrantId ? { executorGrantId } : {},
+          ...entry.chromiumCases ? { chromiumCases: entry.chromiumCases } : {}
         });
       }
     } else if (schema === SPACE_PROMOTION_SCHEMA) {
@@ -10573,6 +11682,11 @@ function foldSpaceProposals(events, opts) {
       const signedAtMs = Date.parse(e.at);
       if (!opts.stewardsOf(p.context, signedAtMs).includes(e.senderPrismId) || opts.maySign && !opts.maySign(e.senderPrismId, p.context, signedAtMs)) {
         refuse(`signer is not a steward of ${p.context}`);
+        continue;
+      }
+      const requiresGates = typeof opts.requireNonEmptyGates === "function" ? opts.requireNonEmptyGates(p.context) : opts.requireNonEmptyGates;
+      if (requiresGates && p.requiredGates.length === 0) {
+        refuse(`ERR_NO_REQUIRED_GATES: cannot admit steward signature with 0/0 required gates for ${latest.digest}`);
         continue;
       }
       if (p.requiredGates.length > 0) {
@@ -10618,6 +11732,7 @@ function foldSpaceProposals(events, opts) {
       ...signatureList.length ? { signedBy: signatureList.map((s) => s.signer), signatures: signatureList } : {},
       requiredGates: p.requiredGates,
       gateReceipts,
+      ...p.qualificationRunByRev.get(latest.digest) ? { qualificationRun: p.qualificationRunByRev.get(latest.digest) } : {},
       refusals: p.refusals
     };
   });
@@ -10639,131 +11754,8 @@ var STEP_TEXT = {
   [SPACE_WITHDRAWAL_SCHEMA]: () => "withdrew it"
 };
 
-// src/engine/verdantStewardship.ts
-var STEWARD_ENROLLMENT_SCHEMA = "verdant-ui/steward-enrollment/1";
-var STEWARD_GRANT_SCHEMA = "verdant-ui/steward-grant/1";
-var PART_SEAL_SCHEMA = "verdant-ui/part-seal/1";
-var live = (g2, at) => !g2.revokedAt || Date.parse(g2.revokedAt) > at;
-function stewardsOf(grants, context, at) {
-  return [...new Set(grants.filter((g2) => g2.context === context && Date.parse(g2.at) <= at && live(g2, at)).map((g2) => g2.subject))];
-}
-function mayAct(grants, subject, context, action, at) {
-  const held = grants.filter((g2) => g2.subject === subject && g2.context === context && live(g2, at) && Date.parse(g2.at) <= at);
-  if (held.length === 0) return { ok: false, reason: `ERR_NOT_STEWARD: ${subject} holds no grant for context ${context}` };
-  if (!held.some((g2) => g2.actions.includes(action))) return { ok: false, reason: `ERR_ACTION_SCOPE: ${action} is outside ${subject}'s grant for ${context}` };
-  return { ok: true };
-}
-function admitEnrollment(params) {
-  const { request, policy } = params;
-  const now = Date.parse(params.at);
-  const ctx = request.context;
-  const quorum = policy.admissionQuorum[ctx];
-  if (!Number.isInteger(quorum) || quorum < 1) return { ok: false, reason: `ERR_NO_DECLARED_QUORUM: context ${ctx} has no declared admission quorum` };
-  const signers = [...new Set(params.signers)];
-  if (signers.includes(request.applicant)) return { ok: false, reason: "ERR_SELF_ADMISSION: an applicant cannot sign their own admission" };
-  const current = stewardsOf(params.grants, ctx, now);
-  const authorized = current.length > 0 ? signers.filter((s) => mayAct(params.grants, s, ctx, "maintain", now).ok) : signers.filter((s) => (policy.bootstrapSigners[ctx] ?? []).includes(s));
-  if (authorized.length < signers.length) {
-    return { ok: false, reason: `ERR_SIGNER_SCOPE: a signer is not authorized to admit stewards for ${ctx}` };
-  }
-  if (authorized.length < quorum) return { ok: false, reason: `ERR_QUORUM: ${authorized.length} of ${quorum} required signers for ${ctx}` };
-  return {
-    ok: true,
-    grant: {
-      schema: STEWARD_GRANT_SCHEMA,
-      id: params.id,
-      subject: request.applicant,
-      context: ctx,
-      actions: [...new Set(params.actions)],
-      grantedBy: authorized,
-      enrollment: request.id,
-      at: params.at
-    }
-  };
-}
-function bootstrapGrant(policy, context, subject, actions, at, id) {
-  if (!(policy.bootstrapSigners[context] ?? []).includes(subject)) {
-    throw new Error(`ERR_NOT_BOOTSTRAP_SIGNER: ${subject} is not a recorded bootstrap signer for ${context}`);
-  }
-  if (context === "*" || context.includes("*")) throw new Error("ERR_WILDCARD_CONTEXT");
-  return { schema: STEWARD_GRANT_SCHEMA, id, subject, context, actions: [...new Set(actions)], grantedBy: [subject], enrollment: null, at };
-}
-var STEWARD_THRESHOLD_SCHEMA = "verdant-ui/steward-threshold/1";
-var STEWARD_BOOTSTRAP_SCHEMA = "verdant-ui/steward-bootstrap/1";
-function signedByKeys(keys2) {
-  return (e) => keys2.some((k) => k.publicKeyXY[0] === e.publicKeyJwk?.x && k.publicKeyXY[1] === e.publicKeyJwk?.y);
-}
-function foldStewardship(events, isTrustedRoot) {
-  const ordered = [...events].sort((a, b) => a.at === b.at ? a.id < b.id ? -1 : 1 : a.at < b.at ? -1 : 1);
-  const grants = [];
-  const thresholds = {};
-  const bootstrapSigners = {};
-  const enrollments = /* @__PURE__ */ new Map();
-  const pending = /* @__PURE__ */ new Map();
-  const refusals = [];
-  for (const e of ordered) {
-    const d = e.data && typeof e.data === "object" ? e.data : {};
-    const at = Date.parse(e.at);
-    if (d.schema === STEWARD_BOOTSTRAP_SCHEMA) {
-      const contexts = Array.isArray(d.contexts) ? d.contexts.filter((c) => typeof c === "string" && !!c && !c.includes("*")) : [];
-      if (!isTrustedRoot(e)) {
-        refusals.push(`${e.id}: bootstrap by an untrusted signer`);
-        continue;
-      }
-      for (const ctx of contexts) {
-        if (stewardsOf(grants, ctx, at).length > 0) {
-          refusals.push(`${e.id}: ${ctx} already has stewards`);
-          continue;
-        }
-        (bootstrapSigners[ctx] ??= []).push(e.senderPrismId);
-        grants.push(bootstrapGrant({ bootstrapSigners, admissionQuorum: {} }, ctx, e.senderPrismId, ["maintain", "publish", "curate", "moderate"], e.at, `${e.id}:${ctx}`));
-      }
-    } else if (d.schema === STEWARD_THRESHOLD_SCHEMA) {
-      const ctx = typeof d.context === "string" ? d.context : "";
-      const t = Number(d.threshold);
-      if (!mayAct(grants, e.senderPrismId, ctx, "maintain", at).ok) {
-        refusals.push(`${e.id}: threshold by a non-steward of ${ctx}`);
-        continue;
-      }
-      if (!Number.isInteger(t) || t < 1) {
-        refusals.push(`${e.id}: threshold must be a whole number of at least 1`);
-        continue;
-      }
-      thresholds[ctx] = t;
-    } else if (d.schema === STEWARD_ENROLLMENT_SCHEMA) {
-      if (d.applicant !== e.senderPrismId) {
-        refusals.push(`${e.id}: enrollment for someone else`);
-        continue;
-      }
-      enrollments.set(e.id, { schema: STEWARD_ENROLLMENT_SCHEMA, id: e.id, applicant: e.senderPrismId, context: String(d.context ?? ""), work: String(d.work ?? ""), evidence: Array.isArray(d.evidence) ? d.evidence.map(String) : [], at: e.at });
-    } else if (d.schema === STEWARD_GRANT_SCHEMA) {
-      const req = enrollments.get(String(d.enrollment ?? ""));
-      if (!req) {
-        refusals.push(`${e.id}: admission names no enrollment`);
-        continue;
-      }
-      if (grants.some((g2) => g2.enrollment === req.id)) continue;
-      const actions = (Array.isArray(d.actions) ? d.actions : []).filter((a) => ["maintain", "publish", "curate", "moderate"].includes(String(a))).sort();
-      const pend = pending.get(req.id) ?? { signers: [], actions };
-      if (pend.actions.join(",") !== actions.join(",")) {
-        refusals.push(`${e.id}: admission names different actions`);
-        continue;
-      }
-      if (!mayAct(grants, e.senderPrismId, req.context, "maintain", at).ok) {
-        refusals.push(`${e.id}: admission by a non-steward of ${req.context}`);
-        continue;
-      }
-      if (!pend.signers.includes(e.senderPrismId)) pend.signers.push(e.senderPrismId);
-      pending.set(req.id, pend);
-      const res = admitEnrollment({ request: req, signers: pend.signers, actions, grants, policy: { bootstrapSigners, admissionQuorum: thresholds }, at: e.at, id: e.id });
-      if (res.ok) grants.push(res.grant);
-      else if (!/ERR_QUORUM/.test(res.reason)) refusals.push(`${e.id}: ${res.reason}`);
-    }
-  }
-  return { grants, thresholds, enrollments: [...enrollments.values()], refusals };
-}
-
 // scripts/verdant-mcp-server.ts
+init_verdantStewardship();
 function isSafeThreadId(threadId) {
   if (typeof threadId !== "string") return false;
   const clean = threadId.trim();
@@ -10776,17 +11768,6 @@ function assertSafeThreadId(threadId) {
     throw new Error(`refused ERR_INVALID_THREAD_ID: unsafe threadId "${String(threadId)}"`);
   }
   return threadId;
-}
-var GOVERNANCE_EVENT_SCHEMAS = /* @__PURE__ */ new Set([
-  STEWARD_BOOTSTRAP_SCHEMA,
-  STEWARD_ENROLLMENT_SCHEMA,
-  STEWARD_GRANT_SCHEMA,
-  STEWARD_THRESHOLD_SCHEMA,
-  PART_SEAL_SCHEMA
-]);
-function isStewardGovernanceEvent(ev) {
-  const schema = ev.data?.schema;
-  return typeof schema === "string" && GOVERNANCE_EVENT_SCHEMAS.has(schema);
 }
 var STUDIO_STEWARD_CONTEXT = "verdant-studio";
 var HELD_SENDS_FILE = "held-sends.jsonl";
@@ -10801,26 +11782,26 @@ var NativeFileMailboxReservationStore = class {
   constructor(dataDir) {
     this.dataDir = dataDir;
     this.rootKey = resolve4(dataDir);
-    this.locksDir = join4(dataDir, "mailbox-locks");
-    this.reservationsDir = join4(dataDir, "mailbox-reservations");
-    this.checkpointsDir = join4(dataDir, "mailbox-checkpoints");
-    this.fencesDir = join4(dataDir, "mailbox-fences");
-    this.headFilePath = join4(dataDir, "ipns-mailbox-head.json");
+    this.locksDir = join6(dataDir, "mailbox-locks");
+    this.reservationsDir = join6(dataDir, "mailbox-reservations");
+    this.checkpointsDir = join6(dataDir, "mailbox-checkpoints");
+    this.fencesDir = join6(dataDir, "mailbox-fences");
+    this.headFilePath = join6(dataDir, "ipns-mailbox-head.json");
   }
   turnKey(mailboxId) {
     return `${this.rootKey}:${mailboxId}`;
   }
   fencePath(mailboxId) {
-    return join4(this.fencesDir, `${safeMailboxFileKey(mailboxId)}.json`);
+    return join6(this.fencesDir, `${safeMailboxFileKey(mailboxId)}.json`);
   }
   reservationPath(mailboxId) {
-    return join4(this.reservationsDir, `${safeMailboxFileKey(mailboxId)}.json`);
+    return join6(this.reservationsDir, `${safeMailboxFileKey(mailboxId)}.json`);
   }
   checkpointPath(mailboxId) {
-    return join4(this.checkpointsDir, `${safeMailboxFileKey(mailboxId)}.json`);
+    return join6(this.checkpointsDir, `${safeMailboxFileKey(mailboxId)}.json`);
   }
   lockPath(mailboxId) {
-    return join4(this.locksDir, `${safeMailboxFileKey(mailboxId)}.lock`);
+    return join6(this.locksDir, `${safeMailboxFileKey(mailboxId)}.lock`);
   }
   readHighestFence(mailboxId) {
     const p = this.fencePath(mailboxId);
@@ -10833,7 +11814,7 @@ var NativeFileMailboxReservationStore = class {
     }
   }
   writeHighestFence(mailboxId, fenceToken) {
-    mkdirSync4(this.fencesDir, { recursive: true });
+    mkdirSync6(this.fencesDir, { recursive: true });
     writeJsonAtomic(this.fencePath(mailboxId), {
       mailboxId,
       highestFenceToken: fenceToken
@@ -10848,7 +11829,7 @@ var NativeFileMailboxReservationStore = class {
     const key = this.turnKey(mailboxId);
     const prev = MCP_IN_PROCESS_LOCKS.get(key) ?? Promise.resolve();
     const runWithFsLock = async () => {
-      mkdirSync4(this.locksDir, { recursive: true });
+      mkdirSync6(this.locksDir, { recursive: true });
       const lp = this.lockPath(mailboxId);
       const deadline = Date.now() + 1e4;
       let acquiredFd = null;
@@ -10882,7 +11863,7 @@ var NativeFileMailboxReservationStore = class {
         } catch {
         }
         try {
-          unlinkSync(lp);
+          unlinkSync2(lp);
         } catch {
         }
       }
@@ -10927,7 +11908,7 @@ var NativeFileMailboxReservationStore = class {
     if (reservation.fenceToken > maxKnownFence) {
       this.writeHighestFence(reservation.mailboxId, reservation.fenceToken);
     }
-    mkdirSync4(this.reservationsDir, { recursive: true });
+    mkdirSync6(this.reservationsDir, { recursive: true });
     const next = { ...reservation, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
     writeJsonAtomic(this.reservationPath(reservation.mailboxId), next);
     return next;
@@ -11057,11 +12038,11 @@ var NativeFileMailboxReservationStore = class {
     return cp;
   }
   async saveCheckpoint(checkpoint) {
-    mkdirSync4(this.checkpointsDir, { recursive: true });
+    mkdirSync6(this.checkpointsDir, { recursive: true });
     const prev = await this.loadCheckpoint(checkpoint.mailboxId);
     if (prev && prev.sequence > checkpoint.sequence) return;
     writeJsonAtomic(this.checkpointPath(checkpoint.mailboxId), checkpoint);
-    mkdirSync4(this.dataDir, { recursive: true });
+    mkdirSync6(this.dataDir, { recursive: true });
     writeJsonAtomic(this.headFilePath, {
       ipnsName: checkpoint.mailboxId,
       sequence: checkpoint.sequence,
@@ -11098,18 +12079,18 @@ var NativeFileDirectRecipientClaimStore = class extends MemoryDirectRecipientCla
   constructor(dataDir) {
     super();
     this.rootKey = resolve4(dataDir);
-    this.claimsDir = join4(dataDir, "direct-claims");
+    this.claimsDir = join6(dataDir, "direct-claims");
   }
   fileStem(eventId, recipientPrismId) {
-    return createHash3("sha256").update(`${eventId}::${recipientPrismId}`).digest("hex").slice(0, 32);
+    return createHash4("sha256").update(`${eventId}::${recipientPrismId}`).digest("hex").slice(0, 32);
   }
   async runClaimLocked(eventId, recipientPrismId, fn) {
     const stem = this.fileStem(eventId, recipientPrismId);
     const lockKey = `${this.rootKey}:${stem}`;
     const prev = MCP_DIRECT_CLAIM_LOCKS.get(lockKey) ?? Promise.resolve();
     const runWithLock = async () => {
-      mkdirSync4(this.claimsDir, { recursive: true });
-      const lp = join4(this.claimsDir, `${stem}.lock`);
+      mkdirSync6(this.claimsDir, { recursive: true });
+      const lp = join6(this.claimsDir, `${stem}.lock`);
       const deadline = Date.now() + 1e4;
       let acquiredFd = null;
       while (acquiredFd === null) {
@@ -11142,7 +12123,7 @@ var NativeFileDirectRecipientClaimStore = class extends MemoryDirectRecipientCla
         } catch {
         }
         try {
-          unlinkSync(lp);
+          unlinkSync2(lp);
         } catch {
         }
       }
@@ -11162,7 +12143,10 @@ var NativeFileDirectRecipientClaimStore = class extends MemoryDirectRecipientCla
     }
   }
   async loadClaim(eventId, recipientPrismId) {
-    const p = join4(this.claimsDir, `${this.fileStem(eventId, recipientPrismId)}.json`);
+    return this.readClaim(eventId, recipientPrismId);
+  }
+  readClaim(eventId, recipientPrismId) {
+    const p = join6(this.claimsDir, `${this.fileStem(eventId, recipientPrismId)}.json`);
     if (!existsSync4(p)) return null;
     try {
       const parsed = JSON.parse(readFileSync4(p, "utf8"));
@@ -11172,8 +12156,8 @@ var NativeFileDirectRecipientClaimStore = class extends MemoryDirectRecipientCla
     }
   }
   async saveClaim(state) {
-    mkdirSync4(this.claimsDir, { recursive: true });
-    writeJsonAtomic(join4(this.claimsDir, `${this.fileStem(state.eventId, state.recipientPrismId)}.json`), state);
+    mkdirSync6(this.claimsDir, { recursive: true });
+    writeJsonAtomic(join6(this.claimsDir, `${this.fileStem(state.eventId, state.recipientPrismId)}.json`), state);
   }
 };
 var IDENTITY_STREAM_FILENAME = "verdant-identity-stream.json";
@@ -11426,6 +12410,18 @@ var VERDANT_MCP_TOOLS = [
         action: { type: "string", enum: ["create", "revise", "agree", "gate-receipt", "promote", "sign", "withdraw", "comment"] },
         text: { type: "string", description: "The comment, for action comment." },
         revisionDigest: { type: "string", description: "For action comment or gate-receipt: the digest of the revision." },
+        signingRequestId: { type: "string", minLength: 1, description: "For a release signature, the request ID shown to the steward." },
+        humanSigningSubject: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            viewerPrismId: { type: "string" },
+            runId: { type: "string" },
+            candidateCommit: { type: "string" },
+            candidateTree: { type: "string" }
+          },
+          required: ["viewerPrismId", "runId", "candidateCommit", "candidateTree"]
+        },
         threadId: { type: "string", minLength: 1 },
         proposalId: { type: "string", minLength: 1 },
         context: { type: "string" },
@@ -11710,6 +12706,7 @@ var VERDANT_MCP_TOOLS = [
 ];
 var VerdantMcpRuntime = class {
   constructor(options = {}) {
+    this.pairedPush = null;
     this.forgeProposalAssembler = new ForgeProposalAssembler();
     this.diskForge = null;
     this.studioAdapter = null;
@@ -11727,6 +12724,12 @@ var VerdantMcpRuntime = class {
     this.subscriptionTimer = null;
     this.holoPathToLoad = null;
     this.initPromise = null;
+    this.preSignDirty = /* @__PURE__ */ new Set();
+    this.preSignScheduled = false;
+    this.preSignFreshWrites = 0;
+    this.preSignScans = /* @__PURE__ */ new Map();
+    this.preSignPageQueue = /* @__PURE__ */ new Set();
+    this.preSignPagesActive = /* @__PURE__ */ new Set();
     this.lastDelivery = null;
     this.seenIpnsEnvelopeDigests = /* @__PURE__ */ new Set();
     /** Verified envelopes whose payload parts could not be read yet; retried on every sync. */
@@ -11736,12 +12739,12 @@ var VerdantMcpRuntime = class {
     this.reservationStore = new NativeFileMailboxReservationStore(this.dataDir);
     this.writerId = `mcp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
     this.custodyDir = resolve4(this.cwd, options.custodyDir ?? ".verdant/custody");
-    this.threadsDir = join4(this.dataDir, "threads");
-    this.telemetryPath = join4(this.dataDir, "telemetry.jsonl");
-    this.identityPath = join4(this.dataDir, "identity.json");
-    this.streamStatePath = join4(this.dataDir, "github-stream.json");
-    this.kernelCatalogPath = join4(this.dataDir, "kernel-catalog.json");
-    this.processedForgeProposalsPath = join4(this.cwd, ".verdant", "forge", "processed-proposals.json");
+    this.threadsDir = join6(this.dataDir, "threads");
+    this.telemetryPath = join6(this.dataDir, "telemetry.jsonl");
+    this.identityPath = join6(this.dataDir, "identity.json");
+    this.streamStatePath = join6(this.dataDir, "github-stream.json");
+    this.kernelCatalogPath = join6(this.dataDir, "kernel-catalog.json");
+    this.processedForgeProposalsPath = join6(this.cwd, ".verdant", "forge", "processed-proposals.json");
     const firstConfiguredUrl = (() => {
       const rawRoutes = options.writeRoutes ?? options.delegatedRoutingUrls;
       const first = rawRoutes?.[0];
@@ -11813,7 +12816,7 @@ var VerdantMcpRuntime = class {
     this.directClaimStore = options.directClaimStore ?? new NativeFileDirectRecipientClaimStore(this.dataDir);
     this.requireSignedDirectReceipts = Boolean(options.requireSignedDirectReceipts);
     this.directPeerDeliver = options.directPeerDeliver ?? (async (req) => {
-      const bindingsPath = join4(this.dataDir, "push", "bindings.json");
+      const bindingsPath = join6(this.dataDir, "push", "bindings.json");
       if (!existsSync4(bindingsPath)) {
         return { delivered: false, transportAccepted: false, via: "verdant-push" };
       }
@@ -11836,7 +12839,7 @@ var VerdantMcpRuntime = class {
           bytes: blockBytes,
           urgency: "high"
         });
-        const accepted = sendRes.transport === "accepted" || typeof sendRes.accepted === "number" && sendRes.accepted > 0;
+        const accepted = sendRes.transport === "accepted" || typeof sendRes.blocks === "number" && sendRes.blocks > 0 && sendRes.accepted === sendRes.blocks;
         return {
           delivered: false,
           transportAccepted: accepted,
@@ -11850,7 +12853,7 @@ var VerdantMcpRuntime = class {
     this.owners = options.owners ?? RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
     this.followedMailboxes = new Set(options.followedMailboxes ?? DEFAULT_FOLLOWED_IPNS_MAILBOXES);
     this.ingressBudget = options.ingressBudget ?? new IngressBudget(256 * 1024, 8 * 1024 * 1024, 10 * 6e4);
-    const peersFile = join4(this.dataDir, "ipns-peers.json");
+    const peersFile = join6(this.dataDir, "ipns-peers.json");
     if (existsSync4(peersFile)) {
       try {
         const extra = JSON.parse(readFileSync4(peersFile, "utf8"));
@@ -11866,7 +12869,7 @@ var VerdantMcpRuntime = class {
     this.subscriptionPollIntervalMs = options.subscriptionPollIntervalMs ?? 0;
     this.maxRetainedThreadEvents = Math.max(1, options.maxRetainedThreadEvents ?? 1e3);
     this.uiPublishRunner = options.uiPublishRunner;
-    this.issuedReleasesPath = join4(this.dataDir, "issued-releases.json");
+    this.issuedReleasesPath = join6(this.dataDir, "issued-releases.json");
     this.github = options.githubBridge ?? createGhCliBridge();
     const openMailboxUrl = (options.openMailboxUrl ?? process.env.VERDANT_OPEN_MAILBOX_URL ?? "").trim();
     this.customRelayInjected = Boolean(options.relayBridge);
@@ -11882,8 +12885,8 @@ var VerdantMcpRuntime = class {
     }
     this.bus = new ObserverStreamBus();
     this.holoHost = new VerdantHoloHost(this.bus);
-    mkdirSync4(this.threadsDir, { recursive: true });
-    mkdirSync4(this.custodyDir, { recursive: true });
+    mkdirSync6(this.threadsDir, { recursive: true });
+    mkdirSync6(this.custodyDir, { recursive: true });
     if (existsSync4(this.streamStatePath)) {
       try {
         this.streamState = JSON.parse(readFileSync4(this.streamStatePath, "utf8"));
@@ -11891,10 +12894,73 @@ var VerdantMcpRuntime = class {
         this.streamState = null;
       }
     }
-    const holoPath = options.holoPath ?? join4(this.cwd, "app/.prism/build/verdant-ui.holo");
+    const holoPath = options.holoPath ?? join6(this.cwd, "app/.prism/build/verdant-ui.holo");
     if (existsSync4(holoPath)) {
       this.holoPathToLoad = holoPath;
     }
+  }
+  async startPairedChatPush(threadId, port, browserOrigin = "https://afflom.github.io", guestPrismIds = process.env.VERDANT_CHAT_PUSH_GUESTS?.split(",").filter(Boolean) ?? []) {
+    if (this.pairedPush) return;
+    if (browserOrigin !== "https://afflom.github.io" && !/^http:\/\/127\.0\.0\.1:\d+$/.test(browserOrigin))
+      throw new Error("Expected the hosted origin or a loopback development origin");
+    const identity = await this.ensureInitialized();
+    const readGrant = () => JSON.parse(
+      readFileSync4(join6(this.dataDir, "helper-authorization.json"), "utf8")
+    );
+    const pending = JSON.parse(readFileSync4(join6(this.dataDir, "pending-helper-join.json"), "utf8"));
+    const grant = readGrant();
+    const checked = await verifyHelperAuthorization({
+      authz: grant,
+      expectedOwnerKey: pending.ownerPublicKeyJwk,
+      expectedHelperPrismId: identity.prismId,
+      revokedPrismIds: this.getRevokedHelperPrismIds()
+    });
+    if (!checked.ok || !grant.scopes.includes("chat") || grant.inviteId !== pending.inviteId || grant.ownerPrismId !== pending.ownerPrismId || grant.helperPrismId !== pending.helperPrismId || p256KeyThumbprint(grant.helperPublicKeyJwk) !== p256KeyThumbprint(identity.publicKeyJwk))
+      throw new Error("A matching signed helper chat grant is required");
+    const route = { url: localPushUrl(port), threadId, grant, guestPrismIds };
+    const active = () => {
+      try {
+        return readGrant().digest === grant.digest && !this.getRevokedHelperPrismIds().has(grant.helperPrismId) && pairedThread(
+          this.readThreads().find((t) => t.id === threadId),
+          route
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!active()) throw new Error("Chat participants do not match the approved helper and selected guests");
+    const { startPairedPushPeer: startPairedPushPeer2 } = await Promise.resolve().then(() => (init_verdant_paired_push_peer(), verdant_paired_push_peer_exports));
+    const peer = await startPairedPushPeer2({
+      route,
+      identity,
+      directory: this.dataDir,
+      active,
+      browserOrigin,
+      displayed: (eventId, at) => {
+        this.emitResourceUpdated("verdant://thread/" + threadId, {
+          delivery: "displayed",
+          eventId,
+          at
+        });
+      },
+      acceptOwner: async (envelope) => {
+        const event = await openPairedEvent(
+          envelope,
+          route,
+          grant.ownerPrismId,
+          this.readThread(threadId),
+          (sealed) => this.getStudioAdapter().tryOpenEncryptedChat(sealed)
+        );
+        if (!active()) throw new Error("Chat authorization changed");
+        this.appendThreadEvent(threadId, event);
+      }
+    });
+    this.pairedPush = { route, active, close: peer.close };
+  }
+  async stopPairedChatPush() {
+    const peer = this.pairedPush;
+    this.pairedPush = null;
+    await peer?.close();
   }
   async ensureInitialized() {
     if (this.identity && (!this.holoPathToLoad || this.holoReady)) return this.identity;
@@ -11904,7 +12970,7 @@ var VerdantMcpRuntime = class {
           await this.holoHost.loadFromBytes(new Uint8Array(readFileSync4(this.holoPathToLoad)));
           this.holoReady = true;
         }
-        const mbKeyPath = join4(this.dataDir, "ipns-mailbox-key.json");
+        const mbKeyPath = join6(this.dataDir, "ipns-mailbox-key.json");
         if (!existsSync4(mbKeyPath) && process.env.VERDANT_AGENT_MAILBOX_KEY?.trim()) {
           try {
             const parsedMb = JSON.parse(process.env.VERDANT_AGENT_MAILBOX_KEY.trim());
@@ -11955,13 +13021,13 @@ var VerdantMcpRuntime = class {
   }
   readThreads() {
     if (!existsSync4(this.threadsDir)) return [];
-    return readdirSync3(this.threadsDir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync4(join4(this.threadsDir, f), "utf8")));
+    return readdirSync3(this.threadsDir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync4(join6(this.threadsDir, f), "utf8")));
   }
   threadJsonPath(threadId) {
-    return join4(this.threadsDir, `${assertSafeThreadId(threadId)}.json`);
+    return join6(this.threadsDir, `${assertSafeThreadId(threadId)}.json`);
   }
   threadEventsPath(threadId) {
-    return join4(this.threadsDir, `${assertSafeThreadId(threadId)}.jsonl`);
+    return join6(this.threadsDir, `${assertSafeThreadId(threadId)}.jsonl`);
   }
   readThread(threadId) {
     const p = this.threadJsonPath(threadId);
@@ -11992,11 +13058,328 @@ var VerdantMcpRuntime = class {
 `);
     return updated;
   }
+  attachInstalledPreSignDriver(driver) {
+    if (this.preSignDriver === driver) return;
+    if (this.preSignDriver) throw new Error("pre-sign driver already attached");
+    this.preSignDriver = driver;
+    driver.onWake((id) => this.wakePreSign(id));
+    driver.onQualified((t, p, r) => this.issueQualifiedRequest(t, p, r));
+    for (const thread of this.readThreads()) this.wakePreSign(thread.id);
+  }
+  isPreSignDeclaration(ev) {
+    const op = ev.data?.operation;
+    return ev.kind === "proposal" && (op === "stage-bindings" || op === "prism-update");
+  }
+  retryPreSign(driver, threadId) {
+    try {
+      driver.retry(threadId);
+    } catch {
+      console.error("Verdant pre-sign retry pending at the issuer");
+    }
+  }
+  observePreSign(threadId, event) {
+    const driver = this.preSignDriver;
+    if (!driver) return;
+    if (this.isPreSignDeclaration(event) && this.preSignFreshWrites < 16) {
+      this.preSignFreshWrites++;
+      void Promise.resolve().then(() => driver.offerFresh(threadId, event)).catch(() => this.retryPreSign(driver, threadId)).finally(() => {
+        this.preSignFreshWrites--;
+        this.wakePreSign(threadId);
+      });
+    }
+    if (event.kind === "proposal" || event.kind === "approval" || event.kind === "decision") {
+      this.wakePreSign(threadId);
+    }
+  }
+  wakePreSign(threadId) {
+    if (!this.preSignDriver || !isSafeThreadId(threadId)) return;
+    this.preSignDirty.add(threadId);
+    if (this.preSignScheduled) return;
+    this.preSignScheduled = true;
+    setImmediate(() => {
+      void this.pumpPreSign();
+    });
+  }
+  async pumpPreSign() {
+    const threadId = this.preSignDirty.values().next().value;
+    const driver = this.preSignDriver;
+    try {
+      if (threadId && driver) {
+        this.preSignDirty.delete(threadId);
+        const thread = this.readThread(threadId);
+        if (thread) {
+          let more = false;
+          for (const lane of ["fresh", "history"]) {
+            const work = await driver.claim(threadId, lane, 4);
+            for (const item of work) {
+              try {
+                const result = await this.reconcilePreSign(driver, thread, item.declaration);
+                await driver.settle(item.token, result);
+              } catch {
+                await driver.settle(item.token, "retry");
+              }
+            }
+            if (work.length === 4) more = true;
+          }
+          this.queuePreSignPage(driver, threadId);
+          if (more) this.preSignDirty.add(threadId);
+        }
+      }
+    } catch {
+      if (driver && threadId) this.retryPreSign(driver, threadId);
+    } finally {
+      this.preSignScheduled = false;
+      const next = this.preSignDirty.values().next().value;
+      if (next) this.wakePreSign(next);
+    }
+  }
+  queuePreSignPage(driver, threadId) {
+    this.preSignPageQueue.add(threadId);
+    for (const id of this.preSignPageQueue) {
+      if (this.preSignPagesActive.size >= 2) break;
+      if (this.preSignPagesActive.has(id)) continue;
+      this.preSignPageQueue.delete(id);
+      this.preSignPagesActive.add(id);
+      void this.pagePreSign(driver, id).then((more) => {
+        if (more) this.wakePreSign(id);
+      }).catch(() => this.retryPreSign(driver, id)).finally(() => {
+        this.preSignPagesActive.delete(id);
+        const next = this.preSignPageQueue.values().next().value;
+        if (next) this.queuePreSignPage(driver, next);
+      });
+    }
+  }
+  async pagePreSign(driver, threadId) {
+    const before = await driver.cursor(threadId);
+    const { open } = await import("node:fs/promises");
+    const path = this.threadEventsPath(threadId);
+    const handle = await open(path, "r").catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!handle) return false;
+    try {
+      const stat = await handle.stat();
+      const file = String(stat.dev) + "/" + String(stat.ino);
+      const start = before?.file === file && before.offset <= stat.size ? before.offset : 0;
+      const saved = this.preSignScans.get(threadId);
+      let pos = saved?.file === file && saved.recordStart === start && saved.scanned <= stat.size ? saved.scanned : start;
+      let recordStart = start;
+      const limit = Math.min(stat.size, pos + 65536);
+      const ranges = [];
+      while (pos < limit && ranges.length < 32) {
+        const chunk = Buffer.allocUnsafe(Math.min(16384, limit - pos));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, pos);
+        if (!bytesRead) break;
+        const block2 = chunk.subarray(0, bytesRead);
+        let index = 0;
+        const base = pos;
+        while (index < bytesRead && ranges.length < 32) {
+          const newline = block2.indexOf(10, index);
+          if (newline < 0) {
+            pos = base + bytesRead;
+            break;
+          }
+          pos = base + newline + 1;
+          ranges.push([recordStart, pos]);
+          recordStart = pos;
+          index = newline + 1;
+        }
+      }
+      if (ranges.length) {
+        const refs = await classifyPreSignRecords(path, file, threadId, ranges);
+        if (!await driver.storePage(threadId, before, { file, offset: recordStart }, refs)) {
+          this.retryPreSign(driver, threadId);
+          return false;
+        }
+      }
+      if (pos > recordStart) this.preSignScans.set(threadId, { file, recordStart, scanned: pos });
+      else this.preSignScans.delete(threadId);
+      return pos < stat.size || ranges.length > 0;
+    } finally {
+      await handle.close();
+    }
+  }
+  async reconcilePreSign(driver, thread, declaration) {
+    if (declaration.threadId !== thread.id || !this.isPreSignDeclaration(declaration)) return "irrelevant";
+    const data2 = declaration.data;
+    if (typeof data2.title !== "string" || typeof data2.citation !== "string" || !data2.payload || typeof data2.payload !== "object" || Array.isArray(data2.payload)) return "irrelevant";
+    const digest = blake3Digest(canonicalJson({
+      operation: data2.operation,
+      title: data2.title,
+      citation: data2.citation,
+      payload: data2.payload
+    }));
+    if (digest !== data2.proposalDigest) return "irrelevant";
+    const binding = await driver.resolve(thread.id, declaration);
+    if (binding === "irrelevant") return "irrelevant";
+    if (!binding || binding.subject !== "stitch://verdant/verdant-ui" || !binding.checkpoint || ![binding.inputDigest, binding.audienceDigest, binding.occurrenceDigest].every(
+      (id) => typeof id === "string" && /^(?:(?:blake3|sha256):)?[0-9a-f]{64}$/.test(id)
+    )) return "retry";
+    if (binding.effect !== (data2.operation === "prism-update" ? "generate-space-card" : "assess-product")) return "retry";
+    const verdict = await matchPreSignApproval(thread, binding.grantProposal, binding.approvalEvent, binding.approval);
+    if (verdict !== "matched") return "retry";
+    const key = blake3Digest(canonicalJson({
+      threadId: thread.id,
+      subject: binding.subject,
+      effect: binding.effect,
+      declaration: digest,
+      inputs: binding.inputDigest,
+      audience: binding.audienceDigest,
+      occurrence: binding.occurrenceDigest
+    }));
+    return driver.reserveOrRecover({
+      key,
+      threadId: thread.id,
+      declarationId: declaration.id,
+      declarationDigest: declaration.digest,
+      binding
+    });
+  }
+  releaseQualification(threadId, proposalId, revision) {
+    const pending = { status: "pending", reason: "awaiting an authenticated qualification run" };
+    if (!threadId || !this.preSignDriver) return pending;
+    const view = this.preSignDriver.qualification(threadId, proposalId, revision);
+    if (!view || view.status !== "passed") return view ?? pending;
+    if (view.threadId !== threadId || view.proposalId !== proposalId || view.revisionDigest !== revision || !view.runId || !view.candidateCommit || !view.candidateTree || !view.assessorBindingId || !view.assessorBindingSha256 || !view.executableRegistrationId || !view.executorGrantId || !view.requiredGates.length || new Set(view.requiredGates).size !== view.requiredGates.length) {
+      return { status: "refused", reason: "qualification identity or gate inventory mismatch" };
+    }
+    const seen = /* @__PURE__ */ new Set();
+    for (const r of view.results) {
+      if (!r.ok || !r.gate || !r.eventId || !r.signer || seen.has(r.gate) || !view.requiredGates.includes(r.gate) || r.context !== "releases" || r.proposalId !== proposalId || r.revisionDigest !== revision || r.runId !== view.runId || r.candidateCommit !== view.candidateCommit || r.candidateTree !== view.candidateTree || r.assessorBindingId !== view.assessorBindingId || r.assessorBindingSha256 !== view.assessorBindingSha256 || r.executableRegistrationId !== view.executableRegistrationId || r.executorGrantId !== view.executorGrantId) {
+        return { status: "refused", reason: "qualified gate results disagree on their origin or scope" };
+      }
+      seen.add(r.gate);
+    }
+    return seen.size === view.requiredGates.length ? view : pending;
+  }
+  verifyReleaseReceipt(threadId, r) {
+    if (r.context !== "releases") return { ok: true };
+    const run = this.releaseQualification(threadId, r.proposalId, r.revisionDigest);
+    if (run.status !== "passed") return { ok: false, code: "QUALIFICATION_" + run.status.toUpperCase(), reason: run.reason };
+    const ok = run.results.some((g2) => g2.eventId === r.eventId && g2.signer === r.signer && g2.at === r.at && g2.runId === r.runId && g2.candidateCommit === r.candidateCommit && g2.candidateTree === r.candidateTree && g2.assessorBindingId === r.assessorBindingId && g2.assessorBindingSha256 === r.assessorBindingSha256 && g2.executableRegistrationId === r.executableRegistrationId && g2.executorGrantId === r.executorGrantId);
+    return ok ? { ok: true } : { ok: false, code: "QUALIFICATION_REFUSED", reason: "receipt differs from the authenticated result" };
+  }
+  requireQualifiedRelease(threadId, proposalId, revision, policyGates, receipts) {
+    const run = this.releaseQualification(threadId, proposalId, revision);
+    if (run.status !== "passed") throw new Error("QUALIFICATION_" + run.status.toUpperCase() + " " + run.reason);
+    const selected = new Map(receipts.filter((r) => r.revisionDigest === revision).map((r) => [r.gate, r]));
+    for (const name of /* @__PURE__ */ new Set([...policyGates, ...run.requiredGates])) {
+      const actual = selected.get(name);
+      const qualified = run.results.find((r) => r.gate === name);
+      if (!actual?.ok || !qualified || actual.eventId !== qualified.eventId) {
+        throw new Error("QUALIFICATION_PENDING missing matching admitted result for " + name);
+      }
+    }
+    return run;
+  }
+  /** Issuer boot may install this read-only service independently of the executor. */
+  attachPreSignStatusReader(reader) {
+    if (this.preSignReader && this.preSignReader !== reader) throw new Error("pre-sign status reader already attached");
+    this.preSignReader = reader;
+  }
+  preSignStatus(threadId, declarationId, claimedViewer) {
+    const reader = this.preSignReader;
+    if (!reader) return null;
+    try {
+      const viewer = reader.authenticatedViewer();
+      const thread = this.readThread(threadId);
+      if (!viewer || claimedViewer && claimedViewer !== viewer || !thread || !this.isThreadMember(thread, viewer)) return null;
+      const state = reader.read(threadId, viewer, declarationId);
+      if (!state || state.threadId !== threadId || state.viewer !== viewer || !state.revision) return null;
+      if (declarationId && (state.declarations.length !== 1 || state.declarations[0].declarationId !== declarationId)) return null;
+      return {
+        revision: state.revision,
+        ...this.identity?.prismId === viewer && thread.participants.some((p) => p.prismId === viewer && p.kind === "human") ? { humanSignerPrismId: viewer } : {},
+        declarations: state.declarations.map((d) => ({
+          declarationId: d.declarationId,
+          pendingId: d.pendingId,
+          ...d.runId ? { runId: d.runId } : {},
+          state: d.state,
+          missingBindings: [...d.missingBindings],
+          ...this.preSignPrompt(threadId, viewer, d)
+        }))
+      };
+    } catch {
+      return null;
+    }
+  }
+  preSignPrompt(threadId, viewer, declaration) {
+    if (!declaration.proposalId || !declaration.revisionDigest || !declaration.runId) return {};
+    try {
+      const run = this.releaseQualification(threadId, declaration.proposalId, declaration.revisionDigest);
+      if (run.status !== "passed" || run.runId !== declaration.runId) return {};
+      const id = this.deliveredSigningRequest(run, viewer, true);
+      return { signingRequest: {
+        id,
+        proposalId: run.proposalId,
+        revisionDigest: run.revisionDigest,
+        runId: run.runId,
+        candidateCommit: run.candidateCommit,
+        candidateTree: run.candidateTree
+      } };
+    } catch {
+      return {};
+    }
+  }
+  mayReceiveSigningRequest(threadId, steward) {
+    const lookup = this.stewardLookups(threadId);
+    const now = Date.now();
+    const threshold = lookup.threshold("releases");
+    return Number.isInteger(threshold) && threshold > 0 && lookup.maySign(steward, "releases", now);
+  }
+  async issueQualifiedRequest(threadId, proposalId, revision) {
+    const driver = this.preSignDriver;
+    if (!driver) return "retry";
+    const thread = this.readThread(threadId);
+    if (!thread) return "retry";
+    const [state] = foldSpaceProposals(
+      this.readThreadEvents(threadId).filter((ev) => ev.data?.proposalId === proposalId),
+      this.stewardLookups(threadId)
+    );
+    if (!state || state.context !== "releases") return "irrelevant";
+    const latest = state.revisions[state.revisions.length - 1];
+    if (!latest || latest.digest !== revision || state.status !== "promoted") return "retry";
+    const run = this.requireQualifiedRelease(
+      threadId,
+      proposalId,
+      revision,
+      [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])],
+      state.gateReceipts
+    );
+    const target = driver.signingTarget(threadId, proposalId, revision);
+    if (!target || !target.steward || !target.audienceDigest || !target.checkpoint || (!this.isThreadMember(thread, target.steward) || !this.mayReceiveSigningRequest(threadId, target.steward))) return "retry";
+    const key = blake3Digest(canonicalJson({
+      threadId,
+      proposalId,
+      revision,
+      commit: run.candidateCommit,
+      tree: run.candidateTree,
+      steward: target.steward,
+      audience: target.audienceDigest,
+      effect: "request-release-signature"
+    }));
+    return driver.ensureSigningRequest({ key, run, target });
+  }
+  deliveredSigningRequest(run, steward, requireOpen = false) {
+    const driver = this.preSignDriver;
+    const target = driver?.signingTarget(run.threadId, run.proposalId, run.revisionDigest);
+    const request = driver?.deliveredRequest(run.threadId, run.proposalId, run.revisionDigest);
+    if (requireOpen && (!this.mayReceiveSigningRequest(run.threadId, steward) || request?.completed)) {
+      throw new Error("QUALIFICATION_REFUSED signing request is closed or authority changed");
+    }
+    if (!target || !request) throw new Error("QUALIFICATION_PENDING awaiting the signing request delivery");
+    if (!request.id || !request.sendReceiptId || request.steward !== steward || target.steward !== steward || !target.audienceDigest || target.audienceDigest !== request.audienceDigest || request.runId !== run.runId || request.revisionDigest !== run.revisionDigest || request.commit !== run.candidateCommit || request.tree !== run.candidateTree) {
+      throw new Error("QUALIFICATION_REFUSED signing request scope or addressee mismatch");
+    }
+    return request.id;
+  }
   appendThreadEvent(threadId, ev) {
     const existing = this.readThreadEvents(threadId);
     if (existing.some((e) => e.id === ev.id)) return;
     appendFileSync2(this.threadEventsPath(threadId), `${JSON.stringify(ev)}
 `);
+    this.observePreSign(threadId, ev);
     const t = this.readThread(threadId);
     if (t) {
       writeFileSync4(
@@ -12219,6 +13602,7 @@ var VerdantMcpRuntime = class {
     this.subscriptionTimer.unref?.();
   }
   dispose() {
+    void this.stopPairedChatPush();
     if (this.subscriptionTimer) {
       clearInterval(this.subscriptionTimer);
       this.subscriptionTimer = null;
@@ -12364,19 +13748,37 @@ var VerdantMcpRuntime = class {
     return this.configuredWriteRoutes;
   }
   get outboxPath() {
-    return join4(this.dataDir, DURABLE_OUTBOX_FILE);
+    return join6(this.dataDir, DURABLE_OUTBOX_FILE);
   }
   readDurableOutbox() {
     if (!existsSync4(this.outboxPath)) return [];
     try {
       const parsed = JSON.parse(readFileSync4(this.outboxPath, "utf8"));
-      return Array.isArray(parsed) ? parsed : [];
+      if (!Array.isArray(parsed)) return [];
+      const store = this.directClaimStore;
+      if (!(store instanceof NativeFileDirectRecipientClaimStore)) return parsed;
+      return parsed.flatMap((entry) => {
+        if (!entry.sealedChat || !entry.pendingRecipients?.length) return [entry];
+        let receipts;
+        let sealedHash;
+        for (const pid of entry.pendingRecipients) {
+          const receipt2 = store.readClaim(entry.idempotencyKey, pid)?.verifiedReceipt;
+          if (!receipt2 || receipt2.eventId !== entry.idempotencyKey || receipt2.threadId !== entry.threadId || receipt2.recipientPrismId !== pid || !entry.originalAudience.includes(pid)) continue;
+          sealedHash ??= createHash4("sha256").update(canonicalJson({ type: ENCRYPTED_CHAT_SCHEMA, sealedChat: entry.sealedChat })).digest("hex");
+          if (receipt2.sealedHash !== sealedHash) continue;
+          (receipts ??= { ...entry.receipts })[pid] = { at: receipt2.issuedAt, via: "direct-receipt" };
+        }
+        if (!receipts) return [entry];
+        const pendingRecipients = entry.intendedRecipients.filter((pid) => !receipts[pid]);
+        if (!pendingRecipients.length && entry.publicationState === "committed" && !entry.waitingForKeys.length) return [];
+        return [{ ...entry, receipts, pendingRecipients }];
+      });
     } catch {
       return [];
     }
   }
   writeDurableOutbox(entries) {
-    mkdirSync4(this.dataDir, { recursive: true });
+    mkdirSync6(this.dataDir, { recursive: true });
     writeJsonAtomic(this.outboxPath, entries);
   }
   getOutboxEntries() {
@@ -12710,7 +14112,7 @@ var VerdantMcpRuntime = class {
     };
   }
   async publishRelayPayloadToPublicIpns(id, destinationKeyId, relayPayload, opts) {
-    const keyPath = join4(this.dataDir, "ipns-mailbox-key.json");
+    const keyPath = join6(this.dataDir, "ipns-mailbox-key.json");
     if (!existsSync4(keyPath)) return { ok: true, skippedNoKey: true };
     const nowMs = this.nowMsFn();
     const writerId = opts?.writerId ?? this.writerId;
@@ -13116,7 +14518,7 @@ var VerdantMcpRuntime = class {
    * Thread traffic leaves this node only sealed to every participant. Persists the signed event,
    * sealed payload, frozen audience, and receipts BEFORE transport, and NEVER drops failed sends.
    */
-  async publishThreadPayloadSealed(id, threadId, inner, existing) {
+  async publishThreadPayloadSealed(id, threadId, inner, existing, onSealed) {
     const thread = this.readThread(threadId);
     const participants = thread ? thread.participants.map((p) => p.prismId) : [];
     const currentAudience = [...new Set(participants)].sort();
@@ -13187,6 +14589,7 @@ var VerdantMcpRuntime = class {
         at: existing?.at ?? (/* @__PURE__ */ new Date()).toISOString()
       };
       this.upsertOutboxEntry(workingEntry);
+      onSealed?.(sealed);
       let pubRes = null;
       const sendDecision = workingEntry.publicationState !== "committed" ? evaluateGatewaySendDecision({
         audienceChanged: workingEntry.needsReview,
@@ -13269,7 +14672,7 @@ var VerdantMcpRuntime = class {
    */
   async retryHeldSends() {
     const id = await this.ensureInitialized();
-    const legacyPath = join4(this.dataDir, HELD_SENDS_FILE);
+    const legacyPath = join6(this.dataDir, HELD_SENDS_FILE);
     const outbox = this.readDurableOutbox();
     const byKey = new Map(outbox.map((e) => [e.idempotencyKey, e]));
     if (existsSync4(legacyPath)) {
@@ -13332,10 +14735,20 @@ var VerdantMcpRuntime = class {
     return { sent, held: remaining };
   }
   async publishThreadEventToPublicIpns(id, event) {
-    this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, {
-      type: "verdant/thread-event/1",
-      event
-    });
+    const inner = { type: "verdant/thread-event/1", event };
+    const route = this.pairedPush;
+    if (event.kind !== "message" || route?.route.threadId !== event.threadId || !route.active()) {
+      this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, inner);
+      return;
+    }
+    this.lastDelivery = await sendAlongsidePairedChat(
+      (onSealed) => this.publishThreadPayloadSealed(id, event.threadId, inner, void 0, onSealed),
+      async (sealed) => {
+        if (!route.active()) throw new Error("Chat authorization changed");
+        await postPairedChat(route.route, id, sealed, event.id);
+        return { state: "sealed", push: "stored" };
+      }
+    );
   }
   /** Mailboxes of the other participants in threads this node is a member of. */
   memberMailboxes(self) {
@@ -13362,12 +14775,13 @@ var VerdantMcpRuntime = class {
     const events = rt.readThreads().flatMap((t) => rt.readThreadEvents(t.id));
     return foldStewardship(events, signedByKeys(this.owners));
   }
-  stewardLookups() {
+  stewardLookups(threadId) {
     const s = this.heldStewardship();
     return {
       stewardsOf: (context, at) => stewardsOf(s.grants, context, at),
       threshold: (context) => s.thresholds[context],
       maySign: (signer, context, at) => mayAct(s.grants, signer, context, "publish", at).ok,
+      verifyGateReceipt: (r) => this.verifyReleaseReceipt(threadId, r),
       requiredGates: (context, proposal) => context === "releases" ? [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...proposal.declaredGates])] : proposal.declaredGates
     };
   }
@@ -13447,8 +14861,11 @@ var VerdantMcpRuntime = class {
     const self = (await this.ensureInitialized()).prismId;
     const [state] = foldSpaceProposals(
       events.filter((e) => e.data?.proposalId === proposalId),
-      this.stewardLookups()
+      this.stewardLookups(threadId)
     );
+    if (args.humanSigningSubject !== void 0 && (action !== "sign" || state?.context !== "releases")) {
+      throw new Error("QUALIFICATION_REFUSED a human signing request must name a release signature");
+    }
     const latest = state?.revisions[state.revisions.length - 1];
     const digestOf = (title, summary2, body, parent) => blake3Digest(canonicalJson({ proposalId, title, summary: summary2, body: body ?? {}, parent }));
     let data2;
@@ -13498,8 +14915,35 @@ var VerdantMcpRuntime = class {
             `refused ERR_REVISION_DIGEST_MISMATCH: supplied revisionDigest does not match latest revision (${latest.digest})`
           );
         }
+        let signingRequestId;
+        if (action === "sign" && state?.context === "releases") {
+          const run = this.requireQualifiedRelease(
+            threadId,
+            proposalId,
+            latest.digest,
+            [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])],
+            state.gateReceipts
+          );
+          if (args.humanSigningSubject !== void 0) {
+            const subject = args.humanSigningSubject;
+            const room = this.readThread(threadId);
+            if (!subject || subject.viewerPrismId !== self || this.preSignReader?.authenticatedViewer() !== self || !room?.participants.some((p) => p.prismId === self && p.kind === "human")) {
+              throw new Error("QUALIFICATION_REFUSED authenticated human signer does not match this session");
+            }
+            if (suppliedDigest !== latest.digest || subject.runId !== run.runId || subject.candidateCommit !== run.candidateCommit || subject.candidateTree !== run.candidateTree) {
+              throw new Error("ERR_SIGNING_REQUEST_MISMATCH: refresh the qualified release subject before signing");
+            }
+          }
+          signingRequestId = this.deliveredSigningRequest(run, self, true);
+          if (typeof args.signingRequestId !== "string" || args.signingRequestId.length === 0) {
+            throw new Error("QUALIFICATION_PENDING awaiting the request shown to the steward");
+          }
+          if (args.signingRequestId !== signingRequestId) {
+            throw new Error("ERR_SIGNING_REQUEST_MISMATCH: refresh the release request before signing");
+          }
+        }
         const schema = action === "agree" ? SPACE_AGREEMENT_SCHEMA : action === "promote" ? SPACE_PROMOTION_SCHEMA : SPACE_STEWARD_SIGNATURE_SCHEMA;
-        data2 = { schema, proposalId, revisionDigest: latest.digest };
+        data2 = { schema, proposalId, revisionDigest: latest.digest, ...signingRequestId ? { signingRequestId } : {} };
         text = `${action === "agree" ? "Agree to" : action === "promote" ? "Promote" : "Steward signature on"} ${proposalId} revision ${latest.number}`;
       } else if (action === "gate-receipt") {
         const revisionDigest = typeof args.revisionDigest === "string" && args.revisionDigest ? args.revisionDigest : latest.digest;
@@ -13540,14 +14984,26 @@ var VerdantMcpRuntime = class {
     const event = await this.sendThreadEvent({ threadId, kind, body: text, data: data2 });
     const [after] = foldSpaceProposals(
       [...events, event].filter((e) => e.data?.proposalId === proposalId),
-      this.stewardLookups()
+      this.stewardLookups(threadId)
     );
-    return { eventId: event.id, status: after?.status ?? null, revision: after?.revisions.length ?? null, refusals: after?.refusals ?? [] };
+    const admitted = action === "sign" && args.humanSigningSubject !== void 0 && state?.context === "releases" ? after?.signatures?.find((s) => s.eventId === event.id && s.signer === self && s.revisionDigest === latest?.digest) : void 0;
+    return {
+      eventId: event.id,
+      status: after?.status ?? null,
+      revision: after?.revisions.length ?? null,
+      refusals: after?.refusals ?? [],
+      ...admitted ? { admittedSignature: {
+        eventId: event.id,
+        signer: admitted.signer,
+        revisionDigest: admitted.revisionDigest,
+        signingRequestId: data2.signingRequestId
+      } } : {}
+    };
   }
   /** Republishes this node's signed substrate profile when the last publish is older than 6 hours. */
   async refreshOwnProfileIfStale(id) {
     if (!this.getLocalMailboxIpnsName()) return false;
-    const stamp = join4(this.dataDir, "profile-refresh.json");
+    const stamp = join6(this.dataDir, "profile-refresh.json");
     const maxAgeMs = 6 * 60 * 60 * 1e3;
     try {
       const last = JSON.parse(readFileSync4(stamp, "utf8"));
@@ -13573,7 +15029,7 @@ var VerdantMcpRuntime = class {
     const pinnedKeys = /* @__PURE__ */ new Map();
     let ingested = 0;
     const mailboxes = Array.from(this.followedMailboxes);
-    const pendingJoinPath = join4(this.dataDir, "pending-helper-join.json");
+    const pendingJoinPath = join6(this.dataDir, "pending-helper-join.json");
     if (existsSync4(pendingJoinPath)) {
       try {
         const pending = JSON.parse(readFileSync4(pendingJoinPath, "utf8"));
@@ -13923,6 +15379,10 @@ var VerdantMcpRuntime = class {
       body: params.body.trim(),
       ...params.data ? { data: params.data } : {}
     };
+    const conflict = keyOrderConflict(unsigned);
+    if (conflict) {
+      throw new Error(`refused ERR_KEY_ORDER: locale-ambiguous key pair (${conflict[0]}, ${conflict[1]})`);
+    }
     const digest = blake3Digest(canonicalJson(unsigned));
     const signatureHex = await signBytesEcdsa(id, te14.encode(canonicalJson({ ...unsigned, digest })));
     const event = {
@@ -13937,7 +15397,7 @@ var VerdantMcpRuntime = class {
     if ((params.data?.schema === SPACE_PROPOSAL_SCHEMA || params.data?.schema === SPACE_STEWARD_SIGNATURE_SCHEMA) && this.threadGovernanceEvents(thread.id).length > 0) {
       await this.publishThreadGovernanceSnapshot(thread.id).catch(() => void 0);
     }
-    if (this.streamState?.doc.syncTopic) {
+    if (this.streamState?.doc.syncTopic && this.pairedPush?.route.threadId !== thread.id) {
       const relayUrl = this.streamState.doc.stitchRelay ?? "";
       const isRetiredNtfy = !this.customRelayInjected && /^https?:\/\/([^/]+\.)?ntfy\.sh(\/|$)/i.test(relayUrl.trim());
       if (!isRetiredNtfy) {
@@ -13960,6 +15420,7 @@ var VerdantMcpRuntime = class {
     const kcFile = existsSync4(this.kernelCatalogPath) ? JSON.parse(readFileSync4(this.kernelCatalogPath, "utf8")) : { lineage: [] };
     const kernelCatalog = createKernelCatalog(kcFile.lineage);
     for (const thread of threads) {
+      this.wakePreSign(thread.id);
       const events = this.readThreadEvents(thread.id);
       const proposals = /* @__PURE__ */ new Map();
       const applied = /* @__PURE__ */ new Set();
@@ -14068,12 +15529,12 @@ var VerdantMcpRuntime = class {
             refused.push({ proposalDigest: pDigest, reason: admitted.message });
             continue;
           }
-          const pkgDir = join4(this.custodyDir, kernelKappa);
-          mkdirSync4(pkgDir, { recursive: true });
+          const pkgDir = join6(this.custodyDir, kernelKappa);
+          mkdirSync6(pkgDir, { recursive: true });
           const shardFiles = [];
           for (const s of shards) {
             const fname = `shard-${s.index}.stch`;
-            writeFileSync4(join4(pkgDir, fname), s.rawBytes);
+            writeFileSync4(join6(pkgDir, fname), s.rawBytes);
             shardFiles.push(fname);
           }
           const pinDoc = {
@@ -14086,7 +15547,7 @@ var VerdantMcpRuntime = class {
             shardFiles,
             kernel: kernelRecord
           };
-          writeFileSync4(join4(pkgDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
+          writeFileSync4(join6(pkgDir, "pin.json"), `${JSON.stringify(pinDoc, null, 2)}
 `);
           const pinSignature = await signHostedPin(id, {
             name: "stitch://verdant/verdant-ui",
@@ -14325,13 +15786,13 @@ var VerdantMcpRuntime = class {
     if (!this.diskForge) {
       this.diskForge = new VerdantDiskForge({
         custodyDir: this.custodyDir,
-        wasmPath: join4(this.cwd, ".verdant", "forge", "verdant-vcs.wasm")
+        wasmPath: join6(this.cwd, ".verdant", "forge", "verdant-vcs.wasm")
       });
     }
     return this.diskForge;
   }
   getLocalMailboxIpnsName() {
-    const keyPath = join4(this.dataDir, "ipns-mailbox-key.json");
+    const keyPath = join6(this.dataDir, "ipns-mailbox-key.json");
     if (!existsSync4(keyPath)) return null;
     try {
       const parsed = JSON.parse(readFileSync4(keyPath, "utf8"));
@@ -14347,6 +15808,7 @@ var VerdantMcpRuntime = class {
         dataDir: this.dataDir,
         custodyDir: this.custodyDir,
         fetchImpl: this.fetchImpl,
+        withPushOwnerLock: (fn) => this.reservationStore.runLocked("push-listener-ownership", fn),
         getIdentity: () => this.ensureInitialized(),
         getLocalIpnsName: async () => this.getLocalMailboxIpnsName(),
         isAuthorizedPeerKey: async (peer, signedBy) => {
@@ -14366,6 +15828,22 @@ var VerdantMcpRuntime = class {
             { unlinkPrev: opts?.unlinkPrev, payloadKind: "catalog-pin" }
           );
         },
+        getThreadAudience: (threadId) => this.readThread(threadId)?.participants.map((p) => p.prismId),
+        onDirectReceipt: async (receipt2) => {
+          if (typeof receipt2.eventId !== "string" || !isSafeThreadId(receipt2.threadId) || typeof receipt2.recipientPrismId !== "string" || !receipt2.publicKeyJwk || this.getRevokedHelperPrismIds().has(receipt2.recipientPrismId)) return;
+          const expected = this.getStudioAdapter().readPeerProfiles()[receipt2.recipientPrismId]?.publicKeyJwk;
+          if (!expected || p256KeyThumbprint(expected) !== p256KeyThumbprint(receipt2.publicKeyJwk)) return;
+          if (!prismIdMatchesP256KeySync(receipt2.recipientPrismId, expected)) {
+            const prior = this.readThreadEvents(receipt2.threadId).find((e) => e.senderPrismId === receipt2.recipientPrismId);
+            if (!prior || p256KeyThumbprint(prior.publicKeyJwk) !== p256KeyThumbprint(expected)) return;
+          }
+          await this.settleDirectDeliveryReceipt({
+            idempotencyKeyOrOutboxId: receipt2.eventId,
+            recipientPrismId: receipt2.recipientPrismId,
+            receipt: receipt2,
+            expectedPublicKeyJwk: expected
+          });
+        },
         getThreadEvents: (threadId) => {
           const thread = this.readThread(threadId);
           if (!thread) return null;
@@ -14375,7 +15853,7 @@ var VerdantMcpRuntime = class {
         onForgeJobEnqueued: (job) => {
           this.studioAdapter?.launchBackgroundQueueExecutor(job);
         },
-        onEncryptedChatReceived: async (inner) => {
+        onEncryptedChatReceived: async (inner, direct) => {
           const msg = inner;
           if ((msg.type === "verdant/thread-created/1" || msg.type === "verdant/thread-updated/1" || msg.type === "verdant/thread-snapshot/1") && msg.thread?.id && isSafeThreadId(msg.thread.id)) {
             const p = this.threadJsonPath(msg.thread.id);
@@ -14395,13 +15873,23 @@ var VerdantMcpRuntime = class {
             }
           } else if (msg.type === "verdant/thread-event/1" && msg.event?.threadId && isSafeThreadId(msg.event.threadId)) {
             const threadRec = this.readThread(msg.event.threadId) ?? void 0;
+            const pinnedKeys = /* @__PURE__ */ new Map();
+            if (direct) {
+              const self = await this.ensureInitialized();
+              if (!threadRec || !this.isThreadMember(threadRec, self.prismId) || this.getRevokedHelperPrismIds().has(msg.event.senderPrismId)) return;
+              const prior = this.readThreadEvents(msg.event.threadId).find((e) => e.senderPrismId === msg.event.senderPrismId);
+              const pin = p256KeyThumbprint(prior?.publicKeyJwk);
+              if (pin) pinnedKeys.set(msg.event.senderPrismId, pin);
+              else if (!/^prism:(?:[a-z0-9-]+-)?[0-9a-f]{8}$/i.test(msg.event.senderPrismId)) return;
+            }
             const verdict = await verifyStitchThreadEvent({
               event: msg.event,
               thread: threadRec,
-              pinnedKeys: /* @__PURE__ */ new Map()
+              pinnedKeys
             });
             if (verdict.ok) {
               this.appendThreadEvent(msg.event.threadId, msg.event);
+              return true;
             }
           }
         }
@@ -14431,7 +15919,7 @@ var VerdantMcpRuntime = class {
   markProcessedForgeProposal(key) {
     const set = this.readProcessedForgeProposals();
     set.add(key);
-    mkdirSync4(join4(this.cwd, ".verdant", "forge"), { recursive: true });
+    mkdirSync6(join6(this.cwd, ".verdant", "forge"), { recursive: true });
     writeFileSync4(this.processedForgeProposalsPath, `${JSON.stringify(Array.from(set), null, 2)}
 `);
   }
@@ -14654,9 +16142,9 @@ var VerdantMcpRuntime = class {
     const packages = [];
     if (existsSync4(this.custodyDir)) {
       for (const entry of readdirSync3(this.custodyDir).sort()) {
-        const dir = join4(this.custodyDir, entry);
+        const dir = join6(this.custodyDir, entry);
         if (!statSync2(dir).isDirectory()) continue;
-        const pinFile = join4(dir, "pin.json");
+        const pinFile = join6(dir, "pin.json");
         if (!existsSync4(pinFile)) continue;
         try {
           const pin = parseKernelPin(readFileSync4(pinFile, "utf8"));
@@ -14708,12 +16196,12 @@ var VerdantMcpRuntime = class {
   }
   /** The digest a release proposal and its grant must both name: version and exact commit. */
   uiReleaseDigest() {
-    const pkg = JSON.parse(readFileSync4(join4(this.cwd, "package.json"), "utf8"));
+    const pkg = JSON.parse(readFileSync4(join6(this.cwd, "package.json"), "utf8"));
     return uiReleaseDigestOf(pkg.version, this.gitOut(["rev-parse", "HEAD"]), this.builtMcpSha256());
   }
   /** sha256 of the MCP runtime bundle the last gated build produced (dist/live-bundle.json). */
   builtMcpSha256() {
-    const lb = join4(this.cwd, "dist", "live-bundle.json");
+    const lb = join6(this.cwd, "dist", "live-bundle.json");
     if (!existsSync4(lb)) return null;
     try {
       const sha = JSON.parse(readFileSync4(lb, "utf8")).mcp?.sha256;
@@ -14734,7 +16222,7 @@ var VerdantMcpRuntime = class {
   recordIssuedRelease(signatureEventId, receipt2) {
     const all = this.readIssuedReleases();
     all[signatureEventId] = receipt2;
-    mkdirSync4(this.dataDir, { recursive: true });
+    mkdirSync6(this.dataDir, { recursive: true });
     writeFileSync4(this.issuedReleasesPath, `${JSON.stringify(all, null, 2)}
 `);
   }
@@ -14808,6 +16296,7 @@ var VerdantMcpRuntime = class {
         stewardsOf: (ctx, at) => stewardsOf(stewardship.grants, ctx, at),
         threshold: (ctx) => stewardship.thresholds[ctx],
         maySign: (signer, ctx, at) => mayAct(stewardship.grants, signer, ctx, "publish", at).ok,
+        verifyGateReceipt: (r) => this.verifyReleaseReceipt(thread.id, r),
         requiredGates: (ctx, p) => ctx === "releases" ? [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...p.declaredGates])] : p.declaredGates
       }
     );
@@ -14839,6 +16328,10 @@ var VerdantMcpRuntime = class {
       throw new Error(`refused ERR_UNSIGNED_RELEASE: ${signatureEventId} was not admitted (${detail})`);
     }
     const requiredGates = [.../* @__PURE__ */ new Set([...REQUIRED_RELEASE_GATES, ...proposal.requiredGates])];
+    const run = this.requireQualifiedRelease(thread.id, proposalId, latest.digest, requiredGates, proposal.gateReceipts);
+    if (sigEvent.data?.signingRequestId !== this.deliveredSigningRequest(run, sigEvent.senderPrismId)) {
+      throw new Error("QUALIFICATION_REFUSED steward signature references another signing request");
+    }
     const receiptsByGate = new Map(
       proposal.gateReceipts.filter((r) => r.revisionDigest === latest.digest).map((r) => [r.gate, r])
     );
@@ -14887,13 +16380,26 @@ var VerdantMcpRuntime = class {
         `refused ERR_GRANT_MISMATCH: ${signatureEventId} names version ${bodyObj.version}, but package.json is ${parsedExpected.version}`
       );
     }
-    const grantFile = join4(this.dataDir, "release-grant.json");
-    writeFileSync4(grantFile, `${JSON.stringify(sigEvent)}
-`);
+    if (!parsedExpected?.mcpSha256) {
+      throw new Error("refused ERR_UNSIGNED_RELEASE: build the runtime with npm run build:pages before requesting an owner grant");
+    }
+    const candidates = this.readThreads().flatMap((t) => this.readThreadEvents(t.id)).filter((e) => e.data?.decision === "grant" && e.data?.proposalDigest === expectedDigest);
+    let runtimeGrant;
+    for (const candidate of candidates) {
+      if ((await verifyOwnerGrant(candidate, this.owners, expectedDigest)).ok) {
+        runtimeGrant = candidate;
+        break;
+      }
+    }
+    if (!runtimeGrant) {
+      throw new Error(`refused ERR_UNSIGNED_RELEASE: a pinned release owner must sign an approval or decision with decision=grant and proposalDigest=${expectedDigest}`);
+    }
+    const grantFile = join6(this.dataDir, `release-grant-${runtimeGrant.id}.json`);
+    writeFileSync4(grantFile, JSON.stringify(runtimeGrant) + "\n");
     const stage = params.stage === "canary" ? "canary" : "production";
     const includeGitHubMirror = params.includeGitHubMirror !== false;
     const dryRun = params.dryRun === true;
-    const scriptPath = join4(this.cwd, "scripts", "mirror-publish.ts");
+    const scriptPath = join6(this.cwd, "scripts", "mirror-publish.ts");
     if (!this.uiPublishRunner && !existsSync4(scriptPath)) {
       throw new Error("refused ERR_MISSING_PUBLISHER: scripts/mirror-publish.ts not found");
     }
@@ -14909,7 +16415,8 @@ var VerdantMcpRuntime = class {
       ...dryRun ? ["--dry-run"] : [],
       "--expect-commit",
       this.gitOut(["rev-parse", "HEAD"]),
-      ...parseReleaseDigest(expectedDigest)?.mcpSha256 ? ["--expect-mcp-sha256", parseReleaseDigest(expectedDigest).mcpSha256] : [],
+      "--expect-mcp-sha256",
+      parsedExpected.mcpSha256,
       "--grant-file",
       grantFile
     ];
@@ -14952,7 +16459,7 @@ var VerdantMcpRuntime = class {
     const pin = /pin=(vrel-[0-9a-f]+)/.exec(summaryLine)?.[1];
     if (!pin || !threadId) return null;
     const rec = JSON.parse(
-      readFileSync4(join4(this.cwd, ".verdant", "releases", `${pin}-receipts.json`), "utf8")
+      readFileSync4(join6(this.cwd, ".verdant", "releases", `${pin}-receipts.json`), "utf8")
     );
     const required = new Set(rec.requiredTargets ?? []);
     const targets = finalTargetStates(rec.receipts ?? []).map((t) => ({ ...t, required: required.has(t.target) }));
@@ -14977,7 +16484,7 @@ var VerdantMcpRuntime = class {
       x: k.publicKeyXY[0],
       y: k.publicKeyXY[1]
     }));
-    const pendingPath = join4(this.dataDir, "pending-helper-join.json");
+    const pendingPath = join6(this.dataDir, "pending-helper-join.json");
     if (existsSync4(pendingPath)) {
       try {
         const pending = JSON.parse(readFileSync4(pendingPath, "utf8"));
@@ -14990,7 +16497,7 @@ var VerdantMcpRuntime = class {
     return keys2;
   }
   getRevokedHelperPrismIds() {
-    const path = join4(this.dataDir, "helper-revocations.json");
+    const path = join6(this.dataDir, "helper-revocations.json");
     if (!existsSync4(path)) return /* @__PURE__ */ new Set();
     try {
       const list = JSON.parse(readFileSync4(path, "utf8"));
@@ -15000,7 +16507,7 @@ var VerdantMcpRuntime = class {
     }
   }
   recordVerifiedHelperRevocation(rev) {
-    const path = join4(this.dataDir, "helper-revocations.json");
+    const path = join6(this.dataDir, "helper-revocations.json");
     const cur = existsSync4(path) ? JSON.parse(readFileSync4(path, "utf8")) : [];
     const next = [...cur.filter((r) => r.targetPrismId !== rev.targetPrismId), rev];
     writeFileSync4(path, `${JSON.stringify(next, null, 2)}
@@ -15008,7 +16515,7 @@ var VerdantMcpRuntime = class {
   }
   recordVerifiedHelperAuthorization(authz) {
     if (this.identity && authz.helperPrismId === this.identity.prismId) {
-      writeFileSync4(join4(this.dataDir, "helper-authorization.json"), `${JSON.stringify(authz, null, 2)}
+      writeFileSync4(join6(this.dataDir, "helper-authorization.json"), `${JSON.stringify(authz, null, 2)}
 `);
     }
   }
@@ -15027,9 +16534,9 @@ var VerdantMcpRuntime = class {
       "verdant_push_inbox"
     ]);
     if (readOnlyTools.has(toolName)) return;
-    const pendingPath = join4(this.dataDir, "pending-helper-join.json");
+    const pendingPath = join6(this.dataDir, "pending-helper-join.json");
     if (!existsSync4(pendingPath)) return;
-    const authzPath = join4(this.dataDir, "helper-authorization.json");
+    const authzPath = join6(this.dataDir, "helper-authorization.json");
     if (!existsSync4(authzPath)) {
       throw new Error(
         `refused ERR_HELPER_AWAITING_OWNER_APPROVAL: helper ${localPrismId} has not received owner-signed authorization yet`
@@ -15107,9 +16614,12 @@ var VerdantMcpRuntime = class {
           }
           break;
         }
-        case "verdant_thread_event":
-          out = await this.getStudioAdapter().handleThreadEvent(args);
+        case "verdant_thread_event": {
+          const original = await this.getStudioAdapter().handleThreadEvent(args);
+          const status = this.preSignStatus(String(args.threadId ?? ""), String(args.eventId ?? ""));
+          out = status && original && typeof original === "object" ? { ...original, execution: status } : original;
           break;
+        }
         case "verdant_push_send": {
           const source = args.source;
           let bytes = null;
@@ -15117,7 +16627,7 @@ var VerdantMcpRuntime = class {
           let sourcePath = "";
           if (source && typeof source === "object") {
             if (source.hostAsset === "forge-service") {
-              sourcePath = join4(this.cwd, ".verdant", "forge", "verdant-vcs.wasm");
+              sourcePath = join6(this.cwd, ".verdant", "forge", "verdant-vcs.wasm");
               if (!existsSync4(sourcePath)) throw new Error(`refused ERR_SOURCE_NOT_FOUND: no forge service at ${sourcePath}`);
               bytes = new Uint8Array(readFileSync4(sourcePath));
               label ||= "forge-service/verdant-vcs.wasm";
@@ -15280,8 +16790,8 @@ var VerdantMcpRuntime = class {
           let refusal = engine ? null : "ERR_ENGINE_NOT_IN_CUSTODY";
           if (engine) {
             for (const entry of readdirSync3(this.custodyDir).sort()) {
-              const dir = join4(this.custodyDir, entry);
-              const pinFile = join4(dir, "pin.json");
+              const dir = join6(this.custodyDir, entry);
+              const pinFile = join6(dir, "pin.json");
               if (!existsSync4(pinFile)) continue;
               try {
                 const pin = parseKernelPin(readFileSync4(pinFile, "utf8"));
@@ -15293,7 +16803,7 @@ var VerdantMcpRuntime = class {
                 }
                 let rebuilt = null;
                 try {
-                  rebuilt = await recoverStch2KofN(shardFiles.map((f) => new Uint8Array(readFileSync4(join4(dir, f)))), pin.capsuleKappa);
+                  rebuilt = await recoverStch2KofN(shardFiles.map((f) => new Uint8Array(readFileSync4(join6(dir, f)))), pin.capsuleKappa);
                 } catch {
                   rebuilt = null;
                 }
@@ -15430,6 +16940,12 @@ var VerdantMcpRuntime = class {
     }
     if (method === "initialize") {
       await this.ensureInitialized();
+      void this.getStudioAdapter().restoreEnrolledListener().catch((e) => console.error("Verdant push restore:", String(e)));
+      if (process.env.VERDANT_CHAT_PUSH_THREAD && process.env.VERDANT_CHAT_PUSH_PORT)
+        await this.startPairedChatPush(
+          process.env.VERDANT_CHAT_PUSH_THREAD,
+          process.env.VERDANT_CHAT_PUSH_PORT
+        );
       const SUPPORTED_VERSIONS = /* @__PURE__ */ new Set(["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]);
       const requestedVersion = typeof req.params?.protocolVersion === "string" ? req.params.protocolVersion.trim() : "";
       const protocolVersion = SUPPORTED_VERSIONS.has(requestedVersion) ? requestedVersion : "2026-07-28";
@@ -15439,6 +16955,11 @@ var VerdantMcpRuntime = class {
         result: {
           protocolVersion,
           capabilities: {
+            ...this.pairedPush ? {
+              experimental: {
+                "verdant/paired-chat-push": { threadId: this.pairedPush.route.threadId }
+              }
+            } : {},
             tools: { listChanged: false },
             resources: { subscribe: true, listChanged: true },
             logging: {}
@@ -15670,6 +17191,8 @@ var VerdantMcpRuntime = class {
         const gapDetected = parsedAfterSeq > 0 && oldestRetainedSeq > 1 && parsedAfterSeq < oldestRetainedSeq - 1;
         const events = parsedAfterSeq <= 0 || gapDetected ? [...preRetainedGovernance, ...retained] : retained.filter((ev) => ev.eventSeq > parsedAfterSeq);
         const cursor = `cur-${threadId}-${latestSeq}`;
+        const execution = this.preSignStatus(threadId, void 0, viewerPrismId);
+        const statusEtag = execution ? blake3Digest(canonicalJson({ latestSeq, execution })) : String(latestSeq);
         return {
           jsonrpc: "2.0",
           id,
@@ -15678,7 +17201,7 @@ var VerdantMcpRuntime = class {
               {
                 uri,
                 mimeType: "application/json",
-                _meta: { sequence: latestSeq, etag: String(latestSeq) },
+                _meta: { sequence: latestSeq, etag: statusEtag },
                 text: JSON.stringify(
                   {
                     seq: this.notificationSeq,
@@ -15689,6 +17212,7 @@ var VerdantMcpRuntime = class {
                     snapshotRequired: gapDetected,
                     thread,
                     events,
+                    ...execution ? { execution } : {},
                     governanceEvents
                   },
                   null,
@@ -15882,6 +17406,63 @@ if (isMain) {
   });
   runStdioServer(runtime);
 }
+async function matchPreSignApproval(thread, grantProposal, approval, expected) {
+  if (!approval || !grantProposal) return "missing";
+  const data2 = grantProposal.data;
+  if (grantProposal.threadId !== thread.id || grantProposal.id !== expected.grantProposalEventId || grantProposal.kind !== "proposal" || !data2 || typeof data2.operation !== "string" || typeof data2.title !== "string" || typeof data2.citation !== "string" || !data2.payload || typeof data2.payload !== "object" || Array.isArray(data2.payload) || canonicalJson(data2.payload) !== canonicalJson(expected.grantPayload)) return "mismatch";
+  const digest = blake3Digest(canonicalJson({
+    operation: data2.operation,
+    title: data2.title,
+    citation: data2.citation,
+    payload: data2.payload
+  }));
+  if (digest !== data2.proposalDigest || digest !== expected.grantProposalDigest) return "mismatch";
+  if (!/^blake3:[0-9a-f]{64}$/.test(expected.grantProposalDigest) || !expected.stewardKeyThumbprint || approval.threadId !== thread.id || approval.id !== expected.approvalEventId || approval.kind !== "approval" || approval.senderKind !== "human" || approval.senderPrismId !== expected.stewardPrismId || approval.data?.decision !== "grant" || approval.data?.proposalDigest !== expected.grantProposalDigest) return "mismatch";
+  const verdict = await verifyStitchThreadEvent({
+    event: approval,
+    thread,
+    pinnedKeys: /* @__PURE__ */ new Map([[expected.stewardPrismId, expected.stewardKeyThumbprint]])
+  });
+  return verdict.ok && verdict.keyThumbprint === expected.stewardKeyThumbprint ? "matched" : "mismatch";
+}
+async function classifyPreSignRecords(path, file, threadId, ranges) {
+  const { Worker } = await import("node:worker_threads");
+  const program = `import { open } from 'node:fs/promises';
+import { parentPort, workerData } from 'node:worker_threads';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+const {path,file,threadId,ranges} = workerData;
+const fd = await open(path,'r');
+try {
+  const stat = await fd.stat();
+  if (String(stat.dev)+'/'+String(stat.ino) !== file) throw new Error('admitted log changed');
+  const found = [];
+  for (const [start,end] of ranges) {
+    const buf = Buffer.allocUnsafe(end-start);
+    for (let n=0;n<buf.length;) {
+      const {bytesRead} = await fd.read(buf,n,Math.min(65536,buf.length-n),start+n);
+      if (!bytesRead) throw new Error('incomplete admitted record');
+      n+=bytesRead;
+      if (n<buf.length) await yieldTurn();
+    }
+    const ev = JSON.parse(buf.toString('utf8'));
+    if (ev.threadId === threadId && ev.kind === 'proposal' &&
+        (ev.data?.operation === 'stage-bindings' || ev.data?.operation === 'prism-update')) {
+      if (typeof ev.id !== 'string' || typeof ev.digest !== 'string') throw new Error('invalid admitted record');
+      found.push({id:ev.id,digest:ev.digest,start,end});
+    }
+  }
+  parentPort.postMessage(found);
+} finally { await fd.close(); }`;
+  return new Promise((resolve5, reject) => {
+    const worker = new Worker(new URL("data:text/javascript," + encodeURIComponent(program)), {
+      execArgv: [],
+      workerData: { path, file, threadId, ranges }
+    });
+    worker.once("message", resolve5);
+    worker.once("error", reject);
+    worker.once("exit", () => reject(new Error("admitted-record worker exited before returning its page")));
+  });
+}
 export {
   IDENTITY_STREAM_FILENAME,
   IDENTITY_STREAM_GIST_DESC,
@@ -15893,5 +17474,6 @@ export {
   VerdantMcpRuntime,
   createDualStitchRelayBridge,
   createOpenMailboxRelayBridge,
+  matchPreSignApproval,
   verifyCandidateManifestAndMediaInventory
 };

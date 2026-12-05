@@ -717,6 +717,12 @@ async function createSignedIpnsV2Record(opts) {
   ]);
 }
 
+// src/engine/verdantVerifiedMailboxHead.ts
+var MAX_RECORD_BYTES = 10 * 1024;
+
+// src/engine/prismIpnsRead.ts
+var MAX_RECORD_BYTES2 = 10 * 1024;
+
 // model/verdant-bootstrap.json
 var verdant_bootstrap_default = {
   schema: "verdant-ui/bootstrap-manifest/1",

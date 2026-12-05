@@ -1,8 +1,8 @@
 {
   "holo": {
     "name": "stitch://verdant/verdant-ui/holo",
-    "capsuleKappa": "900b74f2255fd8c02e83ffb0c8044988288a450685c2bbdc29e8701b660884d2",
-    "capsuleByteLen": 1191428,
+    "capsuleKappa": "1db175e63f4664efc255e2e644a97117ba27a7e9a8485be486fe5838a1cd5f8b",
+    "capsuleByteLen": 1199924,
     "dataShardsK": 4,
     "totalShardsN": 8,
     "shardFiles": [
