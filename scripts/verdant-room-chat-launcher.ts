@@ -70,7 +70,8 @@ async function run(config: string) {
   const owners = ownerKeysFromEnv();
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const snapshots = mkdtempSync(join(tmpdir(), 'verdant-room-runtime-'));
-  let closed = false, busy = false, dirty = false, failed = false;
+  let closed = false, busy = false, dirty = false;
+  let lastFailure: string | undefined;
   let active: {version:string; sha256:string; child:ChildProcess; stopped:Promise<void>} | undefined;
   let retry: NodeJS.Timeout | undefined;
   const stopChild = async () => {
@@ -108,12 +109,16 @@ async function run(config: string) {
           retry = setTimeout(() => void check(), 5000);
         });
       }
-      failed = false;
+      lastFailure = undefined;
     } catch (error) {
-      if (!failed) console.error('verdant-room-chat-launcher:', (error as Error).message);
-      failed = true;
-      if (!closed) retry = setTimeout(() => void check(), 30000);
-    } finally { busy = false; }
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== lastFailure) console.error('verdant-room-chat-launcher:', message);
+      lastFailure = message;
+      if (!closed && !dirty) retry = setTimeout(() => void check(), 30000);
+    } finally {
+      busy = false;
+      if (!closed && dirty) queueMicrotask(() => void check());
+    }
   };
   const changes = watch(home, (_event, name) => {
     if (name === null || String(name) === 'current.json') void check();
