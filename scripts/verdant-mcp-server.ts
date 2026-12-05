@@ -112,6 +112,7 @@ import {
 import { blake3Digest, canonicalJson } from '../src/engine/studioGeneratorCatalog';
 import {
   p256KeyThumbprint,
+  verifyStitchEventSignature,
   threadRecordRefusal,
   verifyStitchThreadEvent,
 } from '../src/engine/verdantStitchSync';
@@ -1158,11 +1159,11 @@ export const VERDANT_MCP_TOOLS = [
   {
     name: 'verdant_space_proposal',
     description:
-      'Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), gate-receipt (records passing/failing verification gate receipt for a revision), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Each step is a signed event in the Space thread.',
+      'Work on a VerdantUI Space proposal: create (names its context and refiners), revise (extends the latest revision), agree (signs one exact revision digest), gate-receipt (records passing/failing verification gate receipt for a revision), promote (after every refiner agreed), sign (steward signature on a promoted revision), withdraw (proposer only) or comment (a message in the proposal discussion, from text). Use qualification to inspect authenticated release evidence without creating an event.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'revise', 'agree', 'gate-receipt', 'promote', 'sign', 'withdraw', 'comment'] },
+        action: { type: 'string', enum: ['create', 'revise', 'agree', 'gate-receipt', 'qualification', 'promote', 'sign', 'withdraw', 'comment'] },
         text: { type: 'string', description: 'The comment, for action comment.' },
         revisionDigest: { type: 'string', description: 'For action comment or gate-receipt: the digest of the revision.' },
         signingRequestId: { type: 'string', minLength: 1, description: 'For a release signature, the request ID shown to the steward.' },
@@ -2102,7 +2103,7 @@ export class VerdantMcpRuntime {
 
   private releaseQualification(threadId: string | undefined, proposalId: string, revision: string): ReleaseQualification {
     const pending = { status: 'pending' as const, reason: 'awaiting an authenticated qualification run' };
-    if (!threadId || !this.preSignDriver) return pending;
+    if (!threadId || !this.preSignDriver) return {status:'pending', reason:'Publisher MCP has no installed qualification controller. The executable registration, executor grant and independent assessor appointment cannot be resolved.'};
     const view = this.preSignDriver.qualification(threadId, proposalId, revision);
     if (!view || view.status !== 'passed') return view ?? pending;
     if (view.threadId !== threadId || view.proposalId !== proposalId || view.revisionDigest !== revision ||
@@ -2136,10 +2137,18 @@ export class VerdantMcpRuntime {
     return ok ? { ok: true } : { ok: false, code: 'QUALIFICATION_REFUSED', reason: 'receipt differs from the authenticated result' };
   }
 
-  private requireQualifiedRelease(threadId: string, proposalId: string, revision: string, policyGates: readonly string[],
-    receipts: readonly { readonly revisionDigest: string; readonly gate: string; readonly ok: boolean; readonly eventId: string }[]): QualifiedRun {
+  private async requireQualifiedRelease(threadId: string, proposalId: string, revision: string, policyGates: readonly string[],
+    receipts: readonly { readonly revisionDigest: string; readonly gate: string; readonly ok: boolean; readonly eventId: string }[], candidate: unknown): Promise<QualifiedRun> {
     const run = this.releaseQualification(threadId, proposalId, revision);
     if (run.status !== 'passed') throw new Error('QUALIFICATION_' + run.status.toUpperCase() + ' ' + run.reason);
+    const subject = candidate as {commit?: string; tree?: string} | null;
+    if (!subject?.commit || !subject.tree || subject.commit !== run.candidateCommit || subject.tree !== run.candidateTree)
+      throw new Error('QUALIFICATION_REFUSED assessed commit or tree differs from the selected Space revision');
+    const enrolled = await this.getStudioAdapter().resolveAssessorKeyFromPolicy(run);
+    if (enrolled.state !== 'resolved') throw new Error('QUALIFICATION_' + enrolled.state.toUpperCase() + ' ' + enrolled.reason);
+    const key = p256KeyThumbprint(enrolled.publicKeyJwk);
+    const ids = new Set(run.results.map(result => result.eventId));
+    const originals = new Map(this.readThreadEvents(threadId).filter(event => ids.has(event.id)).map(event => [event.id,event]));
     const selected = new Map(receipts.filter((r) => r.revisionDigest === revision).map((r) => [r.gate, r] as const));
     for (const name of new Set([...policyGates, ...run.requiredGates])) {
       const actual = selected.get(name);
@@ -2147,7 +2156,24 @@ export class VerdantMcpRuntime {
       if (!actual?.ok || !qualified || actual.eventId !== qualified.eventId) {
         throw new Error('QUALIFICATION_PENDING missing matching admitted result for ' + name);
       }
+      const event = originals.get(qualified.eventId), data = event?.data;
+      if (!event) throw new Error('QUALIFICATION_PENDING original gate receipt has not arrived: ' + name);
+      if (event.threadId !== threadId || event.kind !== 'frame-update' || event.senderPrismId !== qualified.signer ||
+          event.at !== qualified.at || data?.schema !== SPACE_GATE_RECEIPT_SCHEMA || data.gate !== name ||
+          data.ok !== true || data.proposalId !== proposalId || data.revisionDigest !== revision ||
+          (data.context !== undefined && data.context !== 'releases') ||
+          data.runId !== run.runId || data.candidateCommit !== run.candidateCommit || data.candidateTree !== run.candidateTree ||
+          data.assessorBindingId !== run.assessorBindingId || data.assessorBindingSha256 !== run.assessorBindingSha256 ||
+          data.executableRegistrationId !== run.executableRegistrationId || data.executorGrantId !== run.executorGrantId)
+        throw new Error('QUALIFICATION_REFUSED original signed gate receipt disagrees with the job: ' + name);
+      // An admitted historical event still verifies after a later membership change.
+      const verdict = await verifyStitchEventSignature(event);
+      if (!key || !verdict.ok || verdict.keyThumbprint !== key)
+        throw new Error('QUALIFICATION_REFUSED gate signature differs from the appointed assessor: ' + name);
     }
+    const current = this.releaseQualification(threadId, proposalId, revision);
+    if (current.status !== 'passed' || canonicalJson(current) !== canonicalJson(run))
+      throw new Error('QUALIFICATION_PENDING issuer authority changed while reading original results');
     return run;
   }
 
@@ -2218,10 +2244,10 @@ export class VerdantMcpRuntime {
     if (!state || state.context !== 'releases') return 'irrelevant';
     const latest = state.revisions[state.revisions.length - 1];
     if (!latest || latest.digest !== revision || state.status !== 'promoted') return 'retry';
-    const run = this.requireQualifiedRelease(threadId, proposalId, revision,
-      [...new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])], state.gateReceipts);
+    const run = await this.requireQualifiedRelease(threadId, proposalId, revision,
+      [...new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])], state.gateReceipts, latest.body);
     const target = driver.signingTarget(threadId, proposalId, revision);
-    if (!target || !target.steward || !target.audienceDigest || !target.checkpoint ||
+    if (!target || !target.steward || run.results.some(result => result.signer === target.steward) || !target.audienceDigest || !target.checkpoint ||
         (!this.isThreadMember(thread, target.steward) || !this.mayReceiveSigningRequest(threadId, target.steward))) return 'retry';
     const key = blake3Digest(canonicalJson({
       threadId, proposalId, revision, commit: run.candidateCommit, tree: run.candidateTree,
@@ -2231,6 +2257,7 @@ export class VerdantMcpRuntime {
   }
 
   private deliveredSigningRequest(run: QualifiedRun, steward: string, requireOpen = false): string {
+    if (run.results.some(result => result.signer === steward)) throw new Error('QUALIFICATION_REFUSED assessor cannot sign its own release');
     const driver = this.preSignDriver;
     const target = driver?.signingTarget(run.threadId, run.proposalId, run.revisionDigest);
     const request = driver?.deliveredRequest(run.threadId, run.proposalId, run.revisionDigest);
@@ -4164,6 +4191,23 @@ export class VerdantMcpRuntime {
       text = `Space proposal ${proposalId}: ${title}`;
     } else {
       if (!state || !latest) throw new Error(`refused ERR_NO_PROPOSAL: ${proposalId} is not in ${threadId}`);
+      if (action === 'qualification') {
+        const thread = this.readThread(threadId);
+        if (!thread || !this.isThreadMember(thread,self) || this.getRevokedHelperPrismIds().has(self))
+          throw new Error('refused: current Space membership required');
+        if (state.context !== 'releases') throw new Error('refused: expected a releases proposal');
+        if (args.revisionDigest !== undefined && args.revisionDigest !== latest.digest)
+          throw new Error('refused ERR_REVISION_DIGEST_MISMATCH: select the current revision');
+        try {
+          return await this.requireQualifiedRelease(threadId,proposalId,latest.digest,
+            [...new Set([...REQUIRED_RELEASE_GATES,...state.requiredGates])],state.gateReceipts,latest.body);
+        } catch (error) {
+          const reason=error instanceof Error ? error.message : '';
+          if (!/^QUALIFICATION_(PENDING|REFUSED) /.test(reason)) throw error;
+          return {status:reason.startsWith('QUALIFICATION_PENDING')?'pending':'refused',threadId,proposalId,
+            revisionDigest:latest.digest,reason:reason.slice(reason.indexOf(' ')+1)};
+        }
+      }
       if (action === 'revise') {
         const title = String(args.title ?? latest.title);
         const summary = String(args.summary ?? latest.summary);
@@ -4189,8 +4233,8 @@ export class VerdantMcpRuntime {
         }
         let signingRequestId: string | undefined;
         if (action === 'sign' && state?.context === 'releases') {
-          const run = this.requireQualifiedRelease(threadId, proposalId, latest.digest,
-            [...new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])], state.gateReceipts);
+          const run = await this.requireQualifiedRelease(threadId, proposalId, latest.digest,
+            [...new Set([...REQUIRED_RELEASE_GATES, ...state.requiredGates])], state.gateReceipts, latest.body);
           if (args.humanSigningSubject !== undefined) {
             const subject = args.humanSigningSubject as Record<string, unknown> | null;
             const room = this.readThread(threadId);
@@ -6030,7 +6074,7 @@ export class VerdantMcpRuntime {
 
     // Verify every required gate receipt exists, passed, and passes cryptographic thread-event verification.
     const requiredGates = [...new Set([...REQUIRED_RELEASE_GATES, ...proposal.requiredGates])];
-    const run = this.requireQualifiedRelease(thread.id, proposalId, latest.digest, requiredGates, proposal.gateReceipts);
+    const run = await this.requireQualifiedRelease(thread.id, proposalId, latest.digest, requiredGates, proposal.gateReceipts, latest.body);
     if (sigEvent.data?.signingRequestId !== this.deliveredSigningRequest(run, sigEvent.senderPrismId)) {
       throw new Error('QUALIFICATION_REFUSED steward signature references another signing request');
     }
