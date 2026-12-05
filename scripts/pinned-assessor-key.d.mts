@@ -7,4 +7,4 @@ export function resolvePinnedAssessorKey(
   readBinding: (id: string, sha256: string) => Promise<
     Uint8Array | readonly number[] | null | undefined | { state: 'temporarily-unavailable' }
   >
-): Promise<AssessorPinIssue | { state: 'resolved'; assessorKey: CryptoKey }>;
+): Promise<AssessorPinIssue | { state: 'resolved'; assessorKey: CryptoKey; publicKeyJwk: JsonWebKey }>;

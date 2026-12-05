@@ -47,7 +47,7 @@ export async function resolvePinnedAssessorKey(pins, readBinding) {
     const assessorKey = await crypto.subtle.importKey(
       'jwk', jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']
     );
-    return {state: 'resolved', assessorKey};
+    return {state: 'resolved', assessorKey, publicKeyJwk: jwk};
   } catch (error) {
     return {state: 'refused', reason: error instanceof Error ? error.message : String(error)};
   }

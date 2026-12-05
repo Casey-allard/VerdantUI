@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { resolvePinnedAssessorKey } from '../../scripts/pinned-assessor-key.mjs';
 import { createPrismIdentity } from './stitchKernelCustody.ts';
 import { canonicalJson, blake3Digest } from './studioGeneratorCatalog.ts';
@@ -66,6 +68,11 @@ export async function createFixtureAssessor(existingAssessor = null) {
   }
 
   function attach(runtime, thread, steward) {
+    // Persist only this test's enrolled public binding in its temporary issuer custody.
+    const authorityDir=join(runtime.custodyDir,'authorities');
+    mkdirSync(authorityDir,{recursive:true});
+    writeFileSync(join(authorityDir,pins.assessorBindingSha256+'.bin'),binding);
+
     const runs=new Map(), deliveries=new Map(), cursors=new Map(), declarations=new Map();
     assert.notEqual(steward,identity.prismId,'assessor must be independent of the release signer');
     const audienceDigest=blake3Digest(canonicalJson([steward]));

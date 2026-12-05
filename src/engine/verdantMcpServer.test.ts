@@ -1208,7 +1208,7 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         participants: [{ prismId: id.prismId, kind: 'agent', label: 'Steward' }, assessor.member],
       });
 
-      const authority = assessor.attach(rt, thr, id.prismId);
+
 
       // SG-11: verdant_ui_release_propose is retired with ERR_DEPRECATED_USE_STEWARD_SIGNATURE
       const depRes = await rt.callTool('verdant_ui_release_propose', { threadId: thr.id, why: 'test' });
@@ -1260,6 +1260,11 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
         summary: 'Test release',
         body: {version:'0.18.30', commit:headCommit, tree:git('rev-parse','HEAD^{tree}')},
       });
+      const withoutController=await rt.callTool('verdant_space_proposal',{action:'qualification',threadId:thr.id,proposalId:'rel-v01830'});
+      const missingController=JSON.parse(withoutController.content[0].text);
+      assert.equal(missingController.status,'pending');
+      assert.match(missingController.reason,/no installed qualification controller/);
+      const authority = assessor.attach(rt, thr, id.prismId);
       const unpromotedSig = await rt.sendThreadEvent({
         threadId: thr.id,
         kind: 'frame-update',
@@ -1288,6 +1293,30 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
 
       // SG-1: record the 12th gate receipt, sign properly, and publish!
       await job.report(REQUIRED_RELEASE_GATES.slice(11));
+      const qualification = async () => {
+        const result = await rt.callTool('verdant_space_proposal', {threadId:thr.id,proposalId:'rel-v01830',action:'qualification'});
+        assert.equal(result.isError,false);
+        return JSON.parse(result.content[0].text);
+      };
+      const evidence = await qualification();
+      assert.equal(evidence.status,'passed');
+      assert.equal(evidence.results.length,REQUIRED_RELEASE_GATES.length);
+      const bindingPath = join(tmp,'custody','authorities',evidence.assessorBindingSha256+'.bin');
+      const trustedBytes = readFileSync(bindingPath);
+      rmSync(bindingPath);
+      assert.match((await qualification()).reason,/missing enrolled assessor binding/);
+      writeFileSync(bindingPath, Buffer.from('{}'));
+      assert.equal((await qualification()).status,'refused');
+      writeFileSync(bindingPath,trustedBytes);
+      const logPath = join(tmp,'mcp','threads',thr.id+'.jsonl');
+      const original = readFileSync(logPath,'utf8');
+      const rows = original.trimEnd().split('\n').map(line=>JSON.parse(line));
+      const one = rows.find(e=>e.id===evidence.results[0].eventId);
+      one.signatureHex = '00'.repeat(64);
+      writeFileSync(logPath,rows.map(e=>JSON.stringify(e)).join('\n')+'\n');
+      assert.match((await qualification()).reason,/gate signature differs/);
+      writeFileSync(logPath,original);
+      assert.equal((await qualification()).status,'passed');
       const signingRequestId = await job.request();
       const wrongRequest = await rt.callTool('verdant_space_proposal',{action:'sign',threadId:thr.id,proposalId:'rel-v01830',signingRequestId:'another-fixture-request'});
       assert.equal(wrongRequest.isError,true);
