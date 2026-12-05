@@ -1,0 +1,24 @@
+{
+  "version": "0.18.32",
+  "revision": "896333a3cf71",
+  "entrySha256": "f9aba7cd4e70f6b62145fc6f0fce92f133c94d807e9505f4a4186894b994c6e0",
+  "realNetworkWrites": 0,
+  "controls": [],
+  "fixture": {
+    "memberCount": 11,
+    "hasOwnHpke": true
+  },
+  "beforeAnyNetworkAcknowledgment": {
+    "secondEnabled": false,
+    "first": [
+      {
+        "body": "Isolated full-composer check",
+        "signed": true,
+        "digest": "blake3:4aed8720306b0b1ba5e0deb639544bfaf949e470cdebde21465acaa9fb68fa4b",
+        "boxes": 11,
+        "state": "pending"
+      }
+    ]
+  },
+  "uncaughtErrors": []
+}

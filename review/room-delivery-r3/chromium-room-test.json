@@ -1,0 +1,42 @@
+{
+  "version": "0.18.33",
+  "revision": "2c916cb7e867",
+  "entrySha256": "83a7d52ff27126e7576cc4f5e95bf8613c6304de2b4a70409d6fc7ba68bfc7ee",
+  "realNetworkWrites": 0,
+  "controls": [],
+  "fixture": {
+    "memberCount": 11,
+    "hasOwnHpke": true
+  },
+  "beforeAnyNetworkAcknowledgment": {
+    "secondEnabled": true,
+    "first": [
+      {
+        "body": "Isolated full-composer check",
+        "signed": true,
+        "digest": "blake3:1120d80bd8ee74a61da2af89495b9a592f5795ef3d75cdf6564b576c1c830f18",
+        "boxes": 11,
+        "state": "pending"
+      }
+    ]
+  },
+  "twoSignedEntriesBeforeAck": [
+    {
+      "body": "Isolated full-composer check",
+      "signed": true,
+      "digest": "blake3:1120d80bd8ee74a61da2af89495b9a592f5795ef3d75cdf6564b576c1c830f18",
+      "boxes": 11,
+      "state": "pending"
+    },
+    {
+      "body": "Second message while the first PUT waits",
+      "signed": true,
+      "digest": "blake3:f209d03a6798ee355c26d8d18f24308d6243b765682e2865452db10647571990",
+      "boxes": 11,
+      "state": "pending"
+    }
+  ],
+  "lateRejectionPreservedThirdDraft": true,
+  "failedLocalStageRetainedDraft": true,
+  "uncaughtErrors": []
+}

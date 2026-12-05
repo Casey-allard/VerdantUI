@@ -1,0 +1,32 @@
+{
+  "commit": "f5fbbe27f8ff313bbdc7922e632f7a545476edf5",
+  "tree": "00ac754987bd1f64d9f724e35cae2545223736dd",
+  "parentRevision": "3fec8dba0d03fe958e167f59ea219262f718565a",
+  "publicSource": "https://github.com/Casey-allard/VerdantUI/commit/f5fbbe27f8ff313bbdc7922e632f7a545476edf5",
+  "gitBundleSha256": "e967b0bfca6e546ac188929912573ea08c6f45a3a9085ec9c81027ac16b031ed",
+  "releaseGateRuns": {
+    "macos": {
+      "gatesPassed": 12,
+      "gatesSha256": "49f34a1afa5135d47572b685b33f9ce6a157e59bddb371de6d02343064160bb4"
+    },
+    "wick": {
+      "gatesPassed": 12,
+      "gatesSha256": "b24bbe8434a45877f0ef8944cc66616d7112a3a05ff1356c7525c21e2e0d9fe2"
+    }
+  },
+  "composerBeforeTransportAcknowledgment": {
+    "released032SecondSend": false,
+    "candidateSecondSend": true,
+    "signedAndSealedEvents": 2,
+    "boxesPerMessage": 11,
+    "lateNetworkFailurePreservedNextDraft": true,
+    "failedLocalSavePreservedDraft": true,
+    "disposableChromeNoWANWrites": true,
+    "evidenceSha256": "f6da2705468527ec460a602cf3cafc20d7765aa341157204ff113e50618b092d"
+  },
+  "earlierRuns": [
+    "An intermediate browser-only revision on the Mac missed the model decode-speed assertion. The unmodified full suite on the final revision passed.",
+    "Wick required a writable temporary directory and its already-installed test browser. The full final run used both."
+  ],
+  "scope": "Operator-run copies of the 12 declared publication commands. Issuer Studio, governance signatures, and hosted deployment have separate receipts."
+}
