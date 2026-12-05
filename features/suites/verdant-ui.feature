@@ -190,3 +190,9 @@ Feature: verdant-ui
     Then each signed event and its frozen recipient list survive reopening
     And an error from the first send preserves the next draft
     And failed local storage keeps the draft available for correction
+
+  @VUI-MAILBOX-ROOM-RECOVERY-01 @open
+  Scenario: A native helper retries an unread predecessor under an unchanged public head
+    Given a verified public profile update following a signed room message
+    When a temporary read failure hides the predecessor and the same head is polled again
+    Then the helper admits the original once after its signed history becomes available

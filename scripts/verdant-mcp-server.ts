@@ -62,6 +62,7 @@ import {
   prepareV2OnlyPartsSigned,
   readVerifiedParts,
   resolveRelayPayload,
+  type IpnsPrevLocator,
   type MailboxCheckpoint,
   type MailboxHeadReservation,
   type MailboxReservationStore,
@@ -4081,6 +4082,7 @@ export class VerdantMcpRuntime {
   }
 
   private readonly seenIpnsEnvelopeDigests = new Set<string>();
+  private readonly pendingIpnsPredecessors = new Map<string, Map<string, IpnsPrevLocator>>();
   /** Verified envelopes whose payload parts could not be read yet; retried on every sync. */
   private readonly unresolvedIpnsEnvelopes = new Map<string, VerdantEnvelopeV2>();
 
@@ -4682,7 +4684,7 @@ export class VerdantMcpRuntime {
       try {
         const head = await fetchVerifiedRecord(mb, true);
         if (!head?.embeddedBytes) continue;
-        const collected: VerdantEnvelopeV2[] = [];
+        const collected: Array<{ envelope: VerdantEnvelopeV2; sequence: number }> = [];
         const anchorOwner: string | undefined = undefined;
         const parseAndVerifyEnv = async (raw: Uint8Array): Promise<VerdantEnvelopeV2 | null> => {
           let parsed: unknown;
@@ -4695,28 +4697,34 @@ export class VerdantMcpRuntime {
           if (!v.ok) return null;
           // An anchored mailbox speaks only for its own Prism ID.
           if (anchorOwner && v.envelope.senderPrismId !== anchorOwner) return null;
-          if (this.seenIpnsEnvelopeDigests.has(v.envelope.digest)) return null;
-          this.seenIpnsEnvelopeDigests.add(v.envelope.digest);
           return v.envelope;
         };
 
         const headEnv = await parseAndVerifyEnv(head.embeddedBytes);
         if (!headEnv) continue;
-        collected.push(headEnv);
-
-        // Walk `prev` chain to recover earlier thread-created / thread-event envelopes
-        let cursor = (headEnv.payload as {
-          prev?: {
-            readonly sha256?: string;
-            readonly digest?: string;
-            readonly parts?: ReadonlyArray<{ readonly ipns: string; readonly bytes: number; readonly sha256: string }>;
-          };
-        })?.prev;
-        let depth = 0;
-        while (cursor?.parts?.length && depth < maxPrevDepth) {
-          if (cursor.digest && this.seenIpnsEnvelopeDigests.has(cursor.digest)) break;
-          depth += 1;
-          try {
+        const pending = this.pendingIpnsPredecessors.get(mb) ?? new Map<string, IpnsPrevLocator>();
+        this.pendingIpnsPredecessors.set(mb, pending);
+        const earlierFailures = [...pending.values()];
+        const attempted = new Set<string>();
+        const collect = (env: VerdantEnvelopeV2, sequence: number) => {
+          this.seenIpnsEnvelopeDigests.add(env.digest);
+          collected.push({ envelope: env, sequence });
+        };
+        const previous = (env: VerdantEnvelopeV2) => (env.payload as { prev?: IpnsPrevLocator })?.prev;
+        const walk = async (start: IpnsPrevLocator | undefined) => {
+          let cursor = start;
+          while (cursor?.parts?.length && attempted.size < maxPrevDepth) {
+            const key = cursor.digest || cursor.sha256 || canonicalJson(cursor.parts);
+            if (this.seenIpnsEnvelopeDigests.has(cursor.digest)) {
+              pending.delete(key);
+              return;
+            }
+            if (attempted.has(key)) return;
+            attempted.add(key);
+            // Only a locator actually attempted counts as unresolved. An intentional depth
+            // cutoff must not divert the next bounded poll away from a newly arrived head.
+            pending.delete(key);
+            pending.set(key, cursor);
             const chunks: Uint8Array[] = [];
             let okParts = true;
             for (const part of cursor.parts) {
@@ -4732,26 +4740,36 @@ export class VerdantMcpRuntime {
               }
               chunks.push(pDec.embeddedBytes);
             }
-            if (!okParts) break;
+            if (!okParts) return;
             const whole = new Uint8Array(chunks.reduce((s, c) => s + c.byteLength, 0));
             let off = 0;
             for (const c of chunks) {
               whole.set(c, off);
               off += c.byteLength;
             }
-            if (cursor.sha256 && (await sha256Hex(whole)) !== cursor.sha256) break;
+            if (cursor.sha256 && (await sha256Hex(whole)) !== cursor.sha256) return;
             const prevEnv = await parseAndVerifyEnv(whole);
-            if (!prevEnv) break;
-            collected.push(prevEnv);
-            cursor = (prevEnv.payload as { prev?: typeof cursor })?.prev;
-          } catch {
-            break;
+            if (!prevEnv || (cursor.digest && prevEnv.digest !== cursor.digest) ||
+                (cursor.id && prevEnv.id !== cursor.id)) return;
+            pending.delete(key);
+            if (this.seenIpnsEnvelopeDigests.has(prevEnv.digest)) return;
+            collect(prevEnv, cursor.seq ?? Number.NEGATIVE_INFINITY);
+            cursor = previous(prevEnv);
           }
+        };
+        if (!this.seenIpnsEnvelopeDigests.has(headEnv.digest)) {
+          collect(headEnv, head.sequence ?? Number.POSITIVE_INFINITY);
+          await walk(previous(headEnv)).catch(() => undefined);
+        }
+        for (const retry of earlierFailures) {
+          await walk(retry).catch(() => undefined);
+        }
+        if (!pending.size && this.pendingIpnsPredecessors.get(mb) === pending) {
+          this.pendingIpnsPredecessors.delete(mb);
         }
 
-        // Apply oldest -> newest so thread-created runs before thread-events
-        collected.reverse();
-        for (const env of collected) {
+        // A membership update can be required to admit a later room event.
+        for (const { envelope: env } of collected.reverse().sort((a, b) => a.sequence - b.sequence)) {
           const relayPayload = await resolveRelayPayload<{
             type?: string;
             thread?: UniversalThreadRecord;

@@ -910,6 +910,9 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
     const tmp = mkdtempSync(join(tmpdir(), 'verdant-mcp-ipns-sync-'));
     try {
       const store = new Map<string, Uint8Array>();
+      let previousPart = '';
+      let previousPartAvailable = false;
+      let previousPartReads = 0;
       const publishedEnvelopes: Array<{ destinationKeyId: string; payload: unknown }> = [];
       const mockFetch: typeof fetch = async (input, init) => {
         const url = String(input);
@@ -927,6 +930,10 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
             publishedEnvelopes.push(JSON.parse(new TextDecoder().decode(dec.embeddedBytes)));
           }
           return new Response(null, { status: 200 });
+        }
+        if (key === previousPart) {
+          previousPartReads++;
+          if (!previousPartAvailable) return new Response(null, { status: 404 });
         }
         const found = store.get(key);
         if (!found) return new Response('not found', { status: 404 });
@@ -1027,8 +1034,27 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
       for (const env of publishedEnvelopes) assert.notEqual(env.destinationKeyId, 'TOP-SECRET-SYNC-TOPIC-DO-NOT-LEAK');
       for (const env of threadEnvelopes) assert.equal(env.payloadKind, 'mls-ciphertext');
 
-      // B, a participant, discovers the thread from A's mailbox and opens it.
+      // A new profile head can arrive before the immutable record linking it to this chat.
+      await rtA.callTool('verdant_push_profile', { publish: true });
+      const head = await verifyAndDecodeIpnsV2Record(mbA.ipnsName, store.get(mbA.ipnsName)!);
+      assert.ok(head.embeddedBytes);
+      const latestProfile = JSON.parse(new TextDecoder().decode(head.embeddedBytes));
+      assert.equal(latestProfile.payload.relayPayload.type, 'verdant/substrate-profile/1');
+      previousPart = latestProfile.payload.prev.parts[0].ipns;
+      const original = JSON.parse(sendRes.content[0].text).event;
       await rtB.syncFromPublicIpnsMailboxes();
+      assert.ok(previousPartReads > 0);
+      const readsWhileMissing = previousPartReads;
+      const receiver = rtB as unknown as { readThreadEvents(threadId: string): UniversalThreadEvent[] };
+      assert.ok(!receiver.readThreadEvents(thr.id).some(event => event.id === original.id));
+
+      previousPartAvailable = true;
+      await rtB.syncFromPublicIpnsMailboxes();
+      assert.ok(previousPartReads > readsWhileMissing, 'an unchanged head must retry its missing predecessor');
+      const readsAfterRecovery = previousPartReads;
+      await rtB.syncFromPublicIpnsMailboxes();
+      assert.equal(previousPartReads, readsAfterRecovery);
+      assert.deepEqual(receiver.readThreadEvents(thr.id).filter(event => event.id === original.id), [original]);
       const listRes = await rtB.callTool('verdant_thread_list', {});
       const listed = JSON.parse(listRes.content[0].text) as { threads: Array<{ id: string }> };
       assert.ok(listed.threads.some((t) => t.id === thr.id));
