@@ -1,0 +1,35 @@
+{
+  "base": "3fec8dba0d03fe958e167f59ea219262f718565a",
+  "commit": "385f886e81609131a28221e3f179c0c36329aeb7",
+  "tree": "7bf7bc0bcdcaf28e428a9c879332b45ef85f80bc",
+  "runtime": {
+    "path": "./mcp/verdant-mcp.mjs",
+    "sha256": "7ceb92bf70181ac1f8a82403757d6193869984c49be82615ec4e1d1b2eb9ebc0",
+    "bytes": 784309,
+    "shimPath": "./mcp/verdant-mcp-shim.mjs",
+    "shimSha256": "9862c130abeba2b5f49f9098e5fc7767e6069b326fb8db4348ad250dc00a56d5",
+    "roomChatLauncherPath": "./mcp/verdant-room-chat-launcher.mjs",
+    "roomChatLauncherSha256": "2ac8491638ceb390ea04712d02e75e7ce1635f564f451105db84b04f369401fe"
+  },
+  "revision": null,
+  "source_release": "0.18.33",
+  "patch": {
+    "path": "browser-profile-recovery.patch",
+    "sha256": "998d8e9a96a581b9dbe964879fa53833a5ab81c1d97ba615a690e1c0f8906b44"
+  },
+  "first_pass": {
+    "path": "pinned/gates.json",
+    "passed": 11,
+    "failed": "test:bench (Q4_K speedup 0.71x; threshold 1.1x)"
+  },
+  "final_pass": {
+    "path": "rerun/gates.json",
+    "passed": 12,
+    "sha256": "75501422878118e927d1bda7944bf43aef5ebef7bb6fcfa621fc2107ae304fff",
+    "correctness_tests": 492
+  },
+  "toolchain": {
+    "node": "v26.4.0",
+    "npm": "11.17.0"
+  }
+}

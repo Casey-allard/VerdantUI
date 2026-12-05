@@ -1,0 +1,118 @@
+
+> verdant-ui@0.18.33 test:bench
+> tsx --test src/engine/scalingBenchmarks.test.ts
+
+TAP version 13
+# Subtest: Theorem T3 partitionRowStripes preserves 4-row SIMD alignment and covers all rows without gaps
+ok 1 - Theorem T3 partitionRowStripes preserves 4-row SIMD alignment and covers all rows without gaps
+  ---
+  duration_ms: 0.727457
+  type: 'test'
+  ...
+# [T3 Multi-Core P=4] Q4_K [8192x2048] decode: 0.93x (8.6ms -> 9.2ms) | batch-4 prefill: 1.18x (12.4ms -> 10.5ms)
+# [In-Verdant Layer FlashAttn seqLen=1024 16H×24L] 5.19x speedup (55.3ms JS -> 10.7ms Verdant, maxDiff=4.1e-8)
+# Subtest: Multi-core VTensorThreadPool produces bit-identical results and scales throughput at 1B/3B matrix shapes
+not ok 2 - Multi-core VTensorThreadPool produces bit-identical results and scales throughput at 1B/3B matrix shapes
+  ---
+  duration_ms: 216.969852
+  type: 'test'
+  location: '/home/callard/verdant-profile-recovery-review.frtPxFXr/room-delivery-source/src/engine/scalingBenchmarks.test.ts:151:1'
+  failureType: 'testCodeFailure'
+  error: 'Expected multi-core Q4_K [8192x2048] decode speedup > 1.1x (got 0.93x)'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (/home/callard/verdant-profile-recovery-review.frtPxFXr/room-delivery-source/src/engine/scalingBenchmarks.test.ts:300:14)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: Belady-optimal cyclic layer pinning achieves exact (K-1)/L hit rate on cyclic transformer scans vs LRU 0%
+ok 3 - Belady-optimal cyclic layer pinning achieves exact (K-1)/L hit rate on cyclic transformer scans vs LRU 0%
+  ---
+  duration_ms: 6.639123
+  type: 'test'
+  ...
+# Subtest: 100% In-Verdant whole-layer FlashAttention matches scalar parity and accelerates seqLen=1024 across all 3 tiers
+ok 4 - 100% In-Verdant whole-layer FlashAttention matches scalar parity and accelerates seqLen=1024 across all 3 tiers
+  ---
+  duration_ms: 106.72929
+  type: 'test'
+  ...
+# Subtest: 100% In-Verdant WASM SIMD SwiGLU and RoPE (NeoX + Interleaved) match JS references within 1e-4
+ok 5 - 100% In-Verdant WASM SIMD SwiGLU and RoPE (NeoX + Interleaved) match JS references within 1e-4
+  ---
+  duration_ms: 5.45505
+  type: 'test'
+  ...
+# Subtest: 4-row register-blocked Q4_K, Q6_K, Q4_1, Q5_0, Q5_1, F16 kernels match scalar reference (main loop + remainder tail)
+ok 6 - 4-row register-blocked Q4_K, Q6_K, Q4_1, Q5_0, Q5_1, F16 kernels match scalar reference (main loop + remainder tail)
+  ---
+  duration_ms: 5.814
+  type: 'test'
+  ...
+# [Fused QKV+GateUp P=4 barrier=0.4us] 135M-scale 30L: 2.63x (6.69ms -> 2.54ms)
+# [In-Verdant SIMD topk_f32 V=151939 K=40 ×40] 10.02x speedup (8.66ms JS -> 0.86ms Verdant)
+# Subtest: Fused single-barrier QKV & Gate+Up dispatch is bit-exact and scales throughput on both SmolLM2-135M and 1B/3B shapes
+ok 7 - Fused single-barrier QKV & Gate+Up dispatch is bit-exact and scales throughput on both SmolLM2-135M and 1B/3B shapes
+  ---
+  duration_ms: 54.774136
+  type: 'test'
+  ...
+# Subtest: 100% In-Verdant WASM SIMD argmax_f32 and topk_f32 match JS references exactly and accelerate 151,936-vocab sampling
+ok 8 - 100% In-Verdant WASM SIMD argmax_f32 and topk_f32 match JS references exactly and accelerate 151,936-vocab sampling
+  ---
+  duration_ms: 17.900108
+  type: 'test'
+  ...
+# [Prism Q8_K Narrow-Lane [4096x2048] ×10] Q4_K: 2.22x (9.1ms Q8_0 -> 4.1ms Q8_K) | Q6_K: 2.14x (9.8ms Q8_0 -> 4.6ms Q8_K)
+# Subtest: Prism Q8_K narrow-lane accelerates Q4_K & Q6_K over Q8_0 and maintains bit-exact P=1 vs P=N multi-core parity
+ok 9 - Prism Q8_K narrow-lane accelerates Q4_K & Q6_K over Q8_0 and maintains bit-exact P=1 vs P=N multi-core parity
+  ---
+  duration_ms: 136.157046
+  type: 'test'
+  ...
+# Subtest: Verdant v2.22.4 Q5_K × Q8_K single & batch-4 narrow-lane kernels match exact F64 reference, Prism proofs, and multi-core P=N parity
+ok 10 - Verdant v2.22.4 Q5_K × Q8_K single & batch-4 narrow-lane kernels match exact F64 reference, Prism proofs, and multi-core P=N parity
+  ---
+  duration_ms: 68.191791
+  type: 'test'
+  ...
+# [Parallel FlashAttn P=4 seqLen=1024 16H×128D] 2.29x (10.06ms -> 4.40ms, bit-exact)
+# Subtest: Multi-core parallel flash_attn_layer_range is bit-exact (maxDiff === 0) across Hot+Warm+Cold KV tiers and accelerates long context
+ok 11 - Multi-core parallel flash_attn_layer_range is bit-exact (maxDiff === 0) across Hot+Warm+Cold KV tiers and accelerates long context
+  ---
+  duration_ms: 71.551139
+  type: 'test'
+  ...
+# Subtest: Upstream VT-217 / verdant_row_ranking NaN-safe deterministic Argmax and Top-K enforce lower-index tie-breaking
+ok 12 - Upstream VT-217 / verdant_row_ranking NaN-safe deterministic Argmax and Top-K enforce lower-index tie-breaking
+  ---
+  duration_ms: 3.370499
+  type: 'test'
+  ...
+# [OP_MOE_EXPERTS P=4 Q4_K 8×(2048→768→2048)] 2.31x (2.41ms -> 1.04ms, maxDiff=0.0e+0)
+# Subtest: deriveOptimalPoolWorkers avoids SMT spin-convoy saturation and OP_MOE_EXPERTS matches sequential MoE
+ok 13 - deriveOptimalPoolWorkers avoids SMT spin-convoy saturation and OP_MOE_EXPERTS matches sequential MoE
+  ---
+  duration_ms: 191.626296
+  type: 'test'
+  ...
+# [OP_MOE_EXPERTS_BATCH4 P=4 Q4_K 8×mixed] 2.73x (6.23ms -> 2.28ms, maxDiff=0.0e+0)
+# Subtest: OP_MOE_EXPERTS_BATCH4 matches sequential Batch-4 MoE across dense (0b1111) and sparse masks and scales
+ok 14 - OP_MOE_EXPERTS_BATCH4 matches sequential Batch-4 MoE across dense (0b1111) and sparse masks and scales
+  ---
+  duration_ms: 161.092218
+  type: 'test'
+  ...
+1..14
+# tests 14
+# suites 0
+# pass 13
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1186.240154

@@ -1,0 +1,3437 @@
+
+> verdant-ui@0.18.33 test
+> tsx --test scripts/verdant-room-chat-host.test.ts src/engine/verdantNativeRoomPush.test.ts src/engine/verdantRoomPushBrowser.test.ts src/engine/verdantDurablePushRoutes.test.ts src/engine/verdantVerifiedMailboxHead.test.ts src/engine/verdantPairedChatPush.test.ts src/engine/appInitialization.test.ts src/engine/assistantAdapter.test.ts src/engine/cognitiveContext.test.ts src/engine/cognitiveObserver.test.ts src/engine/contentGalleryStore.test.ts src/engine/contentStreamCatalog.test.ts src/engine/engineStability.test.ts src/engine/gguf.test.ts src/engine/harnessConfig.test.ts src/engine/llamaRuntime.test.ts src/engine/multimodalPerception.test.ts src/engine/multimodalSynthesis.test.ts src/engine/observerChronology.test.ts src/engine/observerUiSynthesizer.test.ts src/engine/organLifecycleContract.test.ts src/engine/performanceContract.test.ts src/engine/prismCompiler.test.ts src/engine/prismInterviewEngine.test.ts src/engine/prismKernel.test.ts src/engine/prismMediaOrgans.test.ts src/engine/prismReconciliationLoop.test.ts src/engine/prismStudio.test.ts src/engine/prismStudioAgent.test.ts src/engine/prismToolResolver.test.ts src/engine/proceduralPictureRenderer.test.ts src/engine/realtimeWeightStreamer.test.ts src/engine/studioApiRuntime.test.ts src/engine/studioChatBridge.test.ts src/engine/studioGenerated.test.ts src/engine/studioLifecycle.test.ts src/engine/studioPromptFidelity.test.ts src/engine/stitchKernelCustody.test.ts src/engine/tokenizer.test.ts src/engine/unifiedExpertScheduler.test.ts src/engine/unifiedModelBasis.test.ts src/engine/unifiedPossessionModel.test.ts src/engine/verdantAccessControl.test.ts src/engine/verdantAgentIdentity.test.ts src/engine/verdantHelperOnboarding.test.ts src/engine/verdantAnchorSwarm.test.ts src/engine/verdantBulkTier.test.ts src/engine/verdantEnvelopeV2.test.ts src/engine/verdantEvidenceResolver.test.ts src/engine/verdantGatewayRegistry.test.ts src/engine/verdantIdentityV4.test.ts src/engine/verdantIpnsMailbox.test.ts src/engine/verdantBrowserProfileRecovery.test.ts src/engine/verdantNoSingleHostSendPath.test.ts src/engine/verdantOpenPeer.test.ts src/engine/verdantOpenTransport.test.ts src/engine/verdantHost.test.ts src/engine/verdantLiveUpdater.test.ts src/engine/verdantMcpServer.test.ts src/engine/verdantNativeOutbox.test.ts src/engine/verdantMcpShim.test.ts src/engine/verdantLiveSwapContinuity.test.ts src/engine/verdantUiProgram.test.ts src/engine/verdantPushFile.test.ts src/engine/verdantEarlierHpkeKey.test.ts src/engine/verdantOnboarding.test.ts src/engine/verdantThreadArchive.test.ts src/engine/verdantObserverOps.test.ts src/engine/verdantMcpIngress.test.ts src/engine/verdantStewardship.test.ts src/engine/verdantSalienceOverflow.test.ts src/engine/verdantSpaceProposals.test.ts src/engine/verdantThreadCleanup.test.ts src/engine/verdantMcpSpaceProposal.test.ts src/engine/verdantMessagingStore.test.ts src/engine/verdantH2hHandshake.test.ts src/engine/verdantObserver.test.ts src/engine/verdantReleaseDeployer.test.ts src/engine/verdantRootPrism.test.ts src/engine/verdantStandardsRouter.test.ts src/engine/verdantStitchSync.test.ts src/engine/verdantSendLiveness.test.ts src/engine/verdantStreamPolicy.test.ts src/engine/verdantStudioApi.test.ts src/engine/verdantSurfaceCompose.test.ts src/engine/verdantWasmSimd.test.ts src/engine/vramBackingStore.test.ts src/engine/vramBootCache.test.ts src/engine/vramCasStore.test.ts src/engine/vramKvPager.test.ts src/engine/vramSwapPolicy.test.ts src/engine/vramUnifiedStore.test.ts src/engine/vramWeightPager.test.ts src/engine/vtensorProvider.test.ts
+
+TAP version 13
+# Subtest: subscribes as the configured helper, answers fresh allowed human events and recovers a lost send receipt
+ok 1 - subscribes as the configured helper, answers fresh allowed human events and recovers a lost send receipt
+  ---
+  duration_ms: 1582.334702
+  type: 'test'
+  ...
+# (node:2036416) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: discards a delayed draft and buffered inputs across a roster change to epoch 7, including after restart
+ok 2 - discards a delayed draft and buffered inputs across a roster change to epoch 7, including after restart
+  ---
+  duration_ms: 803.144894
+  type: 'test'
+  ...
+# Subtest: discards a delayed draft and buffered inputs across a roster change to epoch 8, including after restart
+ok 3 - discards a delayed draft and buffered inputs across a roster change to epoch 8, including after restart
+  ---
+  duration_ms: 719.900795
+  type: 'test'
+  ...
+# Subtest: First-time visitors start directly on the Splash Initialization Screen in consent phase (returning users bypass consent)
+ok 4 - First-time visitors start directly on the Splash Initialization Screen in consent phase (returning users bypass consent)
+  ---
+  duration_ms: 1.005549
+  type: 'test'
+  ...
+# Subtest: Accepting consent enters the Application Initializing Screen and completes full OPFS + context warming before unlocking for instant TTFT
+ok 5 - Accepting consent enters the Application Initializing Screen and completes full OPFS + context warming before unlocking for instant TTFT
+  ---
+  duration_ms: 0.399967
+  type: 'test'
+  ...
+# Subtest: Initializing screen surfaces clean error recovery with Retry and Offline Only options when network setup fails
+ok 6 - Initializing screen surfaces clean error recovery with Retry and Offline Only options when network setup fails
+  ---
+  duration_ms: 0.101264
+  type: 'test'
+  ...
+# Subtest: Once sessionUnlocked is true, mid-session capability switches do NOT re-open the full-screen initializing overlay
+ok 7 - Once sessionUnlocked is true, mid-session capability switches do NOT re-open the full-screen initializing overlay
+  ---
+  duration_ms: 0.076276
+  type: 'test'
+  ...
+# Subtest: Offline-only mode becomes usable as soon as workspace stores and local bootstrap runtime are ready
+ok 8 - Offline-only mode becomes usable as soon as workspace stores and local bootstrap runtime are ready
+  ---
+  duration_ms: 0.129038
+  type: 'test'
+  ...
+# Subtest: formatMessagesForLlama auto mode picks continuation for TinyStories models and chat turns for general models
+ok 9 - formatMessagesForLlama auto mode picks continuation for TinyStories models and chat turns for general models
+  ---
+  duration_ms: 2.138542
+  type: 'test'
+  ...
+# Subtest: formatMessagesForLlama NEVER injects a system prompt when ModelContext.system is omitted
+ok 10 - formatMessagesForLlama NEVER injects a system prompt when ModelContext.system is omitted
+  ---
+  duration_ms: 0.376131
+  type: 'test'
+  ...
+# Subtest: formatMessagesForLlama emits explicit ModelContext.system across templates when provided by an imported harness
+ok 11 - formatMessagesForLlama emits explicit ModelContext.system across templates when provided by an imported harness
+  ---
+  duration_ms: 0.14596
+  type: 'test'
+  ...
+# Subtest: formatMessagesForLlama auto-detects Gemma and Phi-3 chat templates from tokenizer metadata
+ok 12 - formatMessagesForLlama auto-detects Gemma and Phi-3 chat templates from tokenizer metadata
+  ---
+  duration_ms: 0.241763
+  type: 'test'
+  ...
+# Subtest: parseAssistantStreamParts separates <think> blocks into official ReasoningMessagePart and holds back partial tags while streaming
+ok 13 - parseAssistantStreamParts separates <think> blocks into official ReasoningMessagePart and holds back partial tags while streaming
+  ---
+  duration_ms: 1.039685
+  type: 'test'
+  ...
+# Subtest: stripReasoningTags and multi-turn formatting exclude ReasoningMessagePart and legacy <think> traces while preserving attachments
+ok 14 - stripReasoningTags and multi-turn formatting exclude ReasoningMessagePart and legacy <think> traces while preserving attachments
+  ---
+  duration_ms: 0.219872
+  type: 'test'
+  ...
+# Subtest: formatSpeculativePrefixForLlama maintains strict byte-prefix parity with formatMessagesForLlama across all 8 templates (with and without system prompt)
+ok 15 - formatSpeculativePrefixForLlama maintains strict byte-prefix parity with formatMessagesForLlama across all 8 templates (with and without system prompt)
+  ---
+  duration_ms: 4.546952
+  type: 'test'
+  ...
+# Subtest: formatMessagesForLlama and formatSpeculativePrefixForLlama redact large base64 data URLs from tool results
+ok 16 - formatMessagesForLlama and formatSpeculativePrefixForLlama redact large base64 data URLs from tool results
+  ---
+  duration_ms: 0.509708
+  type: 'test'
+  ...
+# Subtest: parseAssistantStreamParts handles startsInReasoning continuation and explicitly refuses malformed tool_call
+ok 17 - parseAssistantStreamParts handles startsInReasoning continuation and explicitly refuses malformed tool_call
+  ---
+  duration_ms: 0.496312
+  type: 'test'
+  ...
+# Subtest: UnifiedCognitiveContextGovernor preserves 100% lossless canonical turns, bounds active context via epoch hysteresis, and foveates verbatim recall without mutating frozen epoch prefix
+ok 18 - UnifiedCognitiveContextGovernor preserves 100% lossless canonical turns, bounds active context via epoch hysteresis, and foveates verbatim recall without mutating frozen epoch prefix
+  ---
+  duration_ms: 34.769685
+  type: 'test'
+  ...
+# Subtest: KV-prefix stability: monotonic per-thread tool latch + Qwen3 empty-think prefix parity prevent multi-turn KV wipes
+ok 19 - KV-prefix stability: monotonic per-thread tool latch + Qwen3 empty-think prefix parity prevent multi-turn KV wipes
+  ---
+  duration_ms: 6.290807
+  type: 'test'
+  ...
+# Subtest: VramKvPager pins system/anchor prefix pages above lossy Cold-Q4 and Tier-3 Swap demotion across long sequences
+ok 20 - VramKvPager pins system/anchor prefix pages above lossy Cold-Q4 and Tier-3 Swap demotion across long sequences
+  ---
+  duration_ms: 12.764836
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime enforces strict per-thread KV isolation with zero cross-thread conflation
+ok 21 - LlamaVTensorRuntime enforces strict per-thread KV isolation with zero cross-thread conflation
+  ---
+  duration_ms: 119.447596
+  type: 'test'
+  ...
+# Subtest: ContainerGrantMatrix enforces FK-07 denial-wins capability lattice
+ok 22 - ContainerGrantMatrix enforces FK-07 denial-wins capability lattice
+  ---
+  duration_ms: 0.221665
+  type: 'test'
+  ...
+# Subtest: Exact integer Walsh-Hadamard harmonic integration and Predictive Coding surprise preserve Q10 bounds
+ok 23 - Exact integer Walsh-Hadamard harmonic integration and Predictive Coding surprise preserve Q10 bounds
+  ---
+  duration_ms: 0.606343
+  type: 'test'
+  ...
+# Subtest: VerdantCognitiveObserver settles LOD0 verified routes, adaptive System-1/System-2 neural depth, retry escalation, and thread isolation
+ok 24 - VerdantCognitiveObserver settles LOD0 verified routes, adaptive System-1/System-2 neural depth, retry escalation, and thread isolation
+  ---
+  duration_ms: 9.207101
+  type: 'test'
+  ...
+# Subtest: Unified prompt formatting, Qwen3 thinking control, tool parsing, and speculative prefill parity hold across all postures
+ok 25 - Unified prompt formatting, Qwen3 thinking control, tool parsing, and speculative prefill parity hold across all postures
+  ---
+  duration_ms: 0.94911
+  type: 'test'
+  ...
+# Subtest: evaluateMathExpression, all 5 client tools, and unified ModelContext run deterministically with zero eval
+ok 26 - evaluateMathExpression, all 5 client tools, and unified ModelContext run deterministically with zero eval
+  ---
+  duration_ms: 11.389999
+  type: 'test'
+  ...
+# Subtest: Observer continuously senses user quality budget from Immediate + Global Context and escalates unbounded System Stream without arbitrary ceilings
+ok 27 - Observer continuously senses user quality budget from Immediate + Global Context and escalates unbounded System Stream without arbitrary ceilings
+  ---
+  duration_ms: 0.767142
+  type: 'test'
+  ...
+# Subtest: Observer settles unit & radix conversions at LOD0 (<1 ms), suppresses <think> on brief queries, and engages calibrated analytical thinking on subtle puzzles
+ok 28 - Observer settles unit & radix conversions at LOD0 (<1 ms), suppresses <think> on brief queries, and engages calibrated analytical thinking on subtle puzzles
+  ---
+  duration_ms: 0.931517
+  type: 'test'
+  ...
+# Subtest: ContentGalleryStore globally indexes artifacts by MediaType, sub-categories, and multi-Space membership
+ok 29 - ContentGalleryStore globally indexes artifacts by MediaType, sub-categories, and multi-Space membership
+  ---
+  duration_ms: 44.849201
+  type: 'test'
+  ...
+# Subtest: ContentStreamCatalogStore starts with ALL built-in streams disabled (strict opt-in) and exposes ZERO System Stream entries
+ok 30 - ContentStreamCatalogStore starts with ALL built-in streams disabled (strict opt-in) and exposes ZERO System Stream entries
+  ---
+  duration_ms: 0.920296
+  type: 'test'
+  ...
+# Subtest: normalizeCustomStreamInput enforces public HTTPS, rejects private/local hosts, and auto-detects GitHub, RSS, JSON, and Web sources
+ok 31 - normalizeCustomStreamInput enforces public HTTPS, rejects private/local hosts, and auto-detects GitHub, RSS, JSON, and Web sources
+  ---
+  duration_ms: 0.47982
+  type: 'test'
+  ...
+# Subtest: ContentStreamCatalogStore supports toggling streams/catalogs, custom stream lifecycle, deduplication, and search/filtering
+ok 32 - ContentStreamCatalogStore supports toggling streams/catalogs, custom stream lifecycle, deduplication, and search/filtering
+  ---
+  duration_ms: 0.678461
+  type: 'test'
+  ...
+# Subtest: VramUnifiedStore UKV3 round-trips bit-exact and rejects bit-flipped or truncated payloads cleanly
+ok 33 - VramUnifiedStore UKV3 round-trips bit-exact and rejects bit-flipped or truncated payloads cleanly
+  ---
+  duration_ms: 4.869922
+  type: 'test'
+  ...
+# Subtest: VramUnifiedStore protects multi-page pinned prefixes [0..pinnedPrefixPages-1] during eviction
+ok 34 - VramUnifiedStore protects multi-page pinned prefixes [0..pinnedPrefixPages-1] during eviction
+  ---
+  duration_ms: 0.570054
+  type: 'test'
+  ...
+# Subtest: VramKvPager never throws hot-frame exhaustion even under NaN/Infinity outlier KV pages
+ok 35 - VramKvPager never throws hot-frame exhaustion even under NaN/Infinity outlier KV pages
+  ---
+  duration_ms: 87.563685
+  type: 'test'
+  ...
+# Subtest: VramKvPager keeps O(1) active-tier attention telemetry exact across decode and prefix reads
+ok 36 - VramKvPager keeps O(1) active-tier attention telemetry exact across decode and prefix reads
+  ---
+  duration_ms: 3.904289
+  type: 'test'
+  ...
+# Subtest: sampleNextToken guards greedy, Top-K/Top-P, large Top-K, and all-NaN logits cleanly
+ok 37 - sampleNextToken guards greedy, Top-K/Top-P, large Top-K, and all-NaN logits cleanly
+  ---
+  duration_ms: 1.138213
+  type: 'test'
+  ...
+# Subtest: FrameBudgetProfiler maintains bounded O(1) state and exact 3-sample median across 10,500 steps
+ok 38 - FrameBudgetProfiler maintains bounded O(1) state and exact 3-sample median across 10,500 steps
+  ---
+  duration_ms: 4.060498
+  type: 'test'
+  ...
+# Subtest: parseGGUF parses real stories260K.gguf metadata and 48 tensors accurately
+ok 39 - parseGGUF parses real stories260K.gguf metadata and 48 tensors accurately
+  ---
+  duration_ms: 2.714827
+  type: 'test'
+  ...
+# Subtest: ggmlTensorByteSize matches upstream GGML block sizes for F32, F16, Q8_0, and Q4_0
+ok 40 - ggmlTensorByteSize matches upstream GGML block sizes for F32, F16, Q8_0, and Q4_0
+  ---
+  duration_ms: 0.1094
+  type: 'test'
+  ...
+# Subtest: parseGGUF rejects malformed magic header
+ok 41 - parseGGUF rejects malformed magic header
+  ---
+  duration_ms: 0.302741
+  type: 'test'
+  ...
+# Subtest: buildModelContextFromHarness returns empty object when no harness is imported (zero injected system prompt)
+ok 42 - buildModelContextFromHarness returns empty object when no harness is imported (zero injected system prompt)
+  ---
+  duration_ms: 0.969309
+  type: 'test'
+  ...
+# Subtest: parseHarnessConfigJson parses official Assistant-UI ModelContext JSON
+ok 43 - parseHarnessConfigJson parses official Assistant-UI ModelContext JSON
+  ---
+  duration_ms: 0.640319
+  type: 'test'
+  ...
+# Subtest: parseHarnessConfigJson parses OpenAI Chat Completions / Agent JSON format
+ok 44 - parseHarnessConfigJson parses OpenAI Chat Completions / Agent JSON format
+  ---
+  duration_ms: 0.23455
+  type: 'test'
+  ...
+# Subtest: parseHarnessConfigJson rejects malformed JSON, non-objects, and empty unrecognized configs
+ok 45 - parseHarnessConfigJson rejects malformed JSON, non-objects, and empty unrecognized configs
+  ---
+  duration_ms: 0.410387
+  type: 'test'
+  ...
+# Subtest: applyCallSettingsToSampling merges ModelContext callSettings and harness extensions without clobbering defaults
+ok 46 - applyCallSettingsToSampling merges ModelContext callSettings and harness extensions without clobbering defaults
+  ---
+  duration_ms: 0.246373
+  type: 'test'
+  ...
+# Subtest: matchCatalogModelForHarness resolves exact IDs and human model names from catalog
+ok 47 - matchCatalogModelForHarness resolves exact IDs and human model names from catalog
+  ---
+  duration_ms: 0.214902
+  type: 'test'
+  ...
+# Subtest: serializeHarnessConfig round-trips cleanly through parseHarnessConfigJson
+ok 48 - serializeHarnessConfig round-trips cleanly through parseHarnessConfigJson
+  ---
+  duration_ms: 0.211797
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime loads stories260K.gguf into vTensor buffers and generates coherent tokens with zero CPU fallback
+ok 49 - LlamaVTensorRuntime loads stories260K.gguf into vTensor buffers and generates coherent tokens with zero CPU fallback
+  ---
+  duration_ms: 90.750508
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime rejects out-of-bounds context positions explicitly
+ok 50 - LlamaVTensorRuntime rejects out-of-bounds context positions explicitly
+  ---
+  duration_ms: 10.545178
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime KV-cache prefix reuse matches fresh evaluation bit-for-bit
+ok 51 - LlamaVTensorRuntime KV-cache prefix reuse matches fresh evaluation bit-for-bit
+  ---
+  duration_ms: 18.46485
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime WASM SIMD batched prefill matches Scalar JS single-token greedy output exactly
+ok 52 - LlamaVTensorRuntime WASM SIMD batched prefill matches Scalar JS single-token greedy output exactly
+  ---
+  duration_ms: 81.031646
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime supports full context-length input (100%) and full context-length output without artificial caps
+ok 53 - LlamaVTensorRuntime supports full context-length input (100%) and full context-length output without artificial caps
+  ---
+  duration_ms: 3960.971414
+  type: 'test'
+  ...
+# Subtest: Bounded RoPE dynamic synthesis (pos >= 4096) matches full precomputed buildRopeTables bit-for-bit
+ok 54 - Bounded RoPE dynamic synthesis (pos >= 4096) matches full precomputed buildRopeTables bit-for-bit
+  ---
+  duration_ms: 4.564826
+  type: 'test'
+  ...
+# Subtest: Multimodal vTensor kernels (LayerNorm, GELU, SiLU, GroupNorm, Conv1D, Conv2D) match exact math
+ok 55 - Multimodal vTensor kernels (LayerNorm, GELU, SiLU, GroupNorm, Conv1D, Conv2D) match exact math
+  ---
+  duration_ms: 1.43866
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime.prefillEmbeddingSequence produces BIT-EXACT logits matching evalToken on real stories260K.gguf
+ok 56 - LlamaVTensorRuntime.prefillEmbeddingSequence produces BIT-EXACT logits matching evalToken on real stories260K.gguf
+  ---
+  duration_ms: 126.724143
+  type: 'test'
+  ...
+# Subtest: SiglipVisionEncoder encodes real RGBA frames & video clips into projected embeddings that inject straight into LlamaVTensorRuntime
+ok 57 - SiglipVisionEncoder encodes real RGBA frames & video clips into projected embeddings that inject straight into LlamaVTensorRuntime
+  ---
+  duration_ms: 31.154882
+  type: 'test'
+  ...
+# Subtest: Audio frontend Log-Mel spectrogram distinguishes frequencies and WhisperAudioEngine runs real encoder-decoder pass
+ok 58 - Audio frontend Log-Mel spectrogram distinguishes frequencies and WhisperAudioEngine runs real encoder-decoder pass
+  ---
+  duration_ms: 37.306361
+  type: 'test'
+  ...
+# Subtest: MultimodalCoherenceCoordinator enforces kappa 0ms cache reuse, sparse modality eviction, and 64-frame oracle stability
+ok 59 - MultimodalCoherenceCoordinator enforces kappa 0ms cache reuse, sparse modality eviction, and 64-frame oracle stability
+  ---
+  duration_ms: 1.951383
+  type: 'test'
+  ...
+# Subtest: loadWhisperWeightsFromGgml parses real 0x67676d6c whisper.cpp binary format and runs transcription
+ok 60 - loadWhisperWeightsFromGgml parses real 0x67676d6c whisper.cpp binary format and runs transcription
+  ---
+  duration_ms: 8.462192
+  type: 'test'
+  ...
+# Subtest: 1-step distilled neural image synthesis (CLIP -> SDXS UNet -> TAESD) produces valid bounded RGBA8 pixels
+ok 61 - 1-step distilled neural image synthesis (CLIP -> SDXS UNet -> TAESD) produces valid bounded RGBA8 pixels
+  ---
+  duration_ms: 16.077701
+  type: 'test'
+  ...
+# Subtest: Multi-track modal audio engine composes polyphonic arrangement and renders non-clipping stereo RIFF/WAVE
+ok 62 - Multi-track modal audio engine composes polyphonic arrangement and renders non-clipping stereo RIFF/WAVE
+  ---
+  duration_ms: 55.927961
+  type: 'test'
+  ...
+# Subtest: Closed-loop Vision self-critique catches blank frames, approves coherent visuals, and hits 0ms kappa cache on repeat
+ok 63 - Closed-loop Vision self-critique catches blank frames, approves coherent visuals, and hits 0ms kappa cache on repeat
+  ---
+  duration_ms: 3.942112
+  type: 'test'
+  ...
+# Subtest: loadImageWeightsFromBacking selectively range-reads SDXS+TAESD GGUF with lazy CLIP rows and reusable scratch parity
+ok 64 - loadImageWeightsFromBacking selectively range-reads SDXS+TAESD GGUF with lazy CLIP rows and reusable scratch parity
+  ---
+  duration_ms: 3.577953
+  type: 'test'
+  ...
+# Subtest: synthesizeDistilledImageAsync streams multi-layer CLIP, cross-attention UNet, and 3-stage TAESD across Lod0-Lod3 resolutions with bounded scratch
+ok 65 - synthesizeDistilledImageAsync streams multi-layer CLIP, cross-attention UNet, and 3-stage TAESD across Lod0-Lod3 resolutions with bounded scratch
+  ---
+  duration_ms: 414.874373
+  type: 'test'
+  ...
+# Subtest: verdantConv2dSimd matches scalar verdantConv2d for F32 and native F16 weights with 0 WASM arena leak
+ok 66 - verdantConv2dSimd matches scalar verdantConv2d for F32 and native F16 weights with 0 WASM arena leak
+  ---
+  duration_ms: 1.582866
+  type: 'test'
+  ...
+# Subtest: encodeClipBpeTokens executes exact OpenAI CLIP byte-level BPE merges ("dog" -> 1929)
+ok 67 - encodeClipBpeTokens executes exact OpenAI CLIP byte-level BPE merges ("dog" -> 1929)
+  ---
+  duration_ms: 0.315645
+  type: 'test'
+  ...
+# Subtest: Exact verified SDXS-512 UNet topology (input_blocks {0,1,3,4,6,7} -> output_blocks {0..7} + up_blocks.0.attentions) + 10 TAESD residual blocks executes end-to-end
+ok 68 - Exact verified SDXS-512 UNet topology (input_blocks {0,1,3,4,6,7} -> output_blocks {0..7} + up_blocks.0.attentions) + 10 TAESD residual blocks executes end-to-end
+  ---
+  duration_ms: 56.614567
+  type: 'test'
+  ...
+# Subtest: ObserverChronology senses dual-clock wall/monotonic time, periodicity, and object timeliness pressure
+ok 69 - ObserverChronology senses dual-clock wall/monotonic time, periodicity, and object timeliness pressure
+  ---
+  duration_ms: 1.025908
+  type: 'test'
+  ...
+# Subtest: ObserverChronology senses periodic rhythm, knowledge freshness decay, and live throughput wall-clock projections
+ok 70 - ObserverChronology senses periodic rhythm, knowledge freshness decay, and live throughput wall-clock projections
+  ---
+  duration_ms: 0.349541
+  type: 'test'
+  ...
+# Subtest: ObserverChronology anchors opaque schedule constraints to the current local wall clock
+ok 71 - ObserverChronology anchors opaque schedule constraints to the current local wall clock
+  ---
+  duration_ms: 0.121002
+  type: 'test'
+  ...
+# Subtest: Cognitive Observer, LivingTrainingBasis, and MultimodalCoherenceCoordinator share unified chronological coherence
+ok 72 - Cognitive Observer, LivingTrainingBasis, and MultimodalCoherenceCoordinator share unified chronological coherence
+  ---
+  duration_ms: 5.223821
+  type: 'test'
+  ...
+# Subtest: ObserverChronology.deriveTurnBudgetMs keeps SLA floor before calibration and scales smoothly on slow CPU hardware
+ok 73 - ObserverChronology.deriveTurnBudgetMs keeps SLA floor before calibration and scales smoothly on slow CPU hardware
+  ---
+  duration_ms: 0.164896
+  type: 'test'
+  ...
+# Subtest: Observer procedural UI synthesizer solves Tropical (max,+) extents and (min,+) focus closure
+ok 74 - Observer procedural UI synthesizer solves Tropical (max,+) extents and (min,+) focus closure
+  ---
+  duration_ms: 1.184813
+  type: 'test'
+  ...
+# Subtest: Canonical VerdantUI workspace UiTree passes WCAG, touch, non-overlap, and focus compliance on desktop and mobile
+ok 75 - Canonical VerdantUI workspace UiTree passes WCAG, touch, non-overlap, and focus compliance on desktop and mobile
+  ---
+  duration_ms: 1.080262
+  type: 'test'
+  ...
+# Subtest: solveAndVerifyUiTree rejects contrast and unreachable-focus violations cleanly
+ok 76 - solveAndVerifyUiTree rejects contrast and unreachable-focus violations cleanly
+  ---
+  duration_ms: 0.163523
+  type: 'test'
+  ...
+# Subtest: VerdantUI root Prism and every system part Prism synthesize deterministically
+ok 77 - VerdantUI root Prism and every system part Prism synthesize deterministically
+  ---
+  duration_ms: 0.586916
+  type: 'test'
+  ...
+# Subtest: VerdantHoloHost loads, verifies, traces via OTEL, and dispatches all 7 Lean-proved domains in verdant-ui.holo
+ok 78 - VerdantHoloHost loads, verifies, traces via OTEL, and dispatches all 7 Lean-proved domains in verdant-ui.holo
+  ---
+  duration_ms: 195.337105
+  type: 'test'
+  ...
+# Subtest: Universal Organ Lifecycle Contract proves all 7 invariants across every registered MediaType and utility role
+ok 79 - Universal Organ Lifecycle Contract proves all 7 invariants across every registered MediaType and utility role
+  ---
+  duration_ms: 1053.162133
+  type: 'test'
+  ...
+# Subtest: Prism Theorems T1 & T2: monotonic roofline scaling from 260K to 3B and spill-free batch width
+ok 80 - Prism Theorems T1 & T2: monotonic roofline scaling from 260K to 3B and spill-free batch width
+  ---
+  duration_ms: 1.223848
+  type: 'test'
+  ...
+# Subtest: Prism Theorem T3: deterministic row-striped partitioning covers all rows without overlap or gaps
+ok 81 - Prism Theorem T3: deterministic row-striped partitioning covers all rows without overlap or gaps
+  ---
+  duration_ms: 0.263977
+  type: 'test'
+  ...
+# Subtest: Prism Theorem T4: 3-tier Hot/Warm/Cold-Q4 capacity law safely scales context under tight memory budgets
+ok 82 - Prism Theorem T4: 3-tier Hot/Warm/Cold-Q4 capacity law safely scales context under tight memory budgets
+  ---
+  duration_ms: 0.555125
+  type: 'test'
+  ...
+# Subtest: Dynamic WASM32 ceiling probe unlocks > 2 GiB arena budget without contrived caps
+ok 83 - Dynamic WASM32 ceiling probe unlocks > 2 GiB arena budget without contrived caps
+  ---
+  duration_ms: 86.975367
+  type: 'test'
+  ...
+# Subtest: Prism Theorem T5: compliance evaluation distinguishes UPHELD, EXCEEDS_ESTIMATE, and BELOW_CONTRACT
+ok 84 - Prism Theorem T5: compliance evaluation distinguishes UPHELD, EXCEEDS_ESTIMATE, and BELOW_CONTRACT
+  ---
+  duration_ms: 0.467517
+  type: 'test'
+  ...
+# Subtest: all declarative starters compile with zero prism.design/1 violations
+ok 85 - all declarative starters compile with zero prism.design/1 violations
+  ---
+  duration_ms: 17.051108
+  type: 'test'
+  ...
+# Subtest: end-to-end real WASM LexLean check + Lean 4.32.2 kernel proof + binary prism/holo/6 seal
+ok 86 - end-to-end real WASM LexLean check + Lean 4.32.2 kernel proof + binary prism/holo/6 seal
+  ---
+  duration_ms: 4701.880733
+  type: 'test'
+  ...
+# Subtest: parseIdeaSentence synthesizes valid, provable Prisms and routes exact standards across 5 real-world prompts
+ok 87 - parseIdeaSentence synthesizes valid, provable Prisms and routes exact standards across 5 real-world prompts
+  ---
+  duration_ms: 32.015121
+  type: 'test'
+  ...
+# Subtest: plain-English synthesized Prisms pass real WASM LexLean + Lean 4.32.2 kernel proof
+ok 88 - plain-English synthesized Prisms pass real WASM LexLean + Lean 4.32.2 kernel proof
+  ---
+  duration_ms: 3575.90345
+  type: 'test'
+  ...
+# Subtest: parseFollowUpInstruction and mergeLocalModelExtraction handle incremental refinements and malformed JSON safely
+ok 89 - parseFollowUpInstruction and mergeLocalModelExtraction handle incremental refinements and malformed JSON safely
+  ---
+  duration_ms: 4.956267
+  type: 'test'
+  ...
+# Subtest: full multi-turn natural-language conversation reconciles a regulated EU Prism from undefined to readyToSeal + Lean WASM proof with ZERO manual form edits
+ok 90 - full multi-turn natural-language conversation reconciles a regulated EU Prism from undefined to readyToSeal + Lean WASM proof with ZERO manual form edits
+  ---
+  duration_ms: 724.627031
+  type: 'test'
+  ...
+# Subtest: 2-turn autonomous shortcut ("Reconcile everything & finish") settles all remaining facets cleanly
+ok 91 - 2-turn autonomous shortcut ("Reconcile everything & finish") settles all remaining facets cleanly
+  ---
+  duration_ms: 2.722973
+  type: 'test'
+  ...
+# Subtest: Prism NativeBackend theorems, conformancy refusals & narrow-lane proofs hold exactly
+ok 92 - Prism NativeBackend theorems, conformancy refusals & narrow-lane proofs hold exactly
+  ---
+  duration_ms: 0.877253
+  type: 'test'
+  ...
+# Subtest: Prism CanonicalObjective, CostSurface routing, schedule compilation, vRAM windows & ledger
+ok 93 - Prism CanonicalObjective, CostSurface routing, schedule compilation, vRAM windows & ledger
+  ---
+  duration_ms: 1.163843
+  type: 'test'
+  ...
+# Subtest: WASM SIMD uor_table_build_i8_v4 + uor_table_gather_u8_v4 are bit-exact across code spaces and depths
+ok 94 - WASM SIMD uor_table_build_i8_v4 + uor_table_gather_u8_v4 are bit-exact across code spaces and depths
+  ---
+  duration_ms: 52.332212
+  type: 'test'
+  ...
+# Subtest: Verdant/Prism Q4_K×Q8_K and Q6_K×Q8_K match reference across remainder rows, batch-4, and fused groups
+ok 95 - Verdant/Prism Q4_K×Q8_K and Q6_K×Q8_K match reference across remainder rows, batch-4, and fused groups
+  ---
+  duration_ms: 16.273315
+  type: 'test'
+  ...
+# Subtest: Full vTensor conformance suite passes 100% including VT-67 & PRISM-01..05 with zero CPU fallbacks
+ok 96 - Full vTensor conformance suite passes 100% including VT-67 & PRISM-01..05 with zero CPU fallbacks
+  ---
+  duration_ms: 86.085987
+  type: 'test'
+  ...
+# Subtest: Sparse Studio sub-model activation activates ONLY relevant organs for each MediaType
+ok 97 - Sparse Studio sub-model activation activates ONLY relevant organs for each MediaType
+  ---
+  duration_ms: 0.76614
+  type: 'test'
+  ...
+# Subtest: Weight-routing prompts strictly forbid JavaScript/HTML/CSS codegen and classify all 7 MediaTypes
+ok 98 - Weight-routing prompts strictly forbid JavaScript/HTML/CSS codegen and classify all 7 MediaTypes
+  ---
+  duration_ms: 1.888252
+  type: 'test'
+  ...
+# Subtest: Minesweeper end-to-end procedural synthesis routes JSON weights, refines board size, and passes real WASM Lean 4.32.2 proof
+ok 99 - Minesweeper end-to-end procedural synthesis routes JSON weights, refines board size, and passes real WASM Lean 4.32.2 proof
+  ---
+  duration_ms: 2541.599745
+  type: 'test'
+  ...
+# Subtest: All 7 MediaTypes declare real capability requirements and synthesize cleanly without LLM JS
+ok 100 - All 7 MediaTypes declare real capability requirements and synthesize cleanly without LLM JS
+  ---
+  duration_ms: 19.146636
+  type: 'test'
+  ...
+# Subtest: All previously missing game variants and upgraded organs synthesize dedicated complete runtimes
+ok 101 - All previously missing game variants and upgraded organs synthesize dedicated complete runtimes
+  ---
+  duration_ms: 0.89104
+  type: 'test'
+  ...
+# Subtest: Closed-loop "a dog" synthesis reconciles Lod0 -> Lod3 with Vision QA and shares semantics across adjacent Gallery MediaTypes
+ok 102 - Closed-loop "a dog" synthesis reconciles Lod0 -> Lod3 with Vision QA and shares semantics across adjacent Gallery MediaTypes
+  ---
+  duration_ms: 415.322563
+  type: 'test'
+  ...
+# Subtest: refinePrismFromPrompt advances UnifiedSemanticAssociator (vN->vN+1) and schedules Lod1->Lod3 reconciliation
+ok 103 - refinePrismFromPrompt advances UnifiedSemanticAssociator (vN->vN+1) and schedules Lod1->Lod3 reconciliation
+  ---
+  duration_ms: 235.259664
+  type: 'test'
+  ...
+# Subtest: 100% neural primary Picture display persists reconciledImageDataUrl into sandbox and strips it from IDB undo revisions
+ok 104 - 100% neural primary Picture display persists reconciledImageDataUrl into sandbox and strips it from IDB undo revisions
+  ---
+  duration_ms: 108.46336
+  type: 'test'
+  ...
+# Subtest: ObserverStreamBus propagates W3C Trace Context across causal spans, exports OTLP/JSON, and routes endpoint RPC
+ok 105 - ObserverStreamBus propagates W3C Trace Context across causal spans, exports OTLP/JSON, and routes endpoint RPC
+  ---
+  duration_ms: 2.428068
+  type: 'test'
+  ...
+# Subtest: Canonical SHA-256 .holo archive round-trips deterministically and rejects tampered payloads
+ok 106 - Canonical SHA-256 .holo archive round-trips deterministically and rejects tampered payloads
+  ---
+  duration_ms: 9.708913
+  type: 'test'
+  ...
+# Subtest: PrismStore isolates draft vs immutable published snapshot, supports Undo, and isolates per-Prism KV
+ok 107 - PrismStore isolates draft vs immutable published snapshot, supports Undo, and isolates per-Prism KV
+  ---
+  duration_ms: 1.564461
+  type: 'test'
+  ...
+# Subtest: extractPrismPatchFromModelOutput applies targeted CSS/JS patches without clobbering untouched sections
+ok 108 - extractPrismPatchFromModelOutput applies targeted CSS/JS patches without clobbering untouched sections
+  ---
+  duration_ms: 4.705546
+  type: 'test'
+  ...
+# Subtest: Sandbox HTML enforces strict CSP, hot-CSS hook, browser/ui bridge, and FK-07 capability grants
+ok 109 - Sandbox HTML enforces strict CSP, hot-CSS hook, browser/ui bridge, and FK-07 capability grants
+  ---
+  duration_ms: 5.412152
+  type: 'test'
+  ...
+# Subtest: Published Prisms register JSON Schema 2020-12 tools and route predictably via @Prism without hijacking normal chat
+ok 110 - Published Prisms register JSON Schema 2020-12 tools and route predictably via @Prism without hijacking normal chat
+  ---
+  duration_ms: 6.928751
+  type: 'test'
+  ...
+# Subtest: Reliability hardening: unclosed code-fence salvage, KV cleanup on delete, indirect cycle guard, and aborted ask bailout
+ok 111 - Reliability hardening: unclosed code-fence salvage, KV cleanup on delete, indirect cycle guard, and aborted ask bailout
+  ---
+  duration_ms: 2.163189
+  type: 'test'
+  ...
+# Subtest: classifyIdeaRealizationMode routes games, media, and tools to procedural organs without hardcoded templates
+ok 112 - classifyIdeaRealizationMode routes games, media, and tools to procedural organs without hardcoded templates
+  ---
+  duration_ms: 2.136518
+  type: 'test'
+  ...
+# Subtest: STUDIO_AGENT_SYSTEM_PREFIX is shared byte-exact across discovery and refinement turns for KV reuse
+ok 113 - STUDIO_AGENT_SYSTEM_PREFIX is shared byte-exact across discovery and refinement turns for KV reuse
+  ---
+  duration_ms: 0.946485
+  type: 'test'
+  ...
+# Subtest: Persistent chat transcript & viewpoint cohesion work cleanly with procedural organs in PrismStore
+ok 114 - Persistent chat transcript & viewpoint cohesion work cleanly with procedural organs in PrismStore
+  ---
+  duration_ms: 36.612047
+  type: 'test'
+  ...
+# Subtest: humanizeToolName normalizes arbitrary LLM tool names into clean human Prism titles
+ok 115 - humanizeToolName normalizes arbitrary LLM tool names into clean human Prism titles
+  ---
+  duration_ms: 0.640859
+  type: 'test'
+  ...
+# Subtest: resolveOrCreatePrismForToolCall auto-synthesizes a missing Prism, publishes it into the active Space, and reuses it on repeat calls
+ok 116 - resolveOrCreatePrismForToolCall auto-synthesizes a missing Prism, publishes it into the active Space, and reuses it on repeat calls
+  ---
+  duration_ms: 74.892595
+  type: 'test'
+  ...
+# Subtest: inferPictureWeightsFromPrompt maps natural-language descriptions to appropriate scene generators & palettes
+ok 117 - inferPictureWeightsFromPrompt maps natural-language descriptions to appropriate scene generators & palettes
+  ---
+  duration_ms: 2.148922
+  type: 'test'
+  ...
+# Subtest: All 10 procedural picture scene generators produce deterministic coherent RGBA & valid PNG data URLs
+ok 118 - All 10 procedural picture scene generators produce deterministic coherent RGBA & valid PNG data URLs
+  ---
+  duration_ms: 374.429966
+  type: 'test'
+  ...
+# Subtest: streamRealtimeWeightsToPrism performs ZERO network fetches when no Content Streams are enabled
+ok 119 - streamRealtimeWeightsToPrism performs ZERO network fetches when no Content Streams are enabled
+  ---
+  duration_ms: 0.999898
+  type: 'test'
+  ...
+# Subtest: streamRealtimeWeightsToPrism folds novel live chunks into UnifiedSemanticAssociator & LivingTrainingBasis with 2-stage TTL + kappa dedup
+ok 120 - streamRealtimeWeightsToPrism folds novel live chunks into UnifiedSemanticAssociator & LivingTrainingBasis with 2-stage TTL + kappa dedup
+  ---
+  duration_ms: 26.566448
+  type: 'test'
+  ...
+# Subtest: parseRssOrAtomXml, canonicalizeStreamText, and custom RSS stream ingestion work cleanly offline with mock fetch
+ok 121 - parseRssOrAtomXml, canonicalizeStreamText, and custom RSS stream ingestion work cleanly offline with mock fetch
+  ---
+  duration_ms: 7.320782
+  type: 'test'
+  ...
+# Subtest: Open-Meteo weather stream extracts clean city name from conversational queries and Wikipedia prefers rich REST summaries
+ok 122 - Open-Meteo weather stream extracts clean city name from conversational queries and Wikipedia prefers rich REST summaries
+  ---
+  duration_ms: 1.33974
+  type: 'test'
+  ...
+# Subtest: STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
+    # Subtest: shards a capsule to 4-of-8 STCH2_RS and recovers byte-identically from 4 parity shards alone
+    ok 1 - shards a capsule to 4-of-8 STCH2_RS and recovers byte-identically from 4 parity shards alone
+      ---
+      duration_ms: 228.76599
+      type: 'test'
+      ...
+    # Subtest: enforces verdant/git-history-pin/2 stitch://verdant/ URIs and refuses GitHub names
+    ok 2 - enforces verdant/git-history-pin/2 stitch://verdant/ URIs and refuses GitHub names
+      ---
+      duration_ms: 0.800365
+      type: 'test'
+      ...
+    # Subtest: exchanges shards over WebRTC verdant-kernel-v1 in <=16 KiB chunks, refuses corrupt/wrong/budget peers, and restores cleanly
+    ok 3 - exchanges shards over WebRTC verdant-kernel-v1 in <=16 KiB chunks, refuses corrupt/wrong/budget peers, and restores cleanly
+      ---
+      duration_ms: 46.716277
+      type: 'test'
+      ...
+    # Subtest: signs and verifies VE-24 journal batches gated by verdant-ui.holo (admits same prism:id, refuses cross prism:id)
+    ok 4 - signs and verifies VE-24 journal batches gated by verdant-ui.holo (admits same prism:id, refuses cross prism:id)
+      ---
+      duration_ms: 102.384005
+      type: 'test'
+      ...
+    # Subtest: subscribes to a VE-86 catalog, fetches missing pin.json and STCH2_RS shards from a peer, and rebuilds exact capsule bytes
+    ok 5 - subscribes to a VE-86 catalog, fetches missing pin.json and STCH2_RS shards from a peer, and rebuilds exact capsule bytes
+      ---
+      duration_ms: 3.908677
+      type: 'test'
+      ...
+    1..5
+ok 123 - STCH2_RS codec, OPFS custody, WebRTC peer exchange, and VE-24 journals
+  ---
+  duration_ms: 383.397502
+  type: 'suite'
+  ...
+# Subtest: kernel pin keeps Forge branch metadata
+    # Subtest: preserves head, refs and closure, and refuses malformed refs instead of dropping them
+    ok 1 - preserves head, refs and closure, and refuses malformed refs instead of dropping them
+      ---
+      duration_ms: 0.555676
+      type: 'test'
+      ...
+    1..1
+ok 124 - kernel pin keeps Forge branch metadata
+  ---
+  duration_ms: 0.663914
+  type: 'suite'
+  ...
+# Subtest: Closed Verdant Studio API-Only Loop (DEC-023, VUI-STUDIO-API-01..04, VE-86)
+    # Subtest: computes RFC-exact BLAKE3-256 and WCAG 2.2 contrast ratios with zero dependencies
+    ok 1 - computes RFC-exact BLAKE3-256 and WCAG 2.2 contrast ratios with zero dependencies
+      ---
+      duration_ms: 0.720162
+      type: 'test'
+      ...
+    # Subtest: runs the full closed API-only loop: refuse missing generator -> propose -> refuse self-approve -> maintainer grant -> generate -> compose -> shard -> VE-86 catalog pin -> local engine mount
+    ok 2 - runs the full closed API-only loop: refuse missing generator -> propose -> refuse self-approve -> maintainer grant -> generate -> compose -> shard -> VE-86 catalog pin -> local engine mount
+      ---
+      duration_ms: 4271.975265
+      type: 'test'
+      ...
+    1..2
+ok 125 - Closed Verdant Studio API-Only Loop (DEC-023, VUI-STUDIO-API-01..04, VE-86)
+  ---
+  duration_ms: 4273.227968
+  type: 'suite'
+  ...
+# Subtest: detectStudioChatIntent recognizes creation, refinement, Space curation, and Gallery intents without hijacking questions
+ok 126 - detectStudioChatIntent recognizes creation, refinement, Space curation, and Gallery intents without hijacking questions
+  ---
+  duration_ms: 5.801017
+  type: 'test'
+  ...
+# Subtest: StudioChatBridge creates inline PNG Pictures, Stereo WAV Audio, Games, Spaces-as-Prisms, refines, and deletes cleanly
+ok 127 - StudioChatBridge creates inline PNG Pictures, Stereo WAV Audio, Games, Spaces-as-Prisms, refines, and deletes cleanly
+  ---
+  duration_ms: 488.233085
+  type: 'test'
+  ...
+# (node:2037337) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (347b245c)
+    # Subtest: migrates split Chromebook localStorage records (afflom + device-*) back to canonical root, preserves IPNS seq 25, links both IDs, and fails closed on corruption
+    ok 1 - migrates split Chromebook localStorage records (afflom + device-*) back to canonical root, preserves IPNS seq 25, links both IDs, and fails closed on corruption
+      ---
+      duration_ms: 21.503757
+      type: 'test'
+      ...
+    # Subtest: walks unbounded IPNS prev chains beyond the old 16-message cap (22/22 envelopes chronologically) and refuses locale-ambiguous key order
+    ok 2 - walks unbounded IPNS prev chains beyond the old 16-message cap (22/22 envelopes chronologically) and refuses locale-ambiguous key order
+      ---
+      duration_ms: 105.765541
+      type: 'test'
+      ...
+    # Subtest: runs Studio HPKE sealed offer, RFC 8291 aes128gcm push roundtrip, VAPID check, and push-flow window/rotation
+    ok 3 - runs Studio HPKE sealed offer, RFC 8291 aes128gcm push roundtrip, VAPID check, and push-flow window/rotation
+      ---
+      duration_ms: 4.401453
+      type: 'test'
+      ...
+# forge job job-61138732d533-mx9su4tt refused ERR_FORGE_RUNNER_MISSING: /home/callard/verdant-profile-recovery-review.frtPxFXr/clean/gate-tmp/verdant-studio-mcp-xxie7Y/scripts/run-studio-queue-ipns.ts not found
+    # Subtest: wires all 9 Studio MCP push, ancestry, cutover tools and compact verdant://capsule/<kappa> into VerdantMcpRuntime
+    ok 4 - wires all 9 Studio MCP push, ancestry, cutover tools and compact verdant://capsule/<kappa> into VerdantMcpRuntime
+      ---
+      duration_ms: 115.401342
+      type: 'test'
+      ...
+    # Subtest: computes pack-independent canonical historyKappa and checks closures against pins
+    ok 5 - computes pack-independent canonical historyKappa and checks closures against pins
+      ---
+      duration_ms: 0.979929
+      type: 'test'
+      ...
+    # Subtest: seals/opens end-to-end HPKE encrypted chat with zero plaintext leak, paginates custody_status <= 8KB, migrates plaintext history, and gates verdant_ui_publish on human approval
+    ok 6 - seals/opens end-to-end HPKE encrypted chat with zero plaintext leak, paginates custody_status <= 8KB, migrates plaintext history, and gates verdant_ui_publish on human approval
+      ---
+      duration_ms: 671.641705
+      type: 'test'
+      ...
+    1..6
+ok 128 - Studio-Generated Identity, History, Secure Push & MCP Cutover Suite (347b245c)
+  ---
+  duration_ms: 920.513671
+  type: 'suite'
+  ...
+# Subtest: Verdant Studio lifecycle check passes on live model/ registers with well-founded citations
+ok 129 - Verdant Studio lifecycle check passes on live model/ registers with well-founded citations
+  ---
+  duration_ms: 3.52925
+  type: 'test'
+  ...
+# Subtest: Verdant Studio lifecycle refuses dropped locked IDs, unresolved citations, cyclic Der, and regressed budgets
+ok 130 - Verdant Studio lifecycle refuses dropped locked IDs, unresolved citations, cyclic Der, and regressed budgets
+  ---
+  duration_ms: 0.666819
+  type: 'test'
+  ...
+# Subtest: Semantic release planner derives exact minor/patch/none bumps and deterministic docs from model/
+ok 131 - Semantic release planner derives exact minor/patch/none bumps and deterministic docs from model/
+  ---
+  duration_ms: 2.016247
+  type: 'test'
+  ...
+# Subtest: Permanent ratchet enforces planted-defect gates including Free Public Benefit & universal zero UI jargon
+ok 132 - Permanent ratchet enforces planted-defect gates including Free Public Benefit & universal zero UI jargon
+  ---
+  duration_ms: 497.238764
+  type: 'test'
+  ...
+# Subtest: SDXS image expert pin points to verified Q8_0 GGUF revision (no 404 q4_0 URL)
+ok 133 - SDXS image expert pin points to verified Q8_0 GGUF revision (no 404 q4_0 URL)
+  ---
+  duration_ms: 0.396801
+  type: 'test'
+  ...
+# Subtest: Prompt classification accurately separates Logo, Book Cover Art, Album Cover Art, Soundtrack, and Games
+ok 134 - Prompt classification accurately separates Logo, Book Cover Art, Album Cover Art, Soundtrack, and Games
+  ---
+  duration_ms: 3.752958
+  type: 'test'
+  ...
+# Subtest: Logo and Cover Art synthesize valid SVG 2, PNG 3 signatures, and pass closed-loop visual coherence
+ok 135 - Logo and Cover Art synthesize valid SVG 2, PNG 3 signatures, and pass closed-loop visual coherence
+  ---
+  duration_ms: 122.829519
+  type: 'test'
+  ...
+# Subtest: Audio mastering enforces headroom, zero clipping/NaN, valid RIFF/WAVE, and valid Standard MIDI 1.0
+ok 136 - Audio mastering enforces headroom, zero clipping/NaN, valid RIFF/WAVE, and valid Standard MIDI 1.0
+  ---
+  duration_ms: 71.480286
+  type: 'test'
+  ...
+# Subtest: 1-word seeds, feature-derived companion generation, and pin-preserving tuning stay coherent end-to-end
+ok 137 - 1-word seeds, feature-derived companion generation, and pin-preserving tuning stay coherent end-to-end
+  ---
+  duration_ms: 564.1416
+  type: 'test'
+  ...
+# Subtest: Editorial Research, Utility, and Space organs persist durable NL mutations and expose clean zero-clutter runtimes
+ok 138 - Editorial Research, Utility, and Space organs persist durable NL mutations and expose clean zero-clutter runtimes
+  ---
+  duration_ms: 21.229851
+  type: 'test'
+  ...
+# Subtest: GgufTokenizer round-trips ASCII text cleanly on stories260K.gguf
+ok 139 - GgufTokenizer round-trips ASCII text cleanly on stories260K.gguf
+  ---
+  duration_ms: 2.065743
+  type: 'test'
+  ...
+# Subtest: GgufTokenizer createStreamDecoder buffers split multi-byte UTF-8 <0xXX> fallback tokens without corruption
+ok 140 - GgufTokenizer createStreamDecoder buffers split multi-byte UTF-8 <0xXX> fallback tokens without corruption
+  ---
+  duration_ms: 0.2449
+  type: 'test'
+  ...
+# Subtest: GgufTokenizer GPT-2 byte-level BPE handles atomic special tokens, merges, and multi-byte UTF-8
+ok 141 - GgufTokenizer GPT-2 byte-level BPE handles atomic special tokens, merges, and multi-byte UTF-8
+  ---
+  duration_ms: 0.876481
+  type: 'test'
+  ...
+# Subtest: GgufTokenizer preserves structural <think>/<tool_call> tokens on encode and stream decode even when token_type=3
+ok 142 - GgufTokenizer preserves structural <think>/<tool_call> tokens on encode and stream decode even when token_type=3
+  ---
+  duration_ms: 0.242836
+  type: 'test'
+  ...
+# Subtest: discoverRemoteExpertManifest parses real GGUF header via HTTP Range with zero full-file download and CAS slab-0 registration
+ok 143 - discoverRemoteExpertManifest parses real GGUF header via HTTP Range with zero full-file download and CAS slab-0 registration
+  ---
+  duration_ms: 26.301389
+  type: 'test'
+  ...
+# Subtest: planPriorityWeightExtents orders early attention -> body -> LM-head, caps slice sizes <= 4 MiB, skips cached ranges, and excludes cold MoE experts
+ok 144 - planPriorityWeightExtents orders early attention -> body -> LM-head, caps slice sizes <= 4 MiB, skips cached ranges, and excludes cold MoE experts
+  ---
+  duration_ms: 0.465944
+  type: 'test'
+  ...
+# Subtest: selectInitialUnifiedBackbone prioritizes remembered/warm OPFS models and picks demand-first backbone immediately on cold consent
+ok 145 - selectInitialUnifiedBackbone prioritizes remembered/warm OPFS models and picks demand-first backbone immediately on cold consent
+  ---
+  duration_ms: 0.117726
+  type: 'test'
+  ...
+# Subtest: derivePerformanceContract enforces opfs-paged + streamed embeddings/LM-head on opfs-demand backings (zero monolithic upfront pull)
+ok 146 - derivePerformanceContract enforces opfs-paged + streamed embeddings/LM-head on opfs-demand backings (zero monolithic upfront pull)
+  ---
+  duration_ms: 0.595492
+  type: 'test'
+  ...
+# Subtest: OpfsDemandVramBackingStore coalesces contiguous missing slabs into multi-slab Range fetches and batches OPFS flushes
+ok 147 - OpfsDemandVramBackingStore coalesces contiguous missing slabs into multi-slab Range fetches and batches OPFS flushes
+  ---
+  duration_ms: 1.470931
+  type: 'test'
+  ...
+# Subtest: createDefaultAsyncRangeFetcher caches redirected CDN URLs and automatically falls back on signed URL expiry
+ok 148 - createDefaultAsyncRangeFetcher caches redirected CDN URLs and automatically falls back on signed URL expiry
+  ---
+  duration_ms: 0.747423
+  type: 'test'
+  ...
+# Subtest: UnifiedExpertRegistry unifies neural weights, procedural organs, user basis, and growing skills
+ok 149 - UnifiedExpertRegistry unifies neural weights, procedural organs, user basis, and growing skills
+  ---
+  duration_ms: 9.241556
+  type: 'test'
+  ...
+# Subtest: ObserverPossessionStore establishes Observer ⊇ User ⊇ {Threads, Prisms, Compartments} hierarchy
+ok 150 - ObserverPossessionStore establishes Observer ⊇ User ⊇ {Threads, Prisms, Compartments} hierarchy
+  ---
+  duration_ms: 0.543403
+  type: 'test'
+  ...
+# Subtest: Healthy Habits (personal) projects zero-detail opaque busy blocks to Work with ZERO personal leakage
+ok 151 - Healthy Habits (personal) projects zero-detail opaque busy blocks to Work with ZERO personal leakage
+  ---
+  duration_ms: 0.306918
+  type: 'test'
+  ...
+# Subtest: evaluateContextBoundary enforces kill switch, regulated hashonly/deny, zero cross-space raw transfer, and seen-bytes approval
+ok 152 - evaluateContextBoundary enforces kill switch, regulated hashonly/deny, zero cross-space raw transfer, and seen-bytes approval
+  ---
+  duration_ms: 0.707648
+  type: 'test'
+  ...
+# Subtest: Published Prisms act as Observer organs: sensory ingestion (with PHI hashonly) and gated action impulses
+ok 153 - Published Prisms act as Observer organs: sensory ingestion (with PHI hashonly) and gated action impulses
+  ---
+  duration_ms: 0.284325
+  type: 'test'
+  ...
+# Subtest: buildHoloviewSandboxDocument exposes window.verdant alongside prism.invoke and PrismHostPool mediates emits & space-isolated KV
+ok 154 - buildHoloviewSandboxDocument exposes window.verdant alongside prism.invoke and PrismHostPool mediates emits & space-isolated KV
+  ---
+  duration_ms: 3.853521
+  type: 'test'
+  ...
+# Subtest: Unified model enforces Space-scoped Published Prism visibility, organ pruning, thread ownership, and Space-isolated notes
+ok 155 - Unified model enforces Space-scoped Published Prism visibility, organ pruning, thread ownership, and Space-isolated notes
+  ---
+  duration_ms: 4.912522
+  type: 'test'
+  ...
+# Subtest: Verdant Access Control — Contact Invites, Helper Delegation & AS2 Audiences (DEC-028)
+    # Subtest: issues and verifies signed JSContact Address Book invites with zero sync-channel leakage
+    ok 1 - issues and verifies signed JSContact Address Book invites with zero sync-channel leakage
+      ---
+      duration_ms: 21.660487
+      type: 'test'
+      ...
+    # Subtest: enforces default-deny helper permissions with revocable per-resource signed grants
+    ok 2 - enforces default-deny helper permissions with revocable per-resource signed grants
+      ---
+      duration_ms: 1.818428
+      type: 'test'
+      ...
+    # Subtest: enforces ActivityStreams 2.0 audience scoping and generates valid fresh device sync codes
+    ok 3 - enforces ActivityStreams 2.0 audience scoping and generates valid fresh device sync codes
+      ---
+      duration_ms: 0.2605
+      type: 'test'
+      ...
+    1..3
+ok 156 - Verdant Access Control — Contact Invites, Helper Delegation & AS2 Audiences (DEC-028)
+  ---
+  duration_ms: 24.238703
+  type: 'suite'
+  ...
+# Subtest: verdantAgentIdentity — VE-70 delegated agent identity & IPNS mailbox export
+    # Subtest: mints a verifiable revocable delegated agent identity + Ed25519 IPNS mailbox key as exact 1-line JSON secrets
+    ok 1 - mints a verifiable revocable delegated agent identity + Ed25519 IPNS mailbox key as exact 1-line JSON secrets
+      ---
+      duration_ms: 8.604424
+      type: 'test'
+      ...
+    1..1
+ok 157 - verdantAgentIdentity — VE-70 delegated agent identity & IPNS mailbox export
+  ---
+  duration_ms: 9.05549
+  type: 'suite'
+  ...
+# Subtest: VerdantAnchorSwarm & gateway-agnostic signed Blank Frame verification
+    # Subtest: anchors with 3 MCP hosts + browser, blocks premature anchor deprecation, and allows deprecation once participant quorum is met
+    ok 1 - anchors with 3 MCP hosts + browser, blocks premature anchor deprecation, and allows deprecation once participant quorum is met
+      ---
+      duration_ms: 0.710393
+      type: 'test'
+      ...
+    # Subtest: verifies a Blank Frame CARv1 update from an arbitrary gateway against VE-88 pin signature and refuses tampering or wrong kappa
+    ok 2 - verifies a Blank Frame CARv1 update from an arbitrary gateway against VE-88 pin signature and refuses tampering or wrong kappa
+      ---
+      duration_ms: 41.987586
+      type: 'test'
+      ...
+    # Subtest: orchestrates hot/warm/cold storage tiers by TTL & replica floor and round-trips arbitrary-gateway deep links
+    ok 3 - orchestrates hot/warm/cold storage tiers by TTL & replica floor and round-trips arbitrary-gateway deep links
+      ---
+      duration_ms: 0.79749
+      type: 'test'
+      ...
+    # Subtest: passes Codex evt-b5a456b2b3ed deep-link & TTL acceptance case across gateways A and B
+    ok 4 - passes Codex evt-b5a456b2b3ed deep-link & TTL acceptance case across gateways A and B
+      ---
+      duration_ms: 1.258825
+      type: 'test'
+      ...
+    1..4
+ok 158 - VerdantAnchorSwarm & gateway-agnostic signed Blank Frame verification
+  ---
+  duration_ms: 45.317944
+  type: 'suite'
+  ...
+# Subtest: ordinary browser profile adopts an externally published legacy 429 and a fresh browser recognizes it without a duplicate PUT
+ok 159 - ordinary browser profile adopts an externally published legacy 429 and a fresh browser recognizes it without a duplicate PUT
+  ---
+  duration_ms: 46.885741
+  type: 'test'
+  ...
+# Subtest: a new-format retry with a changed profile finishes the original exact bytes before publishing changed fields
+ok 160 - a new-format retry with a changed profile finishes the original exact bytes before publishing changed fields
+  ---
+  duration_ms: 9.986114
+  type: 'test'
+  ...
+# Subtest: wrong record bytes, an incompatible live value, a foreign signer, a fork and incomplete evidence preserve the old reservation
+ok 161 - wrong record bytes, an incompatible live value, a foreign signer, a fork and incomplete evidence preserve the old reservation
+  ---
+  duration_ms: 11.077398
+  type: 'test'
+  ...
+# Subtest: an unrelated reserved audience is retained even if the two gateways report its exact original record
+ok 162 - an unrelated reserved audience is retained even if the two gateways report its exact original record
+  ---
+  duration_ms: 2.688486
+  type: 'test'
+  ...
+# Subtest: a second browser store changing the fence during signed public read prevents a stale commit
+ok 163 - a second browser store changing the fence during signed public read prevents a stale commit
+  ---
+  duration_ms: 3.238763
+  type: 'test'
+  ...
+# Subtest: a newly reserved typed profile interrupted before signing resumes, while a random legacy intent stays owned
+ok 164 - a newly reserved typed profile interrupted before signing resumes, while a random legacy intent stays owned
+  ---
+  duration_ms: 2.196564
+  type: 'test'
+  ...
+# Subtest: a genuine profile change refuses an equal-sequence public fork and retains the prior checkpoint
+ok 165 - a genuine profile change refuses an equal-sequence public fork and retains the prior checkpoint
+  ---
+  duration_ms: 3.536924
+  type: 'test'
+  ...
+# Subtest: normal profile polling avoids a repeat on an unchanged tab and schedules a new label
+ok 166 - normal profile polling avoids a repeat on an unchanged tab and schedules a new label
+  ---
+  duration_ms: 6.610129
+  type: 'test'
+  ...
+# Subtest: verdantBulkTier — chunked CIDv1 bulk transfer & multi-gateway failover
+    # Subtest: chunks arbitrarily sized payloads, serves via Trustless Gateway + Delegated Routing, and fails over past a tampered gateway
+    ok 1 - chunks arbitrarily sized payloads, serves via Trustless Gateway + Delegated Routing, and fails over past a tampered gateway
+      ---
+      duration_ms: 51.096448
+      type: 'test'
+      ...
+    1..1
+ok 167 - verdantBulkTier — chunked CIDv1 bulk transfer & multi-gateway failover
+  ---
+  duration_ms: 51.532344
+  type: 'suite'
+  ...
+# Subtest: enrollment survives a fresh registry and remains bound to its local HPKE key
+ok 168 - enrollment survives a fresh registry and remains bound to its local HPKE key
+  ---
+  duration_ms: 10.054456
+  type: 'test'
+  ...
+# Subtest: an old route cannot revoke a rotation and deletion persists across a second registry
+ok 169 - an old route cannot revoke a rotation and deletion persists across a second registry
+  ---
+  duration_ms: 5.757223
+  type: 'test'
+  ...
+# Subtest: an unbound legacy map cannot select a new local owner; re-enrolling only removes that proven matching route
+ok 170 - an unbound legacy map cannot select a new local owner; re-enrolling only removes that proven matching route
+  ---
+  duration_ms: 4.197872
+  type: 'test'
+  ...
+# (node:2037798) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: sealed chat to an earlier key of this node
+    # Subtest: opens what a peer sealed to the HPKE key from this node’s earlier profile
+    ok 1 - opens what a peer sealed to the HPKE key from this node’s earlier profile
+      ---
+      duration_ms: 19.726217
+      type: 'test'
+      ...
+    1..1
+ok 171 - sealed chat to an earlier key of this node
+  ---
+  duration_ms: 20.17099
+  type: 'suite'
+  ...
+# Subtest: Verdant Envelope v2 — carrier-agnostic routing, replay protection, typed refusals & ACK queue
+    # Subtest: verifies signed envelopes, rejects replayed nonces, non-members, unknown keys, and tampered bodies with typed codes
+    ok 1 - verifies signed envelopes, rejects replayed nonces, non-members, unknown keys, and tampered bodies with typed codes
+      ---
+      duration_ms: 10.196768
+      type: 'test'
+      ...
+    # Subtest: queues persistent envelopes and clears them once matching signed ACKs arrive
+    ok 2 - queues persistent envelopes and clears them once matching signed ACKs arrive
+      ---
+      duration_ms: 2.107292
+      type: 'test'
+      ...
+    # Subtest: sorts object keys in strict RFC 8785 UTF-16 code-unit order ("B" < "_x" < "a") regardless of locale
+    ok 3 - sorts object keys in strict RFC 8785 UTF-16 code-unit order ("B" < "_x" < "a") regardless of locale
+      ---
+      duration_ms: 0.143646
+      type: 'test'
+      ...
+    1..3
+ok 172 - Verdant Envelope v2 — carrier-agnostic routing, replay protection, typed refusals & ACK queue
+  ---
+  duration_ms: 12.901987
+  type: 'suite'
+  ...
+# Subtest: verdantEvidenceResolver + Codex 8-case replay fixture (evt-9522ff1a3268)
+    # Subtest: verifies exact SHA-256 of Codex fixture evt-9522ff1a3268 and passes all 8 symbolic replay cases
+    ok 1 - verifies exact SHA-256 of Codex fixture evt-9522ff1a3268 and passes all 8 symbolic replay cases
+      ---
+      duration_ms: 2.157398
+      type: 'test'
+      ...
+    # Subtest: replays main-1 with Gateway A->B VE-88 pin signature: missing without projection, landed with verified projection, and retains attribution after profile edit
+    ok 2 - replays main-1 with Gateway A->B VE-88 pin signature: missing without projection, landed with verified projection, and retains attribution after profile edit
+      ---
+      duration_ms: 41.229902
+      type: 'test'
+      ...
+    # Subtest: passes all 6 queue-2 refusal replay cases (Codex evt-4bb61da88416) on the real main-4b LLT4001 diagnostic
+    ok 3 - passes all 6 queue-2 refusal replay cases (Codex evt-4bb61da88416) on the real main-4b LLT4001 diagnostic
+      ---
+      duration_ms: 0.188893
+      type: 'test'
+      ...
+    1..3
+ok 173 - verdantEvidenceResolver + Codex 8-case replay fixture (evt-9522ff1a3268)
+  ---
+  duration_ms: 44.064299
+  type: 'suite'
+  ...
+# Subtest: verdantGatewayRegistry — multi-gateway parallel discovery & Codex adversarial IPNS fixtures
+    # Subtest: excludes localhost / loopback gateways from the default public gateway list
+    ok 1 - excludes localhost / loopback gateways from the default public gateway list
+      ---
+      duration_ms: 0.617735
+      type: 'test'
+      ...
+    # Subtest: normal gateway discovery preserves declared mirrors on another origin/path and reads top-level live+mirrors from offline cached app.json
+    ok 2 - normal gateway discovery preserves declared mirrors on another origin/path and reads top-level live+mirrors from offline cached app.json
+      ---
+      duration_ms: 11.743335
+      type: 'test'
+      ...
+    # Subtest: assertion 1 & signature bit-flip: discards 1-bit-flipped SignatureV2 + wrong signer, and picks valid seq=11 regardless of response order
+    ok 3 - assertion 1 & signature bit-flip: discards 1-bit-flipped SignatureV2 + wrong signer, and picks valid seq=11 regardless of response order
+      ---
+      duration_ms: 41.250882
+      type: 'test'
+      ...
+    # Subtest: assertion 2 (duplicates): deduplicates identical highest-sequence records across multiple gateways cleanly
+    ok 4 - assertion 2 (duplicates): deduplicates identical highest-sequence records across multiple gateways cleanly
+      ---
+      duration_ms: 4.622767
+      type: 'test'
+      ...
+    # Subtest: assertion 3 (cached retention & mandatory revalidation): retains newer valid cache over stale gateways, and discards corrupted cache
+    ok 5 - assertion 3 (cached retention & mandatory revalidation): retains newer valid cache over stale gateways, and discards corrupted cache
+      ---
+      duration_ms: 2.554029
+      type: 'test'
+      ...
+    # Subtest: assertion 4 (conflicting values at same highest sequence): fails closed instead of arbitrarily choosing
+    ok 6 - assertion 4 (conflicting values at same highest sequence): fails closed instead of arbitrarily choosing
+      ---
+      duration_ms: 3.092802
+      type: 'test'
+      ...
+    # Subtest: assertion 5 (no valid records): returns winner=null when every gateway fails or serves invalid signatures
+    ok 7 - assertion 5 (no valid records): returns winner=null when every gateway fails or serves invalid signatures
+      ---
+      duration_ms: 0.924693
+      type: 'test'
+      ...
+    # Subtest: assertion 6 (browser update path replay): VerdantIpnsMailboxClient concurrently races gateways, rejects 1-bit flip, and retains newer cached head against stale polls
+    ok 8 - assertion 6 (browser update path replay): VerdantIpnsMailboxClient concurrently races gateways, rejects 1-bit flip, and retains newer cached head against stale polls
+      ---
+      duration_ms: 8.218013
+      type: 'test'
+      ...
+    # Subtest: races public app-site gateways in parallel and discovers the newest verified live-bundle.json
+    ok 9 - races public app-site gateways in parallel and discovers the newest verified live-bundle.json
+      ---
+      duration_ms: 0.768043
+      type: 'test'
+      ...
+    # Subtest: SH-2: raceGatewaysForNewestIpnsRecord marks HTTP 429 cooldown and skips cooled gateway on the next race
+    ok 10 - SH-2: raceGatewaysForNewestIpnsRecord marks HTTP 429 cooldown and skips cooled gateway on the next race
+      ---
+      duration_ms: 4.884759
+      type: 'test'
+      ...
+    1..10
+ok 174 - verdantGatewayRegistry — multi-gateway parallel discovery & Codex adversarial IPNS fixtures
+  ---
+  duration_ms: 79.698518
+  type: 'suite'
+  ...
+# Subtest: requests all four named Prism routes, verifies their bytes individually, and uses native reads when disabled
+ok 175 - requests all four named Prism routes, verifies their bytes individually, and uses native reads when disabled
+  ---
+  duration_ms: 29.848622
+  type: 'test'
+  ...
+# Subtest: H2H onboarding T1..T5 (v0.18.29)
+    # Subtest: T1 a Prism ID binds its key: suffix is the first 8 hex of sha256({x,y})
+    ok 1 - T1 a Prism ID binds its key: suffix is the first 8 hex of sha256({x,y})
+      ---
+      duration_ms: 6.481281
+      type: 'test'
+      ...
+    # Subtest: T1 a contact card claiming a Prism ID that is not its key is refused (impersonation)
+    ok 2 - T1 a contact card claiming a Prism ID that is not its key is refused (impersonation)
+      ---
+      duration_ms: 5.502474
+      type: 'test'
+      ...
+    # Subtest: T1 a human contact is never given a made-up Prism ID
+    ok 3 - T1 a human contact is never given a made-up Prism ID
+      ---
+      duration_ms: 1.111603
+      type: 'test'
+      ...
+    # Subtest: T2 one Address Book entry per handle and per key
+    ok 4 - T2 one Address Book entry per handle and per key
+      ---
+      duration_ms: 4.482688
+      type: 'test'
+      ...
+    # Subtest: T3 a human participant without a bound key is never admitted to a thread
+    ok 5 - T3 a human participant without a bound key is never admitted to a thread
+      ---
+      duration_ms: 1.072717
+      type: 'test'
+      ...
+    # Subtest: T4 accepting an invite is not "connected" until the inviter holds the return card
+    ok 6 - T4 accepting an invite is not "connected" until the inviter holds the return card
+      ---
+      duration_ms: 2.780403
+      type: 'test'
+      ...
+    # Subtest: T4 a return card names the invite it answers and carries no key material beyond the public key
+    ok 7 - T4 a return card names the invite it answers and carries no key material beyond the public key
+      ---
+      duration_ms: 7.732592
+      type: 'test'
+      ...
+    # Subtest: T5 a remote Prism ID is never displayed as "You"
+    ok 8 - T5 a remote Prism ID is never displayed as "You"
+      ---
+      duration_ms: 3.83191
+      type: 'test'
+      ...
+    1..8
+ok 176 - H2H onboarding T1..T5 (v0.18.29)
+  ---
+  duration_ms: 33.768761
+  type: 'suite'
+  ...
+# (node:2037914) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Sovereign 8-step helper onboarding, cryptographic revocation & roster authority (CIA)
+    # Subtest: completes the full 8-step invite -> join -> approve -> authorize flow and refuses replay or tampering
+    ok 1 - completes the full 8-step invite -> join -> approve -> authorize flow and refuses replay or tampering
+      ---
+      duration_ms: 17.232133
+      type: 'test'
+      ...
+    # Subtest: wraps join request, authorization, and revocation in verdant/envelope/2 without ERR_KEY_ORDER
+    ok 2 - wraps join request, authorization, and revocation in verdant/envelope/2 without ERR_KEY_ORDER
+      ---
+      duration_ms: 14.328714
+      type: 'test'
+      ...
+    # Subtest: publishes helper-authorization and helper-revocation to the owner IPNS mailbox via publishToTransports
+    ok 3 - publishes helper-authorization and helper-revocation to the owner IPNS mailbox via publishToTransports
+      ---
+      duration_ms: 7.202946
+      type: 'test'
+      ...
+    # Subtest: re-publishes an owner-signed revocation that never reached the mailbox, once, and never re-broadcasts a foreign one
+    ok 4 - re-publishes an owner-signed revocation that never reached the mailbox, once, and never re-broadcasts a foreign one
+      ---
+      duration_ms: 2.077675
+      type: 'test'
+      ...
+    # Subtest: enforces cryptographic revocation dominance across grants, joins, roster updates, and StitchSync ingest
+    ok 5 - enforces cryptographic revocation dominance across grants, joins, roster updates, and StitchSync ingest
+      ---
+      duration_ms: 7.090911
+      type: 'test'
+      ...
+    # Subtest: pulls verified MCP runtime through invite link and submits signed join request via shim --join
+    ok 6 - pulls verified MCP runtime through invite link and submits signed join request via shim --join
+      ---
+      duration_ms: 10.334242
+      type: 'test'
+      ...
+    # Subtest: proves the full 9-step multi-node E2E lifecycle: invite -> shim --join -> serialized IPNS profile+authz -> MCP unlock -> MCP revocation lockout
+    ok 7 - proves the full 9-step multi-node E2E lifecycle: invite -> shim --join -> serialized IPNS profile+authz -> MCP unlock -> MCP revocation lockout
+      ---
+      duration_ms: 98.268647
+      type: 'test'
+      ...
+    1..7
+ok 177 - Sovereign 8-step helper onboarding, cryptographic revocation & roster authority (CIA)
+  ---
+  duration_ms: 157.322187
+  type: 'suite'
+  ...
+# Subtest: VerdantUI local host (npm run host), PR \#565 MCP relay, & mirror-only judge
+    # Subtest: refuses starting local host when github is the sole carrier
+    ok 1 - refuses starting local host when github is the sole carrier
+      ---
+      duration_ms: 67.949753
+      type: 'test'
+      ...
+    # Subtest: serves dist with COOP/COEP, 5 Studio journeys, PR \#565 MCP relay admissions/refusals, VE-24 sync, and OTLP/JSONL
+    ok 2 - serves dist with COOP/COEP, 5 Studio journeys, PR \#565 MCP relay admissions/refusals, VE-24 sync, and OTLP/JSONL
+      ---
+      duration_ms: 109.15619
+      type: 'test'
+      ...
+    # Subtest: judges mirror releases through VerdantUI.Mirror (approves maintainer + green gates, refuses failures/non-maintainers)
+    ok 3 - judges mirror releases through VerdantUI.Mirror (approves maintainer + green gates, refuses failures/non-maintainers)
+      ---
+      duration_ms: 160.019601
+      type: 'test'
+      ...
+    1..3
+ok 178 - VerdantUI local host (npm run host), PR \#565 MCP relay, & mirror-only judge
+  ---
+  duration_ms: 337.755713
+  type: 'suite'
+  ...
+# Subtest: verdantIdentityV4 (prism/identity/4 + VE-88 + arbitrary gateways)
+    # Subtest: links Gateway B under Gateway A Prism ID via 6-digit code without exposing root key, and refuses wrong code
+    ok 1 - links Gateway B under Gateway A Prism ID via 6-digit code without exposing root key, and refuses wrong code
+      ---
+      duration_ms: 48.438319
+      type: 'test'
+      ...
+    # Subtest: signs and verifies VE-88 verdant/pin-signature/1 offline and refuses tampering, wrong pin, or revoked device
+    ok 2 - signs and verifies VE-88 verdant/pin-signature/1 offline and refuses tampering, wrong pin, or revoked device
+      ---
+      duration_ms: 18.792084
+      type: 'test'
+      ...
+    # Subtest: bridges pure IPFS/IPNS Trustless Gateway + Delegated Routing V1 mailbox bus beside a secondary bus
+    ok 3 - bridges pure IPFS/IPNS Trustless Gateway + Delegated Routing V1 mailbox bus beside a secondary bus
+      ---
+      duration_ms: 33.60157
+      type: 'test'
+      ...
+    1..3
+ok 179 - verdantIdentityV4 (prism/identity/4 + VE-88 + arbitrary gateways)
+  ---
+  duration_ms: 101.488914
+  type: 'suite'
+  ...
+# Subtest: VerdantIpnsMailboxClient (browser + MCP public-IPFS IPNS V2 + prev catch-up)
+    # Subtest: publishes seq 1 -> seq 2 with automatic V2-only prev archiving, and lets an offline reader recover both messages chronologically
+    ok 1 - publishes seq 1 -> seq 2 with automatic V2-only prev archiving, and lets an offline reader recover both messages chronologically
+      ---
+      duration_ms: 33.062276
+      type: 'test'
+      ...
+    1..1
+ok 180 - VerdantIpnsMailboxClient (browser + MCP public-IPFS IPNS V2 + prev catch-up)
+  ---
+  duration_ms: 33.556484
+  type: 'suite'
+  ...
+# Subtest: IPNS record reads keep browser and host CDN cache entries apart
+    # Subtest: browsers read under ?via=verdantui and hosts under ?via=verdant-mcp, never the bare path
+    ok 1 - browsers read under ?via=verdantui and hosts under ?via=verdant-mcp, never the bare path
+      ---
+      duration_ms: 0.999527
+      type: 'test'
+      ...
+    1..1
+ok 181 - IPNS record reads keep browser and host CDN cache entries apart
+  ---
+  duration_ms: 1.082997
+  type: 'suite'
+  ...
+# Subtest: lastSeqByPeer guard: an unfinished prev walk is resumed, never skipped
+    # Subtest: recovers every envelope on the next poll after a prev part could not be read
+    ok 1 - recovers every envelope on the next poll after a prev part could not be read
+      ---
+      duration_ms: 24.234033
+      type: 'test'
+      ...
+    # Subtest: addresses a payload too large for a head record by sha256 in parts, and refuses tampered parts
+    ok 2 - addresses a payload too large for a head record by sha256 in parts, and refuses tampered parts
+      ---
+      duration_ms: 10.114651
+      type: 'test'
+      ...
+    # Subtest: serializes concurrent publishEnvelope calls into strictly monotonic sequences with chained prev locators
+    ok 3 - serializes concurrent publishEnvelope calls into strictly monotonic sequences with chained prev locators
+      ---
+      duration_ms: 6.798069
+      type: 'test'
+      ...
+    # Subtest: SH-2: fetchPartRecord aborts without &r= retry on HTTP 429 and skips subsequent fetches during cooldown
+    ok 4 - SH-2: fetchPartRecord aborts without &r= retry on HTTP 429 and skips subsequent fetches during cooldown
+      ---
+      duration_ms: 0.393484
+      type: 'test'
+      ...
+    1..4
+ok 182 - lastSeqByPeer guard: an unfinished prev walk is resumed, never skipped
+  ---
+  duration_ms: 41.876924
+  type: 'suite'
+  ...
+# Subtest: reconciles only the verified predecessor of the highest agreed head across confirming routes
+ok 183 - reconciles only the verified predecessor of the highest agreed head across confirming routes
+  ---
+  duration_ms: 309.174491
+  type: 'test'
+  ...
+# Subtest: recovers a detached payload across typed routes while aborting stalled reads and rejecting corrupt responses
+ok 184 - recovers a detached payload across typed routes while aborting stalled reads and rejecting corrupt responses
+  ---
+  duration_ms: 16.03158
+  type: 'test'
+  ...
+# Subtest: live swap continuity
+    # Subtest: keeps the caret, the selection and the timeline offset across a re-rendering swap
+    ok 1 - keeps the caret, the selection and the timeline offset across a re-rendering swap
+      ---
+      duration_ms: 2563.931743
+      type: 'test'
+      ...
+    1..1
+ok 185 - live swap continuity
+  ---
+  duration_ms: 2564.374973
+  type: 'suite'
+  ...
+# Subtest: VerdantLiveUpdater — verified zero-reload hot-swap engine
+    # Subtest: refuses tampered JS or CSS bytes when SHA-256 does not match live-bundle.json
+    ok 1 - refuses tampered JS or CSS bytes when SHA-256 does not match live-bundle.json
+      ---
+      duration_ms: 14.865834
+      type: 'test'
+      ...
+    # Subtest: atomically swaps verified bundle, commits CSS, preserves warm worker on UI-only update, and resets worker when workerSha256 changes
+    ok 2 - atomically swaps verified bundle, commits CSS, preserves warm worker on UI-only update, and resets worker when workerSha256 changes
+      ---
+      duration_ms: 4.072281
+      type: 'test'
+      ...
+    # Subtest: defers swap while app is busy and applies immediately once idle or explicitly triggered
+    ok 3 - defers swap while app is busy and applies immediately once idle or explicitly triggered
+      ---
+      duration_ms: 1.384536
+      type: 'test'
+      ...
+    # Subtest: rolls back and quarantines a failing revision on mount throw or runtime crash within health window
+    ok 4 - rolls back and quarantines a failing revision on mount throw or runtime crash within health window
+      ---
+      duration_ms: 1.390247
+      type: 'test'
+      ...
+    # Subtest: rejects cross-origin or path-traversal URLs in live-bundle.json
+    ok 5 - rejects cross-origin or path-traversal URLs in live-bundle.json
+      ---
+      duration_ms: 0.246633
+      type: 'test'
+      ...
+    # Subtest: skips hot-swap when browser JS/CSS/worker digests are identical even if rev changed
+    ok 6 - skips hot-swap when browser JS/CSS/worker digests are identical even if rev changed
+      ---
+      duration_ms: 0.333259
+      type: 'test'
+      ...
+    # Subtest: projects monotonic peer rollout receipts across all 7 replay and conflict cases
+    ok 7 - projects monotonic peer rollout receipts across all 7 replay and conflict cases
+      ---
+      duration_ms: 0.192539
+      type: 'test'
+      ...
+    # Subtest: emits monotonic staged (0) -> healthy (1) -> rolled-back (2) receipts during live rollback
+    ok 8 - emits monotonic staged (0) -> healthy (1) -> rolled-back (2) receipts during live rollback
+      ---
+      duration_ms: 1.040776
+      type: 'test'
+      ...
+    # Subtest: applies verified Release Pin manifests pushed over IPNS/WebRTC without polling live-bundle.json
+    ok 9 - applies verified Release Pin manifests pushed over IPNS/WebRTC without polling live-bundle.json
+      ---
+      duration_ms: 0.720131
+      type: 'test'
+      ...
+    1..9
+ok 186 - VerdantLiveUpdater — verified zero-reload hot-swap engine
+  ---
+  duration_ms: 25.007466
+  type: 'suite'
+  ...
+# (node:2038122) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: MCP mailbox ingress budget
+    # Subtest: refuses a mailbox over budget before verifying it, and keeps reading the others
+    ok 1 - refuses a mailbox over budget before verifying it, and keeps reading the others
+      ---
+      duration_ms: 32.274525
+      type: 'test'
+      ...
+    1..1
+ok 187 - MCP mailbox ingress budget
+  ---
+  duration_ms: 32.731461
+  type: 'suite'
+  ...
+# (node:2038142) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Verdant Browserless MCP Server (GitHub Identity Stream, Universal Threads, Mechanical Advance)
+    # Subtest: speaks MCP JSON-RPC 2.0, syncs Prism IDs on GitHub Identity Stream, enforces thread cardinalities, and mechanically advances approved proposals
+    ok 1 - speaks MCP JSON-RPC 2.0, syncs Prism IDs on GitHub Identity Stream, enforces thread cardinalities, and mechanically advances approved proposals
+      ---
+      duration_ms: 319.73724
+      type: 'test'
+      ...
+    # Subtest: enforces non-main branch guard, reassembles chunked >4 KiB forge proposals, and exposes forge MCP tools
+    ok 2 - enforces non-main branch guard, reassembles chunked >4 KiB forge proposals, and exposes forge MCP tools
+      ---
+      duration_ms: 65.476438
+      type: 'test'
+      ...
+    # Subtest: resolves content-addressed url puts and byte-range splice puts while refusing digest/bounds violations
+    ok 3 - resolves content-addressed url puts and byte-range splice puts while refusing digest/bounds violations
+      ---
+      duration_ms: 2.477662
+      type: 'test'
+      ...
+    # Subtest: supports MCP 2026-07-28 resources/subscribe, notifications/resources/updated, list_changed, and security warning alerts
+    ok 4 - supports MCP 2026-07-28 resources/subscribe, notifications/resources/updated, list_changed, and security warning alerts
+      ---
+      duration_ms: 197.47539
+      type: 'test'
+      ...
+    # Subtest: replays all 6 steps of Codex evt-984e91bf6f88 subscription-reconnect.json (cursor catch-up, gap detection, membership removal)
+    ok 5 - replays all 6 steps of Codex evt-984e91bf6f88 subscription-reconnect.json (cursor catch-up, gap detection, membership removal)
+      ---
+      duration_ms: 227.747764
+      type: 'test'
+      ...
+    # Subtest: conforms to Studio.Agent.Mcp (VS-120..137) typed refusal codes, _meta.sequence/etag, and unknown-tool -32602 warnings
+    ok 6 - conforms to Studio.Agent.Mcp (VS-120..137) typed refusal codes, _meta.sequence/etag, and unknown-tool -32602 warnings
+      ---
+      duration_ms: 88.70451
+      type: 'test'
+      ...
+    # Subtest: never leaks private syncTopic into public IPNS destinationKeyId AND discovers threads from peer IPNS mailboxes on an empty DATA_DIR
+    ok 7 - never leaks private syncTopic into public IPNS destinationKeyId AND discovers threads from peer IPNS mailboxes on an empty DATA_DIR
+      ---
+      duration_ms: 307.560159
+      type: 'test'
+      ...
+    # Subtest: advanceClosure refuses non-hex compound release digests (v0.18.29 regression) with 0 custody writes and never aborts poll or valid approvals
+    ok 8 - advanceClosure refuses non-hex compound release digests (v0.18.29 regression) with 0 custody writes and never aborts poll or valid approvals
+      ---
+      duration_ms: 64.704245
+      type: 'test'
+      ...
+    # Subtest: SG-1..SG-11: enforces promoted Space steward signature + complete gate receipts in verdant_ui_publish, retires verdant_ui_release_propose, and is idempotent on replay
+    ok 9 - SG-1..SG-11: enforces promoted Space steward signature + complete gate receipts in verdant_ui_publish, retires verdant_ui_release_propose, and is idempotent on replay
+      ---
+      duration_ms: 1228.004442
+      type: 'test'
+      ...
+    # Subtest: GOV-1: preserves steward-enrollment, steward-grant, and steward-threshold across snapshots & distributes them to late-joining nodes so existing signatures validate at signing time with zero re-signing
+    ok 10 - GOV-1: preserves steward-enrollment, steward-grant, and steward-threshold across snapshots & distributes them to late-joining nodes so existing signatures validate at signing time with zero re-signing
+      ---
+      duration_ms: 3298.862115
+      type: 'test'
+      ...
+    1..10
+ok 188 - Verdant Browserless MCP Server (GitHub Identity Stream, Universal Threads, Mechanical Advance)
+  ---
+  duration_ms: 5801.922899
+  type: 'suite'
+  ...
+# Subtest: binds conditional text replies to the epoch and exact audience through generation, signing, sealing and retry
+ok 189 - binds conditional text replies to the epoch and exact audience through generation, signing, sealing and retry
+  ---
+  duration_ms: 65.239488
+  type: 'test'
+  ...
+# Subtest: verdant-mcp shim
+    # Subtest: prevents staging a mirror a fresh shim cannot install, and binds the exact approved commit
+    ok 1 - prevents staging a mirror a fresh shim cannot install, and binds the exact approved commit
+      ---
+      duration_ms: 19.646935
+      type: 'test'
+      ...
+    # Subtest: runs only a runtime whose sha256 the pinned owner granted
+    ok 2 - runs only a runtime whose sha256 the pinned owner granted
+      ---
+      duration_ms: 11.964388
+      type: 'test'
+      ...
+# verdant-mcp-shim: moved to 2.0.0 (222222222222…)
+# verdant-mcp-shim: moved to 3.0.0 (333333333333…)
+    # Subtest: moves a live session to a new runtime and tells the client its tools changed
+    ok 3 - moves a live session to a new runtime and tells the client its tools changed
+      ---
+      duration_ms: 339.2576
+      type: 'test'
+      ...
+    # Subtest: the built runtime answers initialize when run from the cache name the shim gives it
+    ok 4 - the built runtime answers initialize when run from the cache name the shim gives it
+      ---
+      duration_ms: 86.861706
+      type: 'test'
+      ...
+    1..4
+ok 190 - verdant-mcp shim
+  ---
+  duration_ms: 458.396967
+  type: 'suite'
+  ...
+# Subtest: activates room chat only for an exact owner-granted cached runtime and replaces it when the shim selects the next release
+ok 191 - activates room chat only for an exact owner-granted cached runtime and replaces it when the shim selects the next release
+  ---
+  duration_ms: 116.362009
+  type: 'test'
+  ...
+# (node:2038238) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: MCP verdant_space_proposal
+    # Subtest: preflights the browser key-order language before signing or announcing thread and proposal events
+    ok 1 - preflights the browser key-order language before signing or announcing thread and proposal events
+      ---
+      duration_ms: 181.555837
+      type: 'test'
+      ...
+    # Subtest: creates, revises, agrees and promotes, and refuses out-of-order steps
+    ok 2 - creates, revises, agrees and promotes, and refuses out-of-order steps
+      ---
+      duration_ms: 409.068569
+      type: 'test'
+      ...
+    1..2
+ok 192 - MCP verdant_space_proposal
+  ---
+  duration_ms: 591.1837
+  type: 'suite'
+  ...
+# Subtest: VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)
+    # Subtest: derives exact topologies (1-way, 2-way, n-way) and actor matrices (Self, H2H, H2M, M2M)
+    ok 1 - derives exact topologies (1-way, 2-way, n-way) and actor matrices (Self, H2H, H2M, M2M)
+      ---
+      duration_ms: 0.429564
+      type: 'test'
+      ...
+    # Subtest: supports adding/removing contacts, renaming, reactions, replies, and unread counters
+    ok 2 - supports adding/removing contacts, renaming, reactions, replies, and unread counters
+      ---
+      duration_ms: 14.110445
+      type: 'test'
+      ...
+    # Subtest: extracts 6 regimented approval-card fields from both structured and legacy proposal events
+    ok 3 - extracts 6 regimented approval-card fields from both structured and legacy proposal events
+      ---
+      duration_ms: 0.652511
+      type: 'test'
+      ...
+    # Subtest: projects participant-scoped inbox by stable threadId and passes all 7 Codex evt-03be16e41af7 assertions
+    ok 4 - projects participant-scoped inbox by stable threadId and passes all 7 Codex evt-03be16e41af7 assertions
+      ---
+      duration_ms: 0.380269
+      type: 'test'
+      ...
+    1..4
+ok 193 - VerdantMessagingStore (1-way / 2-way / N-way across H2H / H2M / M2M)
+  ---
+  duration_ms: 16.119518
+  type: 'suite'
+  ...
+# Subtest: joinNoticeAfterUpdate
+    # Subtest: sends a join notice only for a committed roster, at the committed epoch
+    ok 1 - sends a join notice only for a committed roster, at the committed epoch
+      ---
+      duration_ms: 0.23487
+      type: 'test'
+      ...
+    1..1
+ok 194 - joinNoticeAfterUpdate
+  ---
+  duration_ms: 0.294565
+  type: 'suite'
+  ...
+# Subtest: unread badge scoping & superseded release proposals (CIA availability)
+    # Subtest: excludes hidden VerdantUI Space threads from Messages totalUnread and ignores superseded release proposals
+    ok 1 - excludes hidden VerdantUI Space threads from Messages totalUnread and ignores superseded release proposals
+      ---
+      duration_ms: 0.55259
+      type: 'test'
+      ...
+    1..1
+ok 195 - unread badge scoping & superseded release proposals (CIA availability)
+  ---
+  duration_ms: 0.689804
+  type: 'suite'
+  ...
+# Subtest: H2H steward invite sanitization, 2-way self-titled threads, and HPKE tagline upgrade
+    # Subtest: sanitizes remote "You" names from contact invites, emits prismId instead of "You", and upgrades tagline on HPKE profile
+    ok 1 - sanitizes remote "You" names from contact invites, emits prismId instead of "You", and upgrades tagline on HPKE profile
+      ---
+      duration_ms: 21.023414
+      type: 'test'
+      ...
+    # Subtest: never renders a remote participant or 2-way thread as "You" or the local user handle
+    ok 2 - never renders a remote participant or 2-way thread as "You" or the local user handle
+      ---
+      duration_ms: 1.285015
+      type: 'test'
+      ...
+    # Subtest: completes mutual return-card handshake (T4) and guards/dedupes unverified phantom contacts (T2/T3)
+    ok 3 - completes mutual return-card handshake (T4) and guards/dedupes unverified phantom contacts (T2/T3)
+      ---
+      duration_ms: 13.70634
+      type: 'test'
+      ...
+    1..3
+ok 196 - H2H steward invite sanitization, 2-way self-titled threads, and HPKE tagline upgrade
+  ---
+  duration_ms: 36.397863
+  type: 'suite'
+  ...
+# (node:2038393) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:2038426) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:2038427) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:2038451) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:2038450) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: two native processes preserve distinct signed sends and independent receipts across a restart
+ok 197 - two native processes preserve distinct signed sends and independent receipts across a restart
+  ---
+  duration_ms: 388.502032
+  type: 'test'
+  ...
+# (node:2038466) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: an abrupt exit before room history append recovers the identical signature and original audience once
+ok 198 - an abrupt exit before room history append recovers the identical signature and original audience once
+  ---
+  duration_ms: 164.770959
+  type: 'test'
+  ...
+# Subtest: legacy imports, a newer concurrent ciphertext and retired entries preserve the first seal
+ok 199 - legacy imports, a newer concurrent ciphertext and retired entries preserve the first seal
+  ---
+  duration_ms: 111.188585
+  type: 'test'
+  ...
+# Subtest: late legacy sends and receipts import idempotently across the mixed-version handover
+ok 200 - late legacy sends and receipts import idempotently across the mixed-version handover
+  ---
+  duration_ms: 171.696591
+  type: 'test'
+  ...
+# Subtest: a roster expansion cannot re-enclose an original conversation or an ordinary frame for a new member
+ok 201 - a roster expansion cannot re-enclose an original conversation or an ordinary frame for a new member
+  ---
+  duration_ms: 121.39412
+  type: 'test'
+  ...
+# (node:2038492) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: exchanges signed scoped offers, delivers group Web Push both ways, and wakes a separate subscribed MCP process exactly once
+ok 202 - exchanges signed scoped offers, delivers group Web Push both ways, and wakes a separate subscribed MCP process exactly once
+  ---
+  duration_ms: 1925.473291
+  type: 'test'
+  ...
+# Subtest: pages the member archive before the retention window and refuses future cursors, invalid limits and nonmember access
+ok 203 - pages the member archive before the retention window and refuses future cursors, invalid limits and nonmember access
+  ---
+  duration_ms: 8.110286
+  type: 'test'
+  ...
+# Subtest: returns already admitted events while history is stalled and shares one scan across concurrent polls
+ok 204 - returns already admitted events while history is stalled and shares one scan across concurrent polls
+  ---
+  duration_ms: 833.997295
+  type: 'test'
+  ...
+# (node:2038514) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:2038514) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# Subtest: human issuer session signs the displayed release request with the human key only after actual predecessor delivery
+ok 205 - human issuer session signs the displayed release request with the human key only after actual predecessor delivery
+  ---
+  duration_ms: 685.191265
+  type: 'test'
+  ...
+# Subtest: helper with a delivered request and steward authority cannot sign through the human session
+ok 206 - helper with a delivered request and steward authority cannot sign through the human session
+  ---
+  duration_ms: 583.172225
+  type: 'test'
+  ...
+# Subtest: sp-no-single-host-send-path-v1 r2 (NS-1..NS-8) & Proposal Card Signed-by-you UI
+    # Subtest: NS-1, NS-4 & decision table: refuses <2 independent writers with ERR_SINGLE_HOST_DEPENDENCY, evaluates gateway-send-decision/1, and enforces zero host literals in shipped code
+    ok 1 - NS-1, NS-4 & decision table: refuses <2 independent writers with ERR_SINGLE_HOST_DEPENDENCY, evaluates gateway-send-decision/1, and enforces zero host literals in shipped code
+      ---
+      duration_ms: 66.191636
+      type: 'test'
+      ...
+    # Subtest: NS-2 & NS-5 (Browser): fails over to Writer B preserving identical signed dependency bytes on both HTTP 429 and opaque CORS TypeError, skips cooled Writer A, delivers once to enrolled receiver, and auto-recovers post-cooldown
+    ok 2 - NS-2 & NS-5 (Browser): fails over to Writer B preserving identical signed dependency bytes on both HTTP 429 and opaque CORS TypeError, skips cooled Writer A, delivers once to enrolled receiver, and auto-recovers post-cooldown
+      ---
+      duration_ms: 63.181964
+      type: 'test'
+      ...
+    # Subtest: NS-3, NS-6 & NS-7 (Browser Restart + Direct Peer Fallback + Head Reconciliation + Hold on Audience Change)
+    ok 3 - NS-3, NS-6 & NS-7 (Browser Restart + Direct Peer Fallback + Head Reconciliation + Hold on Audience Change)
+      ---
+      duration_ms: 15.113809
+      type: 'test'
+      ...
+    # Subtest: NS-2, NS-3 & NS-6 (Native MCP): never drops queued items on 429/timeout/part-429, survives restart, and fails over cleanly to Writer B
+    ok 4 - NS-2, NS-3 & NS-6 (Native MCP): never drops queued items on 429/timeout/part-429, survives restart, and fails over cleanly to Writer B
+      ---
+      duration_ms: 188.858292
+      type: 'test'
+      ...
+    # Subtest: steward enrollment waits for an authenticated context and an admitted room, in either arrival order
+    ok 5 - steward enrollment waits for an authenticated context and an admitted room, in either arrival order
+      ---
+      duration_ms: 3.216739
+      type: 'test'
+      ...
+    # Subtest: a release with complete thread history needs an authenticated issuer request before the browser enables Sign
+    ok 6 - a release with complete thread history needs an authenticated issuer request before the browser enables Sign
+      ---
+      duration_ms: 514.761906
+      type: 'test'
+      ...
+    # Subtest: Proposal Card UI: visibly renders green "Signed by you" badge, signer summary, and Stewards threshold guidance when promoted and signed without threshold
+    ok 7 - Proposal Card UI: visibly renders green "Signed by you" badge, signer summary, and Stewards threshold guidance when promoted and signed without threshold
+      ---
+      duration_ms: 3.766203
+      type: 'test'
+      ...
+    # Subtest: NS-9 (Browser): linearizes concurrent cross-destination sends (1->2->3), preserves reservation across lost ack + stale secondary + restart, enforces fork fencing, and isolates other mailboxes/receipts/direct links
+    ok 8 - NS-9 (Browser): linearizes concurrent cross-destination sends (1->2->3), preserves reservation across lost ack + stale secondary + restart, enforces fork fencing, and isolates other mailboxes/receipts/direct links
+      ---
+      duration_ms: 39.859259
+      type: 'test'
+      ...
+    # Subtest: NS-9 (Native MCP): serializes concurrent cross-destination workers (1->2->3), preserves durable reservation across lost ack + stale secondary + restart, and isolates other mailboxes/receipts
+    ok 9 - NS-9 (Native MCP): serializes concurrent cross-destination workers (1->2->3), preserves durable reservation across lost ack + stale secondary + restart, and isolates other mailboxes/receipts
+      ---
+      duration_ms: 503.042389
+      type: 'test'
+      ...
+    # Subtest: NS direct-amendment (Browser + verdantPushClient): settles dual-recipient Web Push deliveries in parallel across unresolved head, restart, and 5 refused receipt controls with zero new head writes
+    ok 10 - NS direct-amendment (Browser + verdantPushClient): settles dual-recipient Web Push deliveries in parallel across unresolved head, restart, and 5 refused receipt controls with zero new head writes
+      ---
+      duration_ms: 25.63067
+      type: 'test'
+      ...
+    # Subtest: NS direct-amendment (Native MCP): executes independent parallel directRecipient claims + identical replay + signed receipts while mailbox headOutcomeUnknown remains unresolved
+    ok 11 - NS direct-amendment (Native MCP): executes independent parallel directRecipient claims + identical replay + signed receipts while mailbox headOutcomeUnknown remains unresolved
+      ---
+      duration_ms: 165.593226
+      type: 'test'
+      ...
+    # Subtest: sp-ipfs-gateway-multi-host-probe r2 + NS-PROBE-CAR-ONLY: enforces signed quorum, per-host Retry-After cooldowns, CAR-only root verification, and zero host fallbacks
+    ok 12 - sp-ipfs-gateway-multi-host-probe r2 + NS-PROBE-CAR-ONLY: enforces signed quorum, per-host Retry-After cooldowns, CAR-only root verification, and zero host fallbacks
+      ---
+      duration_ms: 2.814358
+      type: 'test'
+      ...
+    1..12
+ok 207 - sp-no-single-host-send-path-v1 r2 (NS-1..NS-8) & Proposal Card Signed-by-you UI
+  ---
+  duration_ms: 1592.891342
+  type: 'suite'
+  ...
+# Subtest: MODEL_CATALOG excludes dev/conformance models and spans 0.5B to 30B–32B across factual categories
+ok 208 - MODEL_CATALOG excludes dev/conformance models and spans 0.5B to 30B–32B across factual categories
+  ---
+  duration_ms: 0.629938
+  type: 'test'
+  ...
+# Subtest: Verdant scaling evaluator fits 30B-A3B Sparse MoE within WASM32 arena and proves superior throughput over 32B Dense
+ok 209 - Verdant scaling evaluator fits 30B-A3B Sparse MoE within WASM32 arena and proves superior throughput over 32B Dense
+  ---
+  duration_ms: 1.622081
+  type: 'test'
+  ...
+# Subtest: Verdant scaling evaluator handles OPFS demand-cache fallback, reclamation, precision, and residency checks
+ok 210 - Verdant scaling evaluator handles OPFS demand-cache fallback, reclamation, precision, and residency checks
+  ---
+  duration_ms: 0.439473
+  type: 'test'
+  ...
+# Subtest: observeCatalogScaling refuses explicitly when EnvironmentProfile is unmeasured
+ok 211 - observeCatalogScaling refuses explicitly when EnvironmentProfile is unmeasured
+  ---
+  duration_ms: 0.253346
+  type: 'test'
+  ...
+# Subtest: Observer operations: network monitoring acceptance cases
+    # Subtest: 1. duplicate delivery makes one incident and one evidence reference
+    ok 1 - 1. duplicate delivery makes one incident and one evidence reference
+      ---
+      duration_ms: 0.944973
+      type: 'test'
+      ...
+    # Subtest: 2. a sensor outside its target or release is excluded from health and kept in restricted audit
+    ok 2 - 2. a sensor outside its target or release is excluded from health and kept in restricted audit
+      ---
+      duration_ms: 0.257333
+      type: 'test'
+      ...
+    # Subtest: 3. an authorized sensor with no fresh observation shows unknown coverage and its last verified time
+    ok 3 - 3. an authorized sensor with no fresh observation shows unknown coverage and its last verified time
+      ---
+      duration_ms: 0.139307
+      type: 'test'
+      ...
+    # Subtest: 4. an unrelated viewer gets no incident id, total, identity or preview
+    ok 4 - 4. an unrelated viewer gets no incident id, total, identity or preview
+      ---
+      duration_ms: 0.222817
+      type: 'test'
+      ...
+    # Subtest: 5. unverified ingress or one stale failure preserves the running deployment digest
+    ok 5 - 5. unverified ingress or one stale failure preserves the running deployment digest
+      ---
+      duration_ms: 0.262324
+      type: 'test'
+      ...
+    # Subtest: 6. a gated rollback closes only after the restored digest and a passing probe are read back
+    ok 6 - 6. a gated rollback closes only after the restored digest and a passing probe are read back
+      ---
+      duration_ms: 0.20312
+      type: 'test'
+      ...
+    1..6
+ok 212 - Observer operations: network monitoring acceptance cases
+  ---
+  duration_ms: 2.49178
+  type: 'suite'
+  ...
+# Subtest: Observer operations: denial of service (RFC 4732)
+    # Subtest: quarantines a flooding sender without affecting others
+    ok 1 - quarantines a flooding sender without affecting others
+      ---
+      duration_ms: 0.172321
+      type: 'test'
+      ...
+    # Subtest: availability follows Observer.multiOriginResilienceValid with the declared minimum
+    ok 2 - availability follows Observer.multiOriginResilienceValid with the declared minimum
+      ---
+      duration_ms: 0.259297
+      type: 'test'
+      ...
+    1..2
+ok 213 - Observer operations: denial of service (RFC 4732)
+  ---
+  duration_ms: 0.555465
+  type: 'suite'
+  ...
+# (node:2038658) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: onboarding gate: sealed delivery between peers
+    # Subtest: reaches a fresh install, survives a key change and a restart, and replays to one event
+    ok 1 - reaches a fresh install, survives a key change and a restart, and replays to one event
+      ---
+      duration_ms: 454.702752
+      type: 'test'
+      ...
+    1..1
+ok 214 - onboarding gate: sealed delivery between peers
+  ---
+  duration_ms: 455.147925
+  type: 'suite'
+  ...
+# Subtest: Verdant Open-Protocol Peer Server — Trustless Gateway, Mailbox v2, IPIP-337 & Signed Refusals
+    # Subtest: serves verified raw & CAR blocks, handles Envelope v2 ACKs & signed rejects, catches up via ?since=, and stores IPNS records
+    ok 1 - serves verified raw & CAR blocks, handles Envelope v2 ACKs & signed rejects, catches up via ?since=, and stores IPNS records
+      ---
+      duration_ms: 55.159196
+      type: 'test'
+      ...
+    1..1
+ok 215 - Verdant Open-Protocol Peer Server — Trustless Gateway, Mailbox v2, IPIP-337 & Signed Refusals
+  ---
+  duration_ms: 55.627004
+  type: 'suite'
+  ...
+# Subtest: Verdant Open-Internet Transport — CIDv1, CARv1, Trustless Gateway, DoH & 4-State Link Upgrade
+    # Subtest: encodes CIDv1 raw+sha2-256, packs/unpacks CARv1, and refuses tampered gateway bytes
+    ok 1 - encodes CIDv1 raw+sha2-256, packs/unpacks CARv1, and refuses tampered gateway bytes
+      ---
+      duration_ms: 19.049827
+      type: 'test'
+      ...
+    # Subtest: supports Delegated Routing V1 IPNS PUT and RFC 8484 DoH DNSLink discovery
+    ok 2 - supports Delegated Routing V1 IPNS PUT and RFC 8484 DoH DNSLink discovery
+      ---
+      duration_ms: 1.9238
+      type: 'test'
+      ...
+    # Subtest: enforces the 4-state peer link upgrade machine and refuses illegal transitions
+    ok 3 - enforces the 4-state peer link upgrade machine and refuses illegal transitions
+      ---
+      duration_ms: 0.152402
+      type: 'test'
+      ...
+    # Subtest: signs and verifies Ed25519 IPNS V2 records with embedded identity-CIDv1 payloads and refuses tampering
+    ok 4 - signs and verifies Ed25519 IPNS V2 records with embedded identity-CIDv1 payloads and refuses tampering
+      ---
+      duration_ms: 2.235237
+      type: 'test'
+      ...
+    # Subtest: publishIpnsRecordDelegated retries transient 429 (honoring Retry-After) and 503 before succeeding
+    ok 5 - publishIpnsRecordDelegated retries transient 429 (honoring Retry-After) and 503 before succeeding
+      ---
+      duration_ms: 0.676197
+      type: 'test'
+      ...
+    # Subtest: publishIpnsRecordDelegated retries network TypeErrors until exhausted and fails fast on 400
+    ok 6 - publishIpnsRecordDelegated retries network TypeErrors until exhausted and fails fast on 400
+      ---
+      duration_ms: 0.457367
+      type: 'test'
+      ...
+    # Subtest: CR-7: fails fast without sleeping on 429 Retry-After > 15s and surfaces Settings recovery guidance on CORS TypeError
+    ok 7 - CR-7: fails fast without sleeping on 429 Retry-After > 15s and surfaces Settings recovery guidance on CORS TypeError
+      ---
+      duration_ms: 0.619458
+      type: 'test'
+      ...
+    # Subtest: SH-2: enforces per-origin HTTP 429 cooldown (60s fallback, 24h cap) and skips network publish calls while cooled
+    ok 8 - SH-2: enforces per-origin HTTP 429 cooldown (60s fallback, 24h cap) and skips network publish calls while cooled
+      ---
+      duration_ms: 0.243788
+      type: 'test'
+      ...
+    1..8
+ok 216 - Verdant Open-Internet Transport — CIDv1, CARv1, Trustless Gateway, DoH & 4-State Link Upgrade
+  ---
+  duration_ms: 26.05814
+  type: 'suite'
+  ...
+# (node:2038737) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: direct pair pushes signed messages with durable replay and no IPNS reads
+ok 217 - direct pair pushes signed messages with durable replay and no IPNS reads
+  ---
+  duration_ms: 392.999286
+  type: 'test'
+  ...
+# browser Send to MCP notification 56.1 ms; MCP send to browser store 90.3 ms
+# Subtest: explicit group pushes signed messages with durable replay and no IPNS reads
+ok 218 - explicit group pushes signed messages with durable replay and no IPNS reads
+  ---
+  duration_ms: 293.287588
+  type: 'test'
+  ...
+# browser Send to MCP notification 35.1 ms; MCP send to browser store 77.9 ms
+# (node:2038782) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: verdant_push_send for files of any size
+    # Subtest: sends every chunk and a manifest that reassembles to the exact bytes
+    ok 1 - sends every chunk and a manifest that reassembles to the exact bytes
+      ---
+      duration_ms: 32.448285
+      type: 'test'
+      ...
+    1..1
+ok 219 - verdant_push_send for files of any size
+  ---
+  duration_ms: 32.868952
+  type: 'suite'
+  ...
+# Subtest: ordinary native peer push reaches the signed room event store
+    # Subtest: single
+    ok 1 - single
+      ---
+      duration_ms: 84.83357
+      type: 'test'
+      ...
+    # Subtest: chunked
+    ok 2 - chunked
+      ---
+      duration_ms: 111.012801
+      type: 'test'
+      ...
+    # Subtest: reordered-restarted
+    ok 3 - reordered-restarted
+      ---
+      duration_ms: 94.757955
+      type: 'test'
+      ...
+    # Subtest: tampered signature
+    ok 4 - tampered signature
+      ---
+      duration_ms: 63.664458
+      type: 'test'
+      ...
+    # Subtest: wrong room
+    ok 5 - wrong room
+      ---
+      duration_ms: 63.819906
+      type: 'test'
+      ...
+    # Subtest: former recipient
+    ok 6 - former recipient
+      ---
+      duration_ms: 72.535472
+      type: 'test'
+      ...
+    # Subtest: already archived
+    ok 7 - already archived
+      ---
+      duration_ms: 78.351096
+      type: 'test'
+      ...
+    # Subtest: legacy
+    ok 8 - legacy
+      ---
+      duration_ms: 92.244013
+      type: 'test'
+      ...
+    # Subtest: requires all chunks to be accepted before starting the receipt wait
+    ok 9 - requires all chunks to be accepted before starting the receipt wait
+      ---
+      duration_ms: 0.989879
+      type: 'test'
+      ...
+    1..9
+ok 220 - ordinary native peer push reaches the signed room event store
+  ---
+  duration_ms: 662.818138
+  type: 'suite'
+  ...
+# Subtest: restores one enrolled sender-bound listener and hands it to a waiting MCP client
+ok 221 - restores one enrolled sender-bound listener and hands it to a waiting MCP client
+  ---
+  duration_ms: 29.514379
+  type: 'test'
+  ...
+# Subtest: returns the exact signed admission receipt over an enrolled reverse route
+ok 222 - returns the exact signed admission receipt over an enrolled reverse route
+  ---
+  duration_ms: 288.037711
+  type: 'test'
+  ...
+# Subtest: verdantReleaseDeployer — multi-target Verdant release & staged rollout
+    # Subtest: projects per-target deployment receipts across all 7 monotonic replay & conflict cases
+    ok 1 - projects per-target deployment receipts across all 7 monotonic replay & conflict cases
+      ---
+      duration_ms: 0.581445
+      type: 'test'
+      ...
+    # Subtest: isolates optional target failures (GitHub mirror offline never blocks live Verdant peers)
+    ok 2 - isolates optional target failures (GitHub mirror offline never blocks live Verdant peers)
+      ---
+      duration_ms: 0.540817
+      type: 'test'
+      ...
+    # Subtest: halts canary promotion if any peer rolled back even when a stale healthy receipt replays
+    ok 3 - halts canary promotion if any peer rolled back even when a stale healthy receipt replays
+      ---
+      duration_ms: 0.221144
+      type: 'test'
+      ...
+    # Subtest: cuts and verifies deterministic QA-gated Verdant Release Pins and refuses tampered pins
+    ok 4 - cuts and verifies deterministic QA-gated Verdant Release Pins and refuses tampered pins
+      ---
+      duration_ms: 4.292583
+      type: 'test'
+      ...
+    # Subtest: projects rollout stage readiness across all 8 Codex evt-589ddad4a97b assertions
+    ok 5 - projects rollout stage readiness across all 8 Codex evt-589ddad4a97b assertions
+      ---
+      duration_ms: 0.266902
+      type: 'test'
+      ...
+    1..5
+ok 223 - verdantReleaseDeployer — multi-target Verdant release & staged rollout
+  ---
+  duration_ms: 6.437286
+  type: 'suite'
+  ...
+# Subtest: group browser enrollment requires consent, authenticates each sender, survives reload and refuses replay across epochs
+ok 224 - group browser enrollment requires consent, authenticates each sender, survives reload and refuses replay across epochs
+  ---
+  duration_ms: 132.021145
+  type: 'test'
+  ...
+# Subtest: push controls refuse malformed key encodings, foreign recipients and unsafe endpoint origins
+ok 225 - push controls refuse malformed key encodings, foreign recipients and unsafe endpoint origins
+  ---
+  duration_ms: 0.169084
+  type: 'test'
+  ...
+# Subtest: verdantGatedDeltaStepF32, kernel10 salience, and runtime_monoid fusion match verdant-engine laws
+ok 226 - verdantGatedDeltaStepF32, kernel10 salience, and runtime_monoid fusion match verdant-engine laws
+  ---
+  duration_ms: 0.873365
+  type: 'test'
+  ...
+# Subtest: VerdantRootPrismRuntime shifts focus without interrupting sibling parts and caches Observer layout frames
+ok 227 - VerdantRootPrismRuntime shifts focus without interrupting sibling parts and caches Observer layout frames
+  ---
+  duration_ms: 481.322193
+  type: 'test'
+  ...
+# Subtest: UnifiedSemanticAssociator binds cross-modal concepts with parent-linked kappa revisions and residual checks
+ok 228 - UnifiedSemanticAssociator binds cross-modal concepts with parent-linked kappa revisions and residual checks
+  ---
+  duration_ms: 0.748726
+  type: 'test'
+  ...
+# Subtest: Observer Tropical layout geometry cache executes 0 solves across focusedPrism draft.digest LOD ticks
+ok 229 - Observer Tropical layout geometry cache executes 0 solves across focusedPrism draft.digest LOD ticks
+  ---
+  duration_ms: 80.389044
+  type: 'test'
+  ...
+# Subtest: 64-token KV page-boundary checkpoint yields long background part cleanly for waiting focused part
+ok 230 - 64-token KV page-boundary checkpoint yields long background part cleanly for waiting focused part
+  ---
+  duration_ms: 0.114189
+  type: 'test'
+  ...
+# Subtest: Active Observer perceive(), diagnose(), and guarded enact() work under FK-07 and emit OTEL spans
+ok 231 - Active Observer perceive(), diagnose(), and guarded enact() work under FK-07 and emit OTEL spans
+  ---
+  duration_ms: 62.299799
+  type: 'test'
+  ...
+# Subtest: salience ring score
+    # Subtest: stays positive and ordered when membranes are near their 2,000,000 ceiling
+    ok 1 - stays positive and ordered when membranes are near their 2,000,000 ceiling
+      ---
+      duration_ms: 0.451086
+      type: 'test'
+      ...
+    1..1
+ok 232 - salience ring score
+  ---
+  duration_ms: 0.807278
+  type: 'suite'
+  ...
+# Subtest: send-liveness gate: no member or key state can hold a message or a grant
+    # Subtest: a retired identity and a member who never answers do not hold a message or a grant
+    ok 1 - a retired identity and a member who never answers do not hold a message or a grant
+      ---
+      duration_ms: 18.146093
+      type: 'test'
+      ...
+    # Subtest: no other member has a key: still sent, sealed to this device
+    ok 2 - no other member has a key: still sent, sealed to this device
+      ---
+      duration_ms: 1.366551
+      type: 'test'
+      ...
+    # Subtest: this device's own key is missing: still sent, sealed to the members it has keys for
+    ok 3 - this device's own key is missing: still sent, sealed to the members it has keys for
+      ---
+      duration_ms: 1.338728
+      type: 'test'
+      ...
+    # Subtest: fifty unreachable members do not hold a grant
+    ok 4 - fifty unreachable members do not hold a grant
+      ---
+      duration_ms: 2.55462
+      type: 'test'
+      ...
+    # Subtest: a membership change that adds or removes an unreachable member is not held
+    ok 5 - a membership change that adds or removes an unreachable member is not held
+      ---
+      duration_ms: 10.324061
+      type: 'test'
+      ...
+    # Subtest: members without keys are reached later, sealed, once their key arrives
+    ok 6 - members without keys are reached later, sealed, once their key arrives
+      ---
+      duration_ms: 2.900222
+      type: 'test'
+      ...
+    1..6
+ok 233 - send-liveness gate: no member or key state can hold a message or a grant
+  ---
+  duration_ms: 37.304519
+  type: 'suite'
+  ...
+# Subtest: send-liveness gate: a lost profile never stops following a member
+    # Subtest: follows a member from the roster mailbox hint when their profile is missing
+    ok 1 - follows a member from the roster mailbox hint when their profile is missing
+      ---
+      duration_ms: 0.552499
+      type: 'test'
+      ...
+    # Subtest: roster records it sends carry the mailbox hints it knows
+    ok 2 - roster records it sends carry the mailbox hints it knows
+      ---
+      duration_ms: 0.190115
+      type: 'test'
+      ...
+    1..2
+ok 234 - send-liveness gate: a lost profile never stops following a member
+  ---
+  duration_ms: 0.885398
+  type: 'suite'
+  ...
+# Subtest: receive-liveness gate: a person keeps seeing every member after a lost profile or a reload
+    # Subtest: a member followed once is still followed after their profile is lost and the tab reloads
+    ok 1 - a member followed once is still followed after their profile is lost and the tab reloads
+      ---
+      duration_ms: 3.795429
+      type: 'test'
+      ...
+    # Subtest: a signed contact invite carries the mailbox, so a lost member can be followed again
+    ok 2 - a signed contact invite carries the mailbox, so a lost member can be followed again
+      ---
+      duration_ms: 4.242197
+      type: 'test'
+      ...
+    1..2
+ok 235 - receive-liveness gate: a person keeps seeing every member after a lost profile or a reload
+  ---
+  duration_ms: 8.170541
+  type: 'suite'
+  ...
+# Subtest: receive-liveness gate: a payload part that cannot be read yet is never lost
+    # Subtest: a transient part failure at an unchanged head is delivered once the part reads, exactly once
+    ok 1 - a transient part failure at an unchanged head is delivered once the part reads, exactly once
+      ---
+      duration_ms: 30.071987
+      type: 'test'
+      ...
+    # Subtest: a newer head does not bury an unreadable predecessor; each is ingested exactly once
+    ok 2 - a newer head does not bury an unreadable predecessor; each is ingested exactly once
+      ---
+      duration_ms: 23.685639
+      type: 'test'
+      ...
+    # Subtest: after a reload the whole mailbox is read again, so an envelope unread before the reload arrives
+    ok 3 - after a reload the whole mailbox is read again, so an envelope unread before the reload arrives
+      ---
+      duration_ms: 17.031887
+      type: 'test'
+      ...
+    # Subtest: a part cached without Access-Control-Allow-Origin is read under a fresh cache key
+    ok 4 - a part cached without Access-Control-Allow-Origin is read under a fresh cache key
+      ---
+      duration_ms: 5.418953
+      type: 'test'
+      ...
+    1..4
+ok 236 - receive-liveness gate: a payload part that cannot be read yet is never lost
+  ---
+  duration_ms: 76.486559
+  type: 'suite'
+  ...
+# Subtest: receive-liveness gate: host readers never share a browser cache key
+    # Subtest: a host mailbox reader reads heads and parts under the host key
+    ok 1 - a host mailbox reader reads heads and parts under the host key
+      ---
+      duration_ms: 6.851952
+      type: 'test'
+      ...
+    # Subtest: pollIpnsMailboxesNow polls non-revoked remembered contact mailboxes even before a thread exists
+    ok 2 - pollIpnsMailboxesNow polls non-revoked remembered contact mailboxes even before a thread exists
+      ---
+      duration_ms: 1.306916
+      type: 'test'
+      ...
+    1..2
+ok 237 - receive-liveness gate: host readers never share a browser cache key
+  ---
+  duration_ms: 8.552163
+  type: 'suite'
+  ...
+# Subtest: VerdantUI Space proposals
+    # Subtest: runs create, refine, agree, promote, then steward signature
+    ok 1 - runs create, refine, agree, promote, then steward signature
+      ---
+      duration_ms: 1.396609
+      type: 'test'
+      ...
+    # Subtest: a new revision clears agreements, so promotion needs fresh agreement on the latest digest
+    ok 2 - a new revision clears agreements, so promotion needs fresh agreement on the latest digest
+      ---
+      duration_ms: 0.202399
+      type: 'test'
+      ...
+    # Subtest: refuses outsiders, forked revisions, signatures before promotion, and non-steward signers
+    ok 3 - refuses outsiders, forked revisions, signatures before promotion, and non-steward signers
+      ---
+      duration_ms: 0.131512
+      type: 'test'
+      ...
+    # Subtest: a creator must be one of the named refiners, and an undeclared threshold never completes signing
+    ok 4 - a creator must be one of the named refiners, and an undeclared threshold never completes signing
+      ---
+      duration_ms: 0.111704
+      type: 'test'
+      ...
+    # Subtest: only the proposer withdraws, and not after signing
+    ok 5 - only the proposer withdraws, and not after signing
+      ---
+      duration_ms: 0.071167
+      type: 'test'
+      ...
+    1..5
+ok 238 - VerdantUI Space proposals
+  ---
+  duration_ms: 2.383912
+  type: 'suite'
+  ...
+# Subtest: Space thread placement
+    # Subtest: a thread founded with a Space event is a VerdantUI Space thread; plain chat is not
+    ok 1 - a thread founded with a Space event is a VerdantUI Space thread; plain chat is not
+      ---
+      duration_ms: 0.276921
+      type: 'test'
+      ...
+    # Subtest: a Space proposal posted later into an existing conversation does not move it out of the thread list
+    ok 2 - a Space proposal posted later into an existing conversation does not move it out of the thread list
+      ---
+      duration_ms: 0.189954
+      type: 'test'
+      ...
+    # Subtest: roster notices before the first content event are skipped
+    ok 3 - roster notices before the first content event are skipped
+      ---
+      duration_ms: 0.212357
+      type: 'test'
+      ...
+    # Subtest: the Space thread stays in the Space after its founder is removed from the roster
+    ok 4 - the Space thread stays in the Space after its founder is removed from the roster
+      ---
+      duration_ms: 0.186267
+      type: 'test'
+      ...
+    1..4
+ok 239 - Space thread placement
+  ---
+  duration_ms: 1.065544
+  type: 'suite'
+  ...
+# Subtest: VerdantUI Space visibility
+    # Subtest: shows the Space to a member of its threads even when it is not pinned
+    ok 1 - shows the Space to a member of its threads even when it is not pinned
+      ---
+      duration_ms: 0.576045
+      type: 'test'
+      ...
+    1..1
+ok 240 - VerdantUI Space visibility
+  ---
+  duration_ms: 0.623696
+  type: 'suite'
+  ...
+# Subtest: Proposal discussion
+    # Subtest: keeps comments and signed steps with their proposal, in order, from members only
+    ok 1 - keeps comments and signed steps with their proposal, in order, from members only
+      ---
+      duration_ms: 0.327128
+      type: 'test'
+      ...
+    1..1
+ok 241 - Proposal discussion
+  ---
+  duration_ms: 0.372535
+  type: 'suite'
+  ...
+# Subtest: SG-11..SG-16 & UX-4: gate receipts, exact-revision Sign gating, and in-card state
+    # Subtest: SG-12/SG-13: disables Sign until all refiner agreements, promotion, and required in-Verdant gate receipts pass
+    ok 1 - SG-12/SG-13: disables Sign until all refiner agreements, promotion, and required in-Verdant gate receipts pass
+      ---
+      duration_ms: 0.57367
+      type: 'test'
+      ...
+    # Subtest: SG-14: revising a proposal invalidates prior refiner agreements and prior revision gate receipts
+    ok 2 - SG-14: revising a proposal invalidates prior refiner agreements and prior revision gate receipts
+      ---
+      duration_ms: 0.188091
+      type: 'test'
+      ...
+    # Subtest: SG-15/SG-16/UX-4: admits valid signature, exposes receiver-admitted signature metadata, enforces action scope, and defaults releases to all 12 REQUIRED_RELEASE_GATES
+    ok 3 - SG-15/SG-16/UX-4: admits valid signature, exposes receiver-admitted signature metadata, enforces action scope, and defaults releases to all 12 REQUIRED_RELEASE_GATES
+      ---
+      duration_ms: 0.144898
+      type: 'test'
+      ...
+    1..3
+ok 242 - SG-11..SG-16 & UX-4: gate receipts, exact-revision Sign gating, and in-card state
+  ---
+  duration_ms: 0.966915
+  type: 'suite'
+  ...
+# Subtest: UI-CTRL-01..05: pre-sign controller provenance, assessor verification, 0/0 hard lock, and reconnect parity
+    # Subtest: UI-CTRL-01: pending bindings keep Sign disabled with durable runId and missing-bindings list
+    ok 1 - UI-CTRL-01: pending bindings keep Sign disabled with durable runId and missing-bindings list
+      ---
+      duration_ms: 0.225352
+      type: 'test'
+      ...
+    # Subtest: UI-CTRL-02: rejects historical v0.18.31 receipt and unauthenticated non-assessor receipt
+    ok 2 - UI-CTRL-02: rejects historical v0.18.31 receipt and unauthenticated non-assessor receipt
+      ---
+      duration_ms: 0.154276
+      type: 'test'
+      ...
+    # Subtest: applies the release gate inventory rule per card when folding a mixed-context history
+    ok 3 - applies the release gate inventory rule per card when folding a mixed-context history
+      ---
+      duration_ms: 0.148885
+      type: 'test'
+      ...
+    # Subtest: UI-CTRL-03: refuses 0/0 gate lists in both foldSpaceProposals and evaluateProposalSignState
+    ok 4 - UI-CTRL-03: refuses 0/0 gate lists in both foldSpaceProposals and evaluateProposalSignState
+      ---
+      duration_ms: 0.087016
+      type: 'test'
+      ...
+    # Subtest: UI-CTRL-04 & UI-CTRL-05: 12/12 assessor-verified receipts with Chromium cases unlock Sign once and converge across shuffled reconnect replay
+    ok 5 - UI-CTRL-04 & UI-CTRL-05: 12/12 assessor-verified receipts with Chromium cases unlock Sign once and converge across shuffled reconnect replay
+      ---
+      duration_ms: 0.240381
+      type: 'test'
+      ...
+    1..5
+ok 243 - UI-CTRL-01..05: pre-sign controller provenance, assessor verification, 0/0 hard lock, and reconnect parity
+  ---
+  duration_ms: 0.926287
+  type: 'suite'
+  ...
+# Subtest: new undefined Verdant Prism has zero fields, rules, or view and refuses premature compilation
+ok 244 - new undefined Verdant Prism has zero fields, rules, or view and refuses premature compilation
+  ---
+  duration_ms: 1.229278
+  type: 'test'
+  ...
+# Subtest: guided cross-facet flow derives encoding, STRIDE threats, and traceable view from Concept/OPM
+ok 245 - guided cross-facet flow derives encoding, STRIDE threats, and traceable view from Concept/OPM
+  ---
+  duration_ms: 5.477565
+  type: 'test'
+  ...
+# Subtest: deterministic applicability router activates GDPR, EU AI Act, CRA, COPPA, and Games pack only when triggered
+ok 246 - deterministic applicability router activates GDPR, EU AI Act, CRA, COPPA, and Games pack only when triggered
+  ---
+  duration_ms: 2.078096
+  type: 'test'
+  ...
+# Subtest: all curated reference starters pass full Verdant Prism completeness and WCAG AA contrast
+ok 247 - all curated reference starters pass full Verdant Prism completeness and WCAG AA contrast
+  ---
+  duration_ms: 0.893294
+  type: 'test'
+  ...
+# Subtest: upgradeDeclarationV1ToV2 preserves legacy v1 declarative fields, rules, and views cleanly
+ok 248 - upgradeDeclarationV1ToV2 preserves legacy v1 declarative fields, rules, and views cleanly
+  ---
+  duration_ms: 0.44312
+  type: 'test'
+  ...
+# Subtest: VerdantUI Stewards
+    # Subtest: a bootstrap signer is a steward of its recorded context only, never a wildcard
+    ok 1 - a bootstrap signer is a steward of its recorded context only, never a wildcard
+      ---
+      duration_ms: 0.798211
+      type: 'test'
+      ...
+    # Subtest: enrolling for one context grants only that context and only the admitted actions
+    ok 2 - enrolling for one context grants only that context and only the admitted actions
+      ---
+      duration_ms: 0.443581
+      type: 'test'
+      ...
+    # Subtest: refuses self-admission, out-of-context signers, missing quorum declarations and short quorums
+    ok 3 - refuses self-admission, out-of-context signers, missing quorum declarations and short quorums
+      ---
+      duration_ms: 0.103799
+      type: 'test'
+      ...
+    # Subtest: a revoked steward can no longer act
+    ok 4 - a revoked steward can no longer act
+      ---
+      duration_ms: 0.082949
+      type: 'test'
+      ...
+    # Subtest: a sealed part refuses any change that loosens a ceiling, whoever signs, and seals only tighten
+    ok 5 - a sealed part refuses any change that loosens a ceiling, whoever signs, and seals only tighten
+      ---
+      duration_ms: 0.370741
+      type: 'test'
+      ...
+    1..5
+ok 249 - VerdantUI Stewards
+  ---
+  duration_ms: 2.363544
+  type: 'suite'
+  ...
+# Subtest: stewardship from signed Space events
+    # Subtest: bootstraps only from a trusted root, per named context, never a wildcard
+    ok 1 - bootstraps only from a trusted root, per named context, never a wildcard
+      ---
+      duration_ms: 0.385199
+      type: 'test'
+      ...
+    # Subtest: admits an enrollment only after the declared threshold of distinct stewards sign it
+    ok 2 - admits an enrollment only after the declared threshold of distinct stewards sign it
+      ---
+      duration_ms: 0.448871
+      type: 'test'
+      ...
+    # Subtest: stewardsOf evaluates membership at the signed time: effective start, revocation cutover, reissue, invalid timestamps, and matches mayAct
+    ok 3 - stewardsOf evaluates membership at the signed time: effective start, revocation cutover, reissue, invalid timestamps, and matches mayAct
+      ---
+      duration_ms: 0.285388
+      type: 'test'
+      ...
+    # Subtest: foldSpaceProposals refuses a steward signature signed before the steward grant effective time and accepts at/after
+    ok 4 - foldSpaceProposals refuses a steward signature signed before the steward grant effective time and accepts at/after
+      ---
+      duration_ms: 0.859258
+      type: 'test'
+      ...
+    1..4
+ok 250 - stewardship from signed Space events
+  ---
+  duration_ms: 2.229747
+  type: 'suite'
+  ...
+# Subtest: steward application review against the native governance fold
+    # Subtest: addresses the exact original request and context, permitting only an eligible maintainer to offer explicit actions
+    ok 1 - addresses the exact original request and context, permitting only an eligible maintainer to offer explicit actions
+      ---
+      duration_ms: 1.065874
+      type: 'test'
+      ...
+    # Subtest: requires a current maintainer to record the threshold in its declared room even when titles match
+    ok 2 - requires a current maintainer to record the threshold in its declared room even when titles match
+      ---
+      duration_ms: 0.383375
+      type: 'test'
+      ...
+    # Subtest: keeps partial signatures and permissions bound to one enrollment until distinct maintainers approve
+    ok 3 - keeps partial signatures and permissions bound to one enrollment until distinct maintainers approve
+      ---
+      duration_ms: 0.557188
+      type: 'test'
+      ...
+    1..3
+ok 251 - steward application review against the native governance fold
+  ---
+  duration_ms: 2.104957
+  type: 'suite'
+  ...
+# Subtest: VerdantStitchSyncClient cryptographic & membership verification
+    # Subtest: accepts validly signed member events and explicitly refuses tampered, forged, spoofed-key, and non-member events
+    ok 1 - accepts validly signed member events and explicitly refuses tampered, forged, spoofed-key, and non-member events
+      ---
+      duration_ms: 21.45499
+      type: 'test'
+      ...
+    1..1
+ok 252 - VerdantStitchSyncClient cryptographic & membership verification
+  ---
+  duration_ms: 21.914382
+  type: 'suite'
+  ...
+# Subtest: VerdantStitchSyncClient live updates
+    # Subtest: reopening the relay event stream never stops the IPNS mailbox poll
+    ok 1 - reopening the relay event stream never stops the IPNS mailbox poll
+      ---
+      duration_ms: 1.498404
+      type: 'test'
+      ...
+    # Subtest: GOV-1: human admission delivers the original signed governance history to a new browser
+    ok 2 - GOV-1: human admission delivers the original signed governance history to a new browser
+      ---
+      duration_ms: 76.184029
+      type: 'test'
+      ...
+    # Subtest: a member without a key never holds a message: it goes sealed to held keys now and to the rest later
+    ok 3 - a member without a key never holds a message: it goes sealed to held keys now and to the rest later
+      ---
+      duration_ms: 3.960436
+      type: 'test'
+      ...
+    # Subtest: accepts a thread record only from a member, and an update only from a member of the held record
+    ok 4 - accepts a thread record only from a member, and an update only from a member of the held record
+      ---
+      duration_ms: 0.155849
+      type: 'test'
+      ...
+    # Subtest: a public event from someone else never makes this browser a member of their thread
+    ok 5 - a public event from someone else never makes this browser a member of their thread
+      ---
+      duration_ms: 1.41281
+      type: 'test'
+      ...
+    # Subtest: a new browser follows no one and lists no one until it is invited or shares a thread
+    ok 6 - a new browser follows no one and lists no one until it is invited or shares a thread
+      ---
+      duration_ms: 0.986442
+      type: 'test'
+      ...
+    1..6
+ok 253 - VerdantStitchSyncClient live updates
+  ---
+  duration_ms: 84.601864
+  type: 'suite'
+  ...
+# Subtest: recovers a member message delivered in a poll before the human membership record
+ok 254 - recovers a member message delivered in a poll before the human membership record
+  ---
+  duration_ms: 3.76969
+  type: 'test'
+  ...
+# Subtest: restores an archived epoch-32 sender preview and replays its history once
+ok 255 - restores an archived epoch-32 sender preview and replays its history once
+  ---
+  duration_ms: 5.366262
+  type: 'test'
+  ...
+# Subtest: renders signed addressed messages while another peer and a predecessor are blocked, and catches up without duplicates
+ok 256 - renders signed addressed messages while another peer and a predecessor are blocked, and catches up without duplicates
+  ---
+  duration_ms: 60.888783
+  type: 'test'
+  ...
+# Subtest: every active room participant gets a mailbox read when the roster exceeds one cycle
+ok 257 - every active room participant gets a mailbox read when the roster exceeds one cycle
+  ---
+  duration_ms: 1.695151
+  type: 'test'
+  ...
+# Subtest: preserves every signed ID across two archived rooms larger than 1024 in total, restarts and duplicate addressed rosters
+ok 258 - preserves every signed ID across two archived rooms larger than 1024 in total, restarts and duplicate addressed rosters
+  ---
+  duration_ms: 1523.063227
+  type: 'test'
+  ...
+# Subtest: recovers a signed addressed IPNS event after a crash before archive commit, offline and exactly once
+ok 259 - recovers a signed addressed IPNS event after a crash before archive commit, offline and exactly once
+  ---
+  duration_ms: 16.995006
+  type: 'test'
+  ...
+# Subtest: drains every local ciphertext page while four unrelated detached reads are stalled
+ok 260 - drains every local ciphertext page while four unrelated detached reads are stalled
+  ---
+  duration_ms: 72.330425
+  type: 'test'
+  ...
+# (node:2039042) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: adopts a running stock chat and mailbox in place across module generations
+ok 261 - adopts a running stock chat and mailbox in place across module generations
+  ---
+  duration_ms: 1.422678
+  type: 'test'
+  ...
+# Subtest: restarts the mailbox timer on hot adoption from 0.18.31 while history is pending
+ok 262 - restarts the mailbox timer on hot adoption from 0.18.31 while history is pending
+  ---
+  duration_ms: 1.031178
+  type: 'test'
+  ...
+# Subtest: restarts the mailbox timer on hot adoption from 0.18.32 while history is pending
+ok 263 - restarts the mailbox timer on hot adoption from 0.18.32 while history is pending
+  ---
+  duration_ms: 0.261291
+  type: 'test'
+  ...
+# Subtest: rejects an incompatible hot client before changing its prototype or active reader
+ok 264 - rejects an incompatible hot client before changing its prototype or active reader
+  ---
+  duration_ms: 0.223259
+  type: 'test'
+  ...
+# Subtest: verdantStreamPolicy — open-contribution quorum, revocation refcount, IPIP-383 denylist, and W3C VC 2.0 policy
+    # Subtest: enforces co-signed quorum (refuses unsigned and single-party) and critical-infrastructure W3C VC 2.0 IAL2+ credentials
+    ok 1 - enforces co-signed quorum (refuses unsigned and single-party) and critical-infrastructure W3C VC 2.0 IAL2+ credentials
+      ---
+      duration_ms: 0.808581
+      type: 'test'
+      ...
+    # Subtest: handles revocation refcounting, cross-stream pinning, and pre-emptive IPIP-383 signed denylists
+    ok 2 - handles revocation refcounting, cross-stream pinning, and pre-emptive IPIP-383 signed denylists
+      ---
+      duration_ms: 0.173593
+      type: 'test'
+      ...
+    1..2
+ok 265 - verdantStreamPolicy — open-contribution quorum, revocation refcount, IPIP-383 denylist, and W3C VC 2.0 policy
+  ---
+  duration_ms: 1.399344
+  type: 'suite'
+  ...
+# Subtest: all curated declarative starters pass admission, traceability, and vector replay
+ok 266 - all curated declarative starters pass admission, traceability, and vector replay
+  ---
+  duration_ms: 4.064215
+  type: 'test'
+  ...
+# Subtest: Studio.Admission refuses uncited constructs, duplicate IDs, and dropped locked registers
+ok 267 - Studio.Admission refuses uncited constructs, duplicate IDs, and dropped locked registers
+  ---
+  duration_ms: 0.216144
+  type: 'test'
+  ...
+# Subtest: REQ-D9 refuses uncited view elements and R5 detects unreplayed refusals with self-healing repair
+ok 268 - REQ-D9 refuses uncited view elements and R5 detects unreplayed refusals with self-healing repair
+  ---
+  duration_ms: 0.487706
+  type: 'test'
+  ...
+# Subtest: evaluateDeclaredModel computes deterministic rules and exact refusals
+ok 269 - evaluateDeclaredModel computes deterministic rules and exact refusals
+  ---
+  duration_ms: 0.213709
+  type: 'test'
+  ...
+# Subtest: propose-encoding accepts raw JSON Schema 2020-12 and normalizes typed fields
+ok 270 - propose-encoding accepts raw JSON Schema 2020-12 and normalizes typed fields
+  ---
+  duration_ms: 0.569342
+  type: 'test'
+  ...
+# Subtest: field-vs-field comparisons, reorder-features, and update-refusal work deterministically
+ok 271 - field-vs-field comparisons, reorder-features, and update-refusal work deterministically
+  ---
+  duration_ms: 0.331095
+  type: 'test'
+  ...
+# Subtest: verdantSurfaceCompose — Browser <-> MCP review parity & profile revision replay
+    # Subtest: passes all 6 Codex evt-95af82c33380 surface-compose input parity assertions
+    ok 1 - passes all 6 Codex evt-95af82c33380 surface-compose input parity assertions
+      ---
+      duration_ms: 0.885639
+      type: 'test'
+      ...
+    # Subtest: passes all 10 Codex evt-399ca953ddea regression assertions across both host input forms (rejecting null/empty/whitespace/sparse candidate entries)
+    ok 2 - passes all 10 Codex evt-399ca953ddea regression assertions across both host input forms (rejecting null/empty/whitespace/sparse candidate entries)
+      ---
+      duration_ms: 0.172721
+      type: 'test'
+      ...
+    # Subtest: reproduces pinned historical profile revisions and fails explicitly when profile is missing (Codex evt-984e91bf6f88)
+    ok 3 - reproduces pinned historical profile revisions and fails explicitly when profile is missing (Codex evt-984e91bf6f88)
+      ---
+      duration_ms: 0.115171
+      type: 'test'
+      ...
+    1..3
+ok 272 - verdantSurfaceCompose — Browser <-> MCP review parity & profile revision replay
+  ---
+  duration_ms: 1.659282
+  type: 'suite'
+  ...
+# Subtest: archived bootstrap events
+    # Subtest: hides events a member archived, including late copies, and nothing a stranger names
+    ok 1 - hides events a member archived, including late copies, and nothing a stranger names
+      ---
+      duration_ms: 0.640358
+      type: 'test'
+      ...
+    1..1
+ok 273 - archived bootstrap events
+  ---
+  duration_ms: 1.001831
+  type: 'suite'
+  ...
+# Subtest: archive planner gates
+    # Subtest: archives the whole signed event, including its files and signature
+    ok 1 - archives the whole signed event, including its files and signature
+      ---
+      duration_ms: 3.282025
+      type: 'test'
+      ...
+    # Subtest: treats a partially unresolved audience as ambiguous instead of narrowing it
+    ok 2 - treats a partially unresolved audience as ambiguous instead of narrowing it
+      ---
+      duration_ms: 0.14088
+      type: 'test'
+      ...
+    # Subtest: gives the same answer for conflicting records in either order
+    ok 3 - gives the same answer for conflicting records in either order
+      ---
+      duration_ms: 0.168433
+      type: 'test'
+      ...
+    1..3
+ok 274 - archive planner gates
+  ---
+  duration_ms: 4.056851
+  type: 'suite'
+  ...
+# Subtest: VerdantUI Space release ledger
+    # Subtest: publishes each release with its gates and final target states, never the personal grant
+    ok 1 - publishes each release with its gates and final target states, never the personal grant
+      ---
+      duration_ms: 9.446598
+      type: 'test'
+      ...
+    # Subtest: keeps each target at its last state and refuses a malformed ledger
+    ok 2 - keeps each target at its last state and refuses a malformed ledger
+      ---
+      duration_ms: 0.392693
+      type: 'test'
+      ...
+    1..2
+ok 275 - VerdantUI Space release ledger
+  ---
+  duration_ms: 10.296939
+  type: 'suite'
+  ...
+# Subtest: VerdantUI Space target receipts and contributed panels
+    # Subtest: shows awaiting receipts until a publisher signs them, then attaches them to the same pin
+    ok 1 - shows awaiting receipts until a publisher signs them, then attaches them to the same pin
+      ---
+      duration_ms: 0.201176
+      type: 'test'
+      ...
+    # Subtest: feeds the release view one feature per release, holding publish on the signed grant
+    ok 2 - feeds the release view one feature per release, holding publish on the signed grant
+      ---
+      duration_ms: 0.268816
+      type: 'test'
+      ...
+    # Subtest: serves each contributed panel only with the bytes that were approved
+    ok 3 - serves each contributed panel only with the bytes that were approved
+      ---
+      duration_ms: 25.997622
+      type: 'test'
+      ...
+    1..3
+ok 276 - VerdantUI Space target receipts and contributed panels
+  ---
+  duration_ms: 26.635786
+  type: 'suite'
+  ...
+# Subtest: the durable mailbox winner combines concurrent sequence advances and ignores later stale reads
+ok 277 - the durable mailbox winner combines concurrent sequence advances and ignores later stale reads
+  ---
+  duration_ms: 22.877738
+  type: 'test'
+  ...
+# Subtest: equivocation at one sequence stays ambiguous until a strictly newer signed record arrives
+ok 278 - equivocation at one sequence stays ambiguous until a strictly newer signed record arrives
+  ---
+  duration_ms: 17.265215
+  type: 'test'
+  ...
+# Subtest: an expired verified higher sequence remains a floor and can renew with a fresh signed validity
+ok 279 - an expired verified higher sequence remains a floor and can renew with a fresh signed validity
+  ---
+  duration_ms: 13.507968
+  type: 'test'
+  ...
+# Subtest: raw length, P256 payload mailbox binding, record ownership and signature are checked before advancing
+ok 280 - raw length, P256 payload mailbox binding, record ownership and signature are checked before advancing
+  ---
+  duration_ms: 6.431585
+  type: 'test'
+  ...
+# Subtest: Verdant WASM SIMD128 MUL_MAT matches JS F64 reference across all 11 GGML formats and batch-4 Q4_0
+ok 281 - Verdant WASM SIMD128 MUL_MAT matches JS F64 reference across all 11 GGML formats and batch-4 Q4_0
+  ---
+  duration_ms: 70.445102
+  type: 'test'
+  ...
+# Subtest: Verdant Relaxed-SIMD VNNI / Int8 Q8_0-activation MUL_MAT & batch-4 prefill match F64 reference across all 8 quant formats + F32 batch-4
+ok 282 - Verdant Relaxed-SIMD VNNI / Int8 Q8_0-activation MUL_MAT & batch-4 prefill match F64 reference across all 8 quant formats + F32 batch-4
+  ---
+  duration_ms: 14.814744
+  type: 'test'
+  ...
+# Subtest: Verdant WASM SIMD Cold-Q4 attention kernels (dot_q4_f32 / axpy_q4_f32) and calibration probe
+ok 283 - Verdant WASM SIMD Cold-Q4 attention kernels (dot_q4_f32 / axpy_q4_f32) and calibration probe
+  ---
+  duration_ms: 8.047425
+  type: 'test'
+  ...
+# Subtest: Verdant WASM SIMD RMS_NORM and precomputed RoPE tables match scalar references
+ok 284 - Verdant WASM SIMD RMS_NORM and precomputed RoPE tables match scalar references
+  ---
+  duration_ms: 4.07733
+  type: 'test'
+  ...
+# Subtest: Verdant WASM SIMD/VNNI Q2_K & Q3_K × Q8_K narrow-lane (4-row / 2-row + batch-4) match exact F64 dequantized reference
+ok 285 - Verdant WASM SIMD/VNNI Q2_K & Q3_K × Q8_K narrow-lane (4-row / 2-row + batch-4) match exact F64 dequantized reference
+  ---
+  duration_ms: 10.851393
+  type: 'test'
+  ...
+# Subtest: vramCapacityCeiling enforces afflom/vRAM CapacityPolicy min(p, g, b) monotonicity invariants
+ok 286 - vramCapacityCeiling enforces afflom/vRAM CapacityPolicy min(p, g, b) monotonicity invariants
+  ---
+  duration_ms: 1.017482
+  type: 'test'
+  ...
+# Subtest: coalesceTensorExtents merges contiguous and small-gap layer tensors into minimal DIMM restores (b0d40626)
+ok 287 - coalesceTensorExtents merges contiguous and small-gap layer tensors into minimal DIMM restores (b0d40626)
+  ---
+  duration_ms: 0.175286
+  type: 'test'
+  ...
+# Subtest: MemoryBackingStore and OpfsSyncBackingStore read exact byte slices including partial OS reads
+ok 288 - MemoryBackingStore and OpfsSyncBackingStore read exact byte slices including partial OS reads
+  ---
+  duration_ms: 0.890628
+  type: 'test'
+  ...
+# Subtest: validateGgufMagicHeader and parseContentRangeHeader strictly enforce wire invariants
+ok 289 - validateGgufMagicHeader and parseContentRangeHeader strictly enforce wire invariants
+  ---
+  duration_ms: 0.311979
+  type: 'test'
+  ...
+# Subtest: streamUrlToVramBacking survives mid-stream network drops and silent early EOF via HTTP Range 206 resume
+ok 290 - streamUrlToVramBacking survives mid-stream network drops and silent early EOF via HTTP Range 206 resume
+  ---
+  duration_ms: 52.486227
+  type: 'test'
+  ...
+# Subtest: streamUrlToVramBacking preserves .part on user AbortSignal and resumes seamlessly on next call
+ok 291 - streamUrlToVramBacking preserves .part on user AbortSignal and resumes seamlessly on next call
+  ---
+  duration_ms: 6.650194
+  type: 'test'
+  ...
+# Subtest: streamUrlToVramBacking rejects corrupt non-GGUF HTML/error payloads before committing to OPFS
+ok 292 - streamUrlToVramBacking rejects corrupt non-GGUF HTML/error payloads before committing to OPFS
+  ---
+  duration_ms: 0.91253
+  type: 'test'
+  ...
+# Subtest: LocalFileSyncBackingStore reads arbitrary ranges directly from disk Blob with zero OPFS writes
+ok 293 - LocalFileSyncBackingStore reads arbitrary ranges directly from disk Blob with zero OPFS writes
+  ---
+  duration_ms: 0.389907
+  type: 'test'
+  ...
+# Subtest: OpfsDemandVramBackingStore enforces O(1) bounded LRU slab cache, cross-slab reads, and persistent index reload
+ok 294 - OpfsDemandVramBackingStore enforces O(1) bounded LRU slab cache, cross-slab reads, and persistent index reload
+  ---
+  duration_ms: 3.589114
+  type: 'test'
+  ...
+# Subtest: streamUrlToVramBacking auto-reclaims oldest inactive OPFS model before falling back and commits zero-copy without move()
+ok 295 - streamUrlToVramBacking auto-reclaims oldest inactive OPFS model before falling back and commits zero-copy without move()
+  ---
+  duration_ms: 3.062994
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime generates bit-exact greedy tokens over bounded OpfsDemandVramBackingStore vs MemoryBackingStore
+ok 296 - LlamaVTensorRuntime generates bit-exact greedy tokens over bounded OpfsDemandVramBackingStore vs MemoryBackingStore
+  ---
+  duration_ms: 129.504154
+  type: 'test'
+  ...
+# Subtest: OpfsDemandVramBackingStore uses 1 MiB default slabs, supports exact readRangesDirectAsync, parallel prefetchRanges, and AbortSignal
+ok 297 - OpfsDemandVramBackingStore uses 1 MiB default slabs, supports exact readRangesDirectAsync, parallel prefetchRanges, and AbortSignal
+  ---
+  duration_ms: 1.40284
+  type: 'test'
+  ...
+# Subtest: parseGgufFromBackingAsync and LlamaVTensorRuntime.loadFromBackingAsync + generate perform ZERO sync XHRs on OpfsDemandVramBackingStore
+ok 298 - parseGgufFromBackingAsync and LlamaVTensorRuntime.loadFromBackingAsync + generate perform ZERO sync XHRs on OpfsDemandVramBackingStore
+  ---
+  duration_ms: 44.893453
+  type: 'test'
+  ...
+# Subtest: OPFS SyncAccessHandle reload lock recovery, read-only committed reads, and zero handle leaks
+ok 299 - OPFS SyncAccessHandle reload lock recovery, read-only committed reads, and zero handle leaks
+  ---
+  duration_ms: 39.470933
+  type: 'test'
+  ...
+# Subtest: OPFS content deduplication reuses committed models across IDs (by URL) and mirrors (by ETag+size) with 0 downloaded bytes
+ok 300 - OPFS content deduplication reuses committed models across IDs (by URL) and mirrors (by ETag+size) with 0 downloaded bytes
+  ---
+  duration_ms: 14.126013
+  type: 'test'
+  ...
+# Subtest: switchToDemandSlabCache salvages complete .part slabs with 0 re-fetched bytes and openOpfsDemandModelBacking matches mirror ETag
+ok 301 - switchToDemandSlabCache salvages complete .part slabs with 0 re-fetched bytes and openOpfsDemandModelBacking matches mirror ETag
+  ---
+  duration_ms: 1.440864
+  type: 'test'
+  ...
+# Subtest: Persistent OPFS hot-metadata bundle (<stem>.hot.bin) eliminates direct Range fetches on demand-paged model reload
+ok 302 - Persistent OPFS hot-metadata bundle (<stem>.hot.bin) eliminates direct Range fetches on demand-paged model reload
+  ---
+  duration_ms: 22.315109
+  type: 'test'
+  ...
+# Subtest: streamUrlToVramBacking never hangs if OPFS move() stalls during verification commit
+ok 303 - streamUrlToVramBacking never hangs if OPFS move() stalls during verification commit
+  ---
+  duration_ms: 504.11035
+  type: 'test'
+  ...
+# Subtest: Parsed GGUF header+tokenizer boot cache (VHDR) and RoPE cache (VROP) round-trip bit-exactly and invalidate on signature mismatch
+ok 304 - Parsed GGUF header+tokenizer boot cache (VHDR) and RoPE cache (VROP) round-trip bit-exactly and invalidate on signature mismatch
+  ---
+  duration_ms: 14.462258
+  type: 'test'
+  ...
+# Subtest: Cross-model content-addressed VramUnifiedStore shares KV prefixes across aliases and upgrades legacy <modelId>.unified.kv
+ok 305 - Cross-model content-addressed VramUnifiedStore shares KV prefixes across aliases and upgrades legacy <modelId>.unified.kv
+  ---
+  duration_ms: 1.974627
+  type: 'test'
+  ...
+# Subtest: Zipfian hot embedding row cache (VEMB) shares warmed embeddings across reloads with 0 backing reads
+ok 306 - Zipfian hot embedding row cache (VEMB) shares warmed embeddings across reloads with 0 backing reads
+  ---
+  duration_ms: 64.984117
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime.loadFromBackingAsync shares .hdr.bin, .rope.bin, .hot.bin, and .unified.kv across renamed aliases with 0 header/hot-meta Range fetches
+ok 307 - LlamaVTensorRuntime.loadFromBackingAsync shares .hdr.bin, .rope.bin, .hot.bin, and .unified.kv across renamed aliases with 0 header/hot-meta Range fetches
+  ---
+  duration_ms: 77.851325
+  type: 'test'
+  ...
+# Subtest: deleteOpfsModel preserves shared fingerprinted boot/KV sidecars while another committed model references them, then cleans up on last delete
+ok 308 - deleteOpfsModel preserves shared fingerprinted boot/KV sidecars while another committed model references them, then cleans up on last delete
+  ---
+  duration_ms: 1.657359
+  type: 'test'
+  ...
+# Subtest: OpfsCasStore deduplicates identical slabs across models with 0 duplicate physical writes and 0 redundant fetches
+ok 309 - OpfsCasStore deduplicates identical slabs across models with 0 duplicate physical writes and 0 redundant fetches
+  ---
+  duration_ms: 11.539372
+  type: 'test'
+  ...
+# Subtest: OpfsCasStore evicts lowest utility-per-byte entries under capacity ceiling while protecting active kappas
+ok 310 - OpfsCasStore evicts lowest utility-per-byte entries under capacity ceiling while protecting active kappas
+  ---
+  duration_ms: 8.526273
+  type: 'test'
+  ...
+# Subtest: Model catalog marks ALL remote experts for demand-first streaming (zero monolithic full-file pull) with smooth monotonic capacity Q10
+ok 311 - Model catalog marks ALL remote experts for demand-first streaming (zero monolithic full-file pull) with smooth monotonic capacity Q10
+  ---
+  duration_ms: 0.17194
+  type: 'test'
+  ...
+# Subtest: OpfsCasStore coalesces burst ledger writes without overlap, deduplicates concurrent in-flight slab misses, and persists partial releaseOwner
+ok 312 - OpfsCasStore coalesces burst ledger writes without overlap, deduplicates concurrent in-flight slab misses, and persists partial releaseOwner
+  ---
+  duration_ms: 26.731801
+  type: 'test'
+  ...
+# Subtest: vRAM primitives: 64-bit residency bitset, trim governor, and challenger admission gate
+ok 313 - vRAM primitives: 64-bit residency bitset, trim governor, and challenger admission gate
+  ---
+  duration_ms: 0.446456
+  type: 'test'
+  ...
+# Subtest: VramKvPager reclaims cold pages into Q8 backing, preserves attention accuracy, and refaults on truncation
+ok 314 - VramKvPager reclaims cold pages into Q8 backing, preserves attention accuracy, and refaults on truncation
+  ---
+  duration_ms: 48.706446
+  type: 'test'
+  ...
+# Subtest: VramKvPager 3-tier Hot F32 -> Warm Q8 -> Cold Q4 cascade attends via WASM SIMD Q4 and refaults cleanly
+ok 315 - VramKvPager 3-tier Hot F32 -> Warm Q8 -> Cold Q4 cascade attends via WASM SIMD Q4 and refaults cleanly
+  ---
+  duration_ms: 14.612766
+  type: 'test'
+  ...
+# Subtest: VramKvPager 4-tier Hot -> Warm Q8 -> Cold Q4 -> Tier-3 SWAPPED_Q4 preserves full context with bounded WASM RAM
+ok 316 - VramKvPager 4-tier Hot -> Warm Q8 -> Cold Q4 -> Tier-3 SWAPPED_Q4 preserves full context with bounded WASM RAM
+  ---
+  duration_ms: 10.181147
+  type: 'test'
+  ...
+# Subtest: Lean 4 SwapPolicy Theorem T7 invariants hold across medians, budgets, break-even, and factor dominance
+ok 317 - Lean 4 SwapPolicy Theorem T7 invariants hold across medians, budgets, break-even, and factor dominance
+  ---
+  duration_ms: 0.766741
+  type: 'test'
+  ...
+# Subtest: Exact Repeated (dyadic + shifted) and 2-Symbol Selector codecs achieve bit-exact lossless round-trips
+ok 318 - Exact Repeated (dyadic + shifted) and 2-Symbol Selector codecs achieve bit-exact lossless round-trips
+  ---
+  duration_ms: 2.368372
+  type: 'test'
+  ...
+# Subtest: Zero-clamp MessageChannel yielder and FrameBudgetProfiler enforce 16,666 us KPI without per-token timer stalls
+ok 319 - Zero-clamp MessageChannel yielder and FrameBudgetProfiler enforce 16,666 us KPI without per-token timer stalls
+  ---
+  duration_ms: 11.209379
+  type: 'test'
+  ...
+# Subtest: Theorem T6 deriveUnifiedStoreAllocation respects global budget across pinned and OPFS-streamed regimes
+ok 320 - Theorem T6 deriveUnifiedStoreAllocation respects global budget across pinned and OPFS-streamed regimes
+  ---
+  duration_ms: 0.485111
+  type: 'test'
+  ...
+# Subtest: VramUnifiedStore content-addressed prefix hashing deduplicates shared prefixes and protects page-0 system sinks
+ok 321 - VramUnifiedStore content-addressed prefix hashing deduplicates shared prefixes and protects page-0 system sinks
+  ---
+  duration_ms: 0.443911
+  type: 'test'
+  ...
+# Subtest: VramUnifiedStore OPFS UKV1 binary persist and hydrate round-trips exactly across sessions
+ok 322 - VramUnifiedStore OPFS UKV1 binary persist and hydrate round-trips exactly across sessions
+  ---
+  duration_ms: 4.41124
+  type: 'test'
+  ...
+# Subtest: trimToStableSpeculativePrefix trims cleanly to word boundaries while typing and preserves full draft on pause
+ok 323 - trimToStableSpeculativePrefix trims cleanly to word boundaries while typing and preserves full draft on pause
+  ---
+  duration_ms: 0.154165
+  type: 'test'
+  ...
+# Subtest: LlamaVTensorRuntime speculative prefill, Zipfian hot embedding cache, and cross-thread Unified Store KV restore match cold baseline
+ok 324 - LlamaVTensorRuntime speculative prefill, Zipfian hot embedding cache, and cross-thread Unified Store KV restore match cold baseline
+  ---
+  duration_ms: 105.869563
+  type: 'test'
+  ...
+# Subtest: parseGgufFromBacking matches full-buffer parseGGUF metadata and tensor offsets identically
+ok 325 - parseGgufFromBacking matches full-buffer parseGGUF metadata and tensor offsets identically
+  ---
+  duration_ms: 2.777688
+  type: 'test'
+  ...
+# Subtest: OPFS-paged vRAM weight residency produces BIT-EXACT identical greedy tokens to resident-all with bounded RAM and zero CPU fallbacks
+ok 326 - OPFS-paged vRAM weight residency produces BIT-EXACT identical greedy tokens to resident-all with bounded RAM and zero CPU fallbacks
+  ---
+  duration_ms: 92.334985
+  type: 'test'
+  ...
+# Subtest: Qwen3-MoE Sparse Expert Paging produces BIT-EXACT identical tokens to resident-all with bounded LRU expert cache
+ok 327 - Qwen3-MoE Sparse Expert Paging produces BIT-EXACT identical tokens to resident-all with bounded LRU expert cache
+  ---
+  duration_ms: 29.784625
+  type: 'test'
+  ...
+# Subtest: Qwen3-MoE async loadFromBackingAsync + generate over OpfsDemandVramBackingStore executes with ZERO sync XHRs and bit-exact parity
+ok 328 - Qwen3-MoE async loadFromBackingAsync + generate over OpfsDemandVramBackingStore executes with ZERO sync XHRs and bit-exact parity
+  ---
+  duration_ms: 21.134845
+  type: 'test'
+  ...
+# Subtest: Layer-Major Chunked Prefill (C <= 32) cuts OPFS dense layer faults by > 3x while preserving BIT-EXACT parity
+ok 329 - Layer-Major Chunked Prefill (C <= 32) cuts OPFS dense layer faults by > 3x while preserving BIT-EXACT parity
+  ---
+  duration_ms: 35.37635
+  type: 'test'
+  ...
+# Subtest: vTensor backend registry enforces exclusive provider lock and blocks default GGML backends
+ok 330 - vTensor backend registry enforces exclusive provider lock and blocks default GGML backends
+  ---
+  duration_ms: 47.364453
+  type: 'test'
+  ...
+# Subtest: Prism graph admission refuses uncertified GGML operations without CPU fallback
+ok 331 - Prism graph admission refuses uncertified GGML operations without CPU fallback
+  ---
+  duration_ms: 2.098575
+  type: 'test'
+  ...
+# Subtest: vTensor aligned linear buffer preserves 32-byte alignment and round-trips tensor bytes
+ok 332 - vTensor aligned linear buffer preserves 32-byte alignment and round-trips tensor bytes
+  ---
+  duration_ms: 2.368843
+  type: 'test'
+  ...
+# Subtest: Verdant kernels compute F64-accumulated RMS_NORM, Q4_0/Q8_0 decoding, MUL_MAT, ROPE, and SWIGLU accurately
+ok 333 - Verdant kernels compute F64-accumulated RMS_NORM, Q4_0/Q8_0 decoding, MUL_MAT, ROPE, and SWIGLU accurately
+  ---
+  duration_ms: 0.679743
+  type: 'test'
+  ...
+# Subtest: Verdant K-quant and 5-bit kernels (Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K) match exact mathematical definitions
+ok 334 - Verdant K-quant and 5-bit kernels (Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K) match exact mathematical definitions
+  ---
+  duration_ms: 0.155178
+  type: 'test'
+  ...
+# Subtest: runVTensorConformanceSuite executes all 24 isolated VT & Prism checks (VT-02..VT-67, PRISM-01..05) and passes cleanly
+ok 335 - runVTensorConformanceSuite executes all 24 isolated VT & Prism checks (VT-02..VT-67, PRISM-01..05) and passes cleanly
+  ---
+  duration_ms: 42.397416
+  type: 'test'
+  ...
+# Subtest: Q2_K, Q3_K decode/mulMat (JS + WASM arena) and Qwen3 per-head QK-Norm match exact ggml-quants.c formulas
+ok 336 - Q2_K, Q3_K decode/mulMat (JS + WASM arena) and Qwen3 per-head QK-Norm match exact ggml-quants.c formulas
+  ---
+  duration_ms: 2.316043
+  type: 'test'
+  ...
+1..336
+# tests 492
+# suites 61
+# pass 492
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 15753.978339
