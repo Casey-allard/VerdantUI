@@ -52,6 +52,10 @@ export const roomWorkerId = (owner: string, room: string, epoch: number, sender:
   workerPrefix(owner, room) + blake3Digest(canonicalJson([epoch, sender])).slice(7);
 const setting = (owner: string, room: string) =>
   'verdant-room-push/v1/' + encodeURIComponent(owner) + '/' + encodeURIComponent(room);
+const peerSetting = (c: RoomContext, peer: string) =>
+  setting(c.identity.prismId, c.thread.id) + '/' + c.thread.mlsEpoch + '/' + encodeURIComponent(peer);
+const expiredEndpoint = (scope: string, endpoint: string) =>
+  scope + '/expired/' + blake3Digest(new URL(endpoint).href);
 const describe = (e: unknown) => (e instanceof Error ? e.message : 'Push setup failed');
 const order = (a: StitchThreadEvent, b: StitchThreadEvent) =>
   a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
@@ -215,7 +219,7 @@ export class BrowserRoomPush {
     )
       return null;
     const route = await (await this.store(c)).current(peer);
-    if (!route) return null;
+    if (!route || localStorage.getItem(expiredEndpoint(peerSetting(c, peer), route.endpoint))) return null;
     // A newly signed key rotation invalidates the old route even during reconciliation.
     const events = c.events
       .filter(
@@ -256,12 +260,12 @@ export class BrowserRoomPush {
     const c = this.host.room(id);
     if (!c || !this.enabled(c) || !original.roomOfferId) return;
     const store = await this.store(c);
-    if ((await store.current(peer))?.roomOfferId !== original.roomOfferId) return;
-    localStorage.setItem(
-      setting(c.identity.prismId, id) + '/' + c.thread.mlsEpoch + '/' + encodeURIComponent(peer) + '/gone',
-      original.roomOfferId,
-    );
-    await store.revoke(peer, original);
+    const key = peerSetting(c, peer);
+    const current = await store.current(peer);
+    localStorage.setItem(expiredEndpoint(key, original.endpoint), '1');
+    if (!current || current.endpoint !== original.endpoint || !current.roomOfferId) return;
+    localStorage.setItem(key + '/gone', current.roomOfferId);
+    await store.revoke(peer, current);
     void this.schedule(id);
   }
   schedule(id: string): Promise<void> {
@@ -392,16 +396,23 @@ export class BrowserRoomPush {
             o.offer.senderVapidPublicKey === claimed.senderVapidPublicKey &&
             (o.offer.requestReciprocal || (myLast && o.offer.inReplyTo === myLast.event.id)),
         );
-        const recordKey = key + '/' + epoch + '/' + encodeURIComponent(peer);
+        const recordKey = peerSetting(c, peer);
         const gone = localStorage.getItem(recordKey + '/gone');
-        const last = theirs.at(-1),
-          stored = await routes.current(peer);
+        const last = theirs.at(-1);
+        let stored = await routes.current(peer);
         const peerKeysDigest = blake3Digest(
           canonicalJson([claimed.hpkePublicKey, claimed.senderVapidPublicKey]),
         );
-        if (stored && stored.roomPeerKeysDigest !== peerKeysDigest) await routes.revoke(peer, stored);
-        const stale = Boolean(last && gone === last.event.id);
-        if (!stale && last?.offer && stored?.roomOfferId !== last.event.id) {
+        if (
+          stored &&
+          (stored.roomPeerKeysDigest !== peerKeysDigest ||
+            localStorage.getItem(expiredEndpoint(recordKey, stored.endpoint)))
+        ) {
+          await routes.revoke(peer, stored);
+          stored = null;
+        }
+        let expired = Boolean(last && gone === last.event.id);
+        if (!expired && last?.offer && stored?.roomOfferId !== last.event.id) {
           const route = await openAndEnrollPeerPushOffer({
             recipientPrismId: peer,
             offer: last.offer.offer,
@@ -416,11 +427,17 @@ export class BrowserRoomPush {
                   !/^[A-Za-z0-9_-]{22}$/.test(sub.keys.auth)
                 )
                   throw Error('Invalid peer Web Push subscription');
-                await routes.register({
+                if (localStorage.getItem(expiredEndpoint(recordKey, sub.endpoint))) {
+                  expired = true;
+                  return;
+                }
+                const accepted = {
                   ...sub,
                   roomOfferId: last.event.id,
                   roomPeerKeysDigest: peerKeysDigest,
-                });
+                };
+                await routes.register(accepted);
+                stored = accepted;
               },
             },
           }).catch(() => {
@@ -429,10 +446,16 @@ export class BrowserRoomPush {
           if (!route) throw Error('Could not authenticate the peer subscription');
         }
         this.assertPeer(c, peer);
+        const stale = Boolean(gone && !stored);
         const request = theirs
           .slice()
           .reverse()
-          .find((o) => o.offer?.requestReciprocal);
+          .find(
+            (o) =>
+              o.offer?.requestReciprocal &&
+              !(expired && o.event.id === last?.event.id) &&
+              (!myLast?.offer?.renewFor || order(o.event, myLast.event) > 0),
+          );
         const prevRenewal = localStorage.getItem(recordKey + '/renewed');
         const renew =
           !!request?.offer?.renewFor &&
@@ -480,7 +503,7 @@ export class BrowserRoomPush {
           member: peer,
           status: stale
             ? 'Expired peer route · renewal requested'
-            : last
+            : stored
               ? 'Peer route received · browser offer recorded'
               : 'Browser offer recorded · waiting for peer',
         });

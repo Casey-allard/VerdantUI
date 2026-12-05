@@ -6,7 +6,7 @@ The current room roster and epoch govern each delivery. Both sides verify the si
 
 ## Run a text responder
 
-Use Node 22.13+ and the operator's existing joined helper and fixed stdio shim. Install the room-chat launcher from a reviewed build and run it under the same local account and environment as that shim. Configure the human participants whose new messages may trigger a model turn. Each prompt includes recent admitted conversation from that room. Choose a model or responder appropriate for the conversation's privacy. The default calls the locally signed-in Codex CLI. The optional responder command receives one JSON prompt on stdin and returns plain text on stdout. Run only an operator-selected command.
+Use Node 22.13+ and the operator's existing joined helper and fixed stdio shim. Install the room-chat launcher from a reviewed build and run it under the same local account and environment as that shim. Configure the human participants whose new messages may trigger a model turn. Each prompt includes recent admitted conversation for its room epoch. An epoch or membership change invalidates an in-flight automatic reply. Choose a model or responder appropriate for the conversation's privacy. The default calls the locally signed-in Codex CLI. The optional responder command receives one JSON prompt on stdin and returns plain text on stdout. Run only an operator-selected command.
 
 ```json
 {

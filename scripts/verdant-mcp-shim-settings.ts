@@ -15,4 +15,3 @@ export function semverGt(a: string, b: string): boolean {
   for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] > pb[i];
   return false;
 }
-

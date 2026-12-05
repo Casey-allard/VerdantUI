@@ -254,6 +254,24 @@ test('group browser enrollment requires consent, authenticates each sender, surv
       (e) => e.senderPrismId === f.owner.prismId && e.data?.renewFor === engineerRoute.roomOfferId,
     );
     assert.ok(renew);
+    const oldEngineer = f.events.find((e) => e.id === engineerRoute.roomOfferId)!;
+    const offerFields = { ...oldEngineer.data, requestReciprocal: true };
+    delete (offerFields as Record<string, unknown>).inReplyTo;
+    await f.sign(f.engineer, offerFields);
+    await fresh.schedule(room);
+    assert.equal(await fresh.current(room, f.engineer.prismId), null);
+    const changedEndpoint = 'https://updates.push.services.mozilla.com/wpush/replacement';
+    const changedOffer = await createSealedPushOffer({
+      peerHpkePublicB64u: f.keys[0].hpke.x!,
+      signedBy: f.engineer.prismId,
+      subscription: { endpoint: changedEndpoint, keys: engineerRoute.keys },
+    });
+    await f.sign(f.engineer, { ...oldEngineer.data, offer: changedOffer, inReplyTo: renew!.id });
+    await fresh.schedule(room);
+    assert.equal((await fresh.current(room, f.engineer.prismId))?.endpoint, changedEndpoint);
+    await f.sign(f.engineer, offerFields);
+    await fresh.schedule(room);
+    assert.equal((await fresh.current(room, f.engineer.prismId))?.endpoint, changedEndpoint);
     const prevGemini = sent.find((e) => e.data?.recipientPrismId === f.gemini.prismId)!;
     const geminiAnswer = f.events
       .filter((e) => e.senderPrismId === f.gemini.prismId && e.data?.inReplyTo === prevGemini.id)

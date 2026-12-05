@@ -1584,3 +1584,34 @@ describe('Verdant Browserless MCP Server (GitHub Identity Stream, Universal Thre
     }
   });
 });
+
+it('binds conditional text replies to the epoch and exact audience through generation, signing, sealing and retry', async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'verdant-reply-audience-'));
+  const {roomReplyBinding}=await import('../../scripts/verdant-room-chat-binding');
+  try{
+    const rt=new VerdantMcpRuntime({cwd:dir,dataDir:dir,custodyDir:join(dir,'custody'),followedMailboxes:[],fetchImpl:async()=>new Response('',{status:503})});
+    const room=await rt.createThread({title:'Bound room',cardinality:'self'});
+    const binding=roomReplyBinding(room),path=join(dir,'threads',room.id+'.json');
+    const req={threadId:room.id,kind:'message' as const,body:'Private reply',expectedRoomBinding:binding,data:{replyToEventId:'original'}};
+    const advanced={...room,mlsEpoch:room.mlsEpoch+1};
+    writeFileSync(path,JSON.stringify(advanced));
+    await assert.rejects(rt.sendThreadEvent(req),/ERR_ROOM_REPLY_AUDIENCE_CHANGED/);
+    const expanded={...room,participants:[...room.participants,{prismId:'prism:new',kind:'human'}]};
+    writeFileSync(path,JSON.stringify(expanded));
+    await assert.rejects(rt.sendThreadEvent(req),/ERR_ROOM_REPLY_AUDIENCE_CHANGED/);
+    const published:any[]=[];
+    const adapter=(rt as any).getStudioAdapter();
+    const original=adapter.sealChatForParticipants.bind(adapter);
+    adapter.sealChatForParticipants=async(args:any)=>{const result=await original(args);writeFileSync(path,JSON.stringify(expanded));return result;};
+    writeFileSync(path,JSON.stringify(room));
+    (rt as any).publishRelayPayloadToPublicIpns=async(...args:unknown[])=>{published.push(args);return {ok:true,sequence:1};};
+    await assert.rejects(rt.sendThreadEvent(req),/ERR_ROOM_REPLY_AUDIENCE_CHANGED/);
+    assert.deepEqual(published,[]);
+    const signed=(rt as any).readThreadEvents(room.id).at(-1);
+    assert.equal(signed.data.replyRoomBinding,binding);
+    const inner={type:'verdant/thread-event/1',event:signed};
+    let held:any; (rt as any).upsertOutboxEntry=(entry:any)=>{held=entry;};
+    const retry=await (rt as any).publishThreadPayloadSealed(await rt.ensureInitialized(),room.id,inner,{needsReview:false,originalAudience:room.participants.map(p=>p.prismId)});
+    assert.equal(retry.state,'held');assert.equal(held.needsReview,true);assert.deepEqual(published,[]);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

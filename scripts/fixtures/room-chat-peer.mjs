@@ -1,5 +1,5 @@
 // Test peer over real newline-delimited stdio. Its archive survives a lost send receipt.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 
@@ -16,6 +16,7 @@ const basic = {id:room, mlsEpoch:7, participants:[
 ]};
 const event = (id, senderPrismId, senderKind, body, mlsEpoch=7) => ({id,threadId:room,kind:'message',senderPrismId,senderKind,body,mlsEpoch});
 let seenEpoch=basic.mlsEpoch;
+if (existsSync(join(dir,'delayed'))) watch(join(dir,'archive.json'),{persistent:false},()=>notify());
 for await (const line of createInterface({input:process.stdin})) {
   const {id,method,params} = JSON.parse(line);
   if (id === undefined) continue;
