@@ -1,0 +1,110 @@
+[
+  {
+    "gate": "prism:build",
+    "command": "npm run prism:build",
+    "start": "2026-12-05T02:09:29.936969+00:00",
+    "ms": 304,
+    "ok": true,
+    "exit": 0,
+    "sha256": "611380fa6f57589f2cc7135422bd6128f1283ac4404ba1d57e07c80942a4d3fe"
+  },
+  {
+    "gate": "prism:check",
+    "command": "npm run prism:check",
+    "start": "2026-12-05T02:09:30.241546+00:00",
+    "ms": 326,
+    "ok": true,
+    "exit": 0,
+    "sha256": "8d8a91b64d976c17d0af208b7cc7b8758b6f3103ba786694ff58513fa0c84a7e"
+  },
+  {
+    "gate": "prism:vectors",
+    "command": "npm run prism:vectors",
+    "start": "2026-12-05T02:09:30.567939+00:00",
+    "ms": 266,
+    "ok": true,
+    "exit": 0,
+    "sha256": "f1bb10f625acd33fd1ff8d136bf90db6d011fa2d63e9c744d2b3215f1ffe5bb5"
+  },
+  {
+    "gate": "eval:surface",
+    "command": "npm run eval:surface",
+    "start": "2026-12-05T02:09:30.834688+00:00",
+    "ms": 528,
+    "ok": true,
+    "exit": 0,
+    "sha256": "e201c504899a87b63d1e718acdaa9a71f752536bdbe13b35fb96bc5de1524598"
+  },
+  {
+    "gate": "eval:facets",
+    "command": "npm run eval:facets",
+    "start": "2026-12-05T02:09:31.362683+00:00",
+    "ms": 776,
+    "ok": true,
+    "exit": 0,
+    "sha256": "14180f50688349128f6318d68a63a12b9f7e9657e886a000799ec5da094a5f74"
+  },
+  {
+    "gate": "ratchet",
+    "command": "npm run ratchet",
+    "start": "2026-12-05T02:09:32.139622+00:00",
+    "ms": 915,
+    "ok": true,
+    "exit": 0,
+    "sha256": "afd02a4d625356eec953f7da34ca49aabc4ab7f9caf28adc960b8c8b42ece45b"
+  },
+  {
+    "gate": "studio:check",
+    "command": "npm run studio:check",
+    "start": "2026-12-05T02:09:33.055584+00:00",
+    "ms": 261,
+    "ok": true,
+    "exit": 0,
+    "sha256": "a6e740259fa5ff751af5c8b2fd818f8b834d92e76538bd8c61d3d9be004acee2"
+  },
+  {
+    "gate": "lint",
+    "command": "npm run lint",
+    "start": "2026-12-05T02:09:33.317411+00:00",
+    "ms": 994,
+    "ok": true,
+    "exit": 0,
+    "sha256": "33941b7da4f39368974c8692d2f4172d940c578a15b931c70904de7c23117a20"
+  },
+  {
+    "gate": "test",
+    "command": "npm test",
+    "start": "2026-12-05T02:09:34.311796+00:00",
+    "ms": 14081,
+    "ok": true,
+    "exit": 0,
+    "sha256": "c665f19f6fe45c7216e87f2c744533f8543b467c8314fc216ff4a3e98b909254"
+  },
+  {
+    "gate": "send-receive-liveness",
+    "command": "npm run test:send-liveness",
+    "start": "2026-12-05T02:09:48.393557+00:00",
+    "ms": 470,
+    "ok": true,
+    "exit": 0,
+    "sha256": "22bd184e32555f855d082d6295058c466ca3052df406fd8d6b56cf133a04b555"
+  },
+  {
+    "gate": "test:bench",
+    "command": "npm run test:bench",
+    "start": "2026-12-05T02:09:48.864390+00:00",
+    "ms": 1201,
+    "ok": false,
+    "exit": 1,
+    "sha256": "d5fd703e33f0772fc9ed256fefdee6c801bf2d0abb5d831736aa1f4b9b7a3e6a"
+  },
+  {
+    "gate": "build:pages",
+    "command": "npm run build:pages",
+    "start": "2026-12-05T02:09:50.065510+00:00",
+    "ms": 4661,
+    "ok": true,
+    "exit": 0,
+    "sha256": "97860775bf12edbab7e31ac204b1426e58219653ad64b21e6bedaeb748b0c67c"
+  }
+]

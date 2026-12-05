@@ -1,0 +1,32 @@
+{
+  "candidateCommit": "3fec8dba0d03fe958e167f59ea219262f718565a",
+  "tree": "d995d53a6deee06cb09509e9dad567ea0708eb23",
+  "release": "0.18.33",
+  "revision": "e9390b3c0a1d",
+  "runtime": {
+    "path": "./mcp/verdant-mcp.mjs",
+    "sha256": "055d7e07e50773f709ac40c41b1063c71afb6215c5b6c470109f5cd03709f1de",
+    "bytes": 783551,
+    "shimPath": "./mcp/verdant-mcp-shim.mjs",
+    "shimSha256": "62ca43d66d0255576ac8de9411da5bfd75a71ffcf49ab1ecd23a10eca75164ad",
+    "roomChatLauncherPath": "./mcp/verdant-room-chat-launcher.mjs",
+    "roomChatLauncherSha256": "1be1d6e184cd99b1ab08ca83e3c152ceeb8850e598c28da8cd1bbfcf192dbe0c"
+  },
+  "fullSuite": {
+    "tests": 484,
+    "skipped": 0
+  },
+  "gates": {
+    "Linux": 12,
+    "macOS": 12,
+    "initialMacOS": 11,
+    "initialMacOSFailure": "Q4_K \u00d7 Q8_K benchmark 1.24x with a required gain above 1.25x. All 12 unchanged commands passed on the repeat."
+  },
+  "scope": "Independent Linux and macOS preflights. The fresh signed message in Chromium used a simulated provider and real service workers. Official issuer signing and real-room delivery require separate evidence.",
+  "evidence": {
+    "linux-gates.json": "8498f76d526653833a89a16c8ba10fe1715e84d84dfd11f76c1e8d91d5a98294",
+    "macos-gates.json": "efbae8472f1ee3161591b6971d9cc981c047b4a7921f03078d4d40f99e1ccb1b",
+    "macos-initial-gates.json": "8012ba002d7fedf0726ac2d08006c80d3a553ee5f14291469798075ff03f5d94",
+    "chromium-room-test.json": "5af472cba54783ba62bab6e75cae4486d2a1d3336f7ac411924d4fd045a1a631"
+  }
+}
