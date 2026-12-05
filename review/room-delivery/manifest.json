@@ -1,0 +1,15 @@
+{
+  "candidateCommit": "0f48c973e90631109e45d3bdf0e6be52e49fc0e5",
+  "tree": "9875d4a956a5d0135eb7e739340bd1c9e7e42e4f",
+  "releaseDigest": "verdantui-v0.18.33@0f48c973e90631109e45d3bdf0e6be52e49fc0e5+mcp.sha256-cc6008a61da3d74c716b1bb0bba1086c78ded6c443f7fb650ea2d0d966ba0fa9",
+  "liveBrowserRevision": "409a8c050eb2",
+  "runtimeSha256": "cc6008a61da3d74c716b1bb0bba1086c78ded6c443f7fb650ea2d0d966ba0fa9",
+  "runtimeBytes": 769480,
+  "hostLauncherSha256": "6834b9051e27e6a356e622b976107cfdd7f9eb7e31d81c43a9d77315da0ef49e",
+  "scope": "Independent preflight on two hosts. All 12 declared commands ran on each. A live publisher verifies its own gate receipts and grants. Chrome Web Push issuance in the isolated test was simulated.",
+  "evidence": {
+    "macos-gates.json": "796c30600a00346ddb918a71407b61ddd286ecd8157f88500e2f490321e70bc0",
+    "linux-gates.json": "a9047a9178a0f6dc1033c982e54b0ca069a7aaf4fc7597a557c5ccbcc728f163",
+    "chromium-room-test.json": "5af472cba54783ba62bab6e75cae4486d2a1d3336f7ac411924d4fd045a1a631"
+  }
+}
