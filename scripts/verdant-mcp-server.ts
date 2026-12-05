@@ -113,7 +113,6 @@ import {
 import { blake3Digest, canonicalJson } from '../src/engine/studioGeneratorCatalog';
 import {
   p256KeyThumbprint,
-  verifyStitchEventSignature,
   threadRecordRefusal,
   verifyStitchThreadEvent,
   verifyStitchEventSignature,
