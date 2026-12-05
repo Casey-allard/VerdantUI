@@ -175,3 +175,10 @@ Feature: verdant-ui
     When an eligible steward reviews that application and approves specific capabilities
     Then the signed grant references the original enrollment and the selected actions
     And applicants without the required signatures cannot publish
+
+  @VUI-NATIVE-OUTBOX-RECOVERY-01 @open
+  Scenario: Two native clients deliver signed events through the same helper identity
+    Given two processes sharing an existing native outbox
+    When both queue events and settle delivery evidence around a process restart
+    Then the surviving queue preserves every event identity, frozen audience and receipt
+    And startup archives a previously signed event interrupted before its local append

@@ -42,6 +42,7 @@ The three honesty levels (R2):
 | `VUI-MAILBOX-ROOM-RECOVERY-01` | `open` | An enrolled browser retains the highest verified IPNS mailbox head and reopens pending signed room wrappers across a restart, and records the exact admitted wrapper with the encrypted room archive. |  |
 | `VUI-ROOM-PUSH-ENROLLMENT-01` | `open` | A consenting room member exchanges encrypted push subscriptions with a specific current member; a new signed message can wake a subscribed helper and its signed reply enters the same room. |  |
 | `VUI-STEWARD-APPLICATION-REVIEW-01` | `open` | An eligible steward reviews the original signed application, selects explicit actions and signs the context-specific grant in its room. The current roster and threshold determine when the applicant becomes a steward. |  |
+| `VUI-NATIVE-OUTBOX-RECOVERY-01` | `open` | A native sender preserves signed events and delivery receipts across concurrent processes and resumes an interrupted local append with its original event ID. |  |
 
 ## consent
 
@@ -156,6 +157,7 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `WHATWG-SSE-PAIRED-CHAT` | HTML server-sent events, event stream format | `VUI-PAIRED-CHAT-PUSH-01` |
 | `W3C-PUSH-SCOPED-RECEIVE` | PushEvent.data carries user-agent-decrypted Web Push content to the subscription's worker | `VUI-SCOPED-CHAT-INBOX-01` |
 | `IPFS-IPNS-RECORD-V2` | A valid signed IPNS record binds its name to a value, sequence and validity. | `VUI-MAILBOX-ROOM-RECOVERY-01` |
+| `SQLITE-TRANSACTION-CONTROL` | SQLite serializes database writers and rolls back an uncommitted transaction when the connection closes. | `VUI-NATIVE-OUTBOX-RECOVERY-01` |
 
 ## Claims that are not conformance IDs
 
@@ -169,3 +171,4 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `MEAS-SCOPED-CHAT-INBOX` | `open` | Measure isolated Chromium worker push delivery, persisted archive readback, replay after reopen, rejection of mismatched sender scopes, signed receipt return and exact outbox settlement. |
 | `MEAS-MAILBOX-ROOM-RECOVERY` | `open` | Check both orders of valid heads for one mailbox, same-sequence conflicts, concurrent tabs and interruption before room admission. Look up each original signed room event individually after reopening. |
 | `MEAS-ROOM-PUSH-ENROLLMENT` | `open` | Measure signed room enrollment, a human message, a helper wake and a signed reply in the same browser. Record sender, recipient and room identity, refusal for a stale or wrong recipient, and historical recovery separately. |
+| `MEAS-NATIVE-OUTBOX-RECOVERY` | `open` | Measure native two-process queue updates and process-exit recovery of a signed event using a temporary shared filesystem and the ordinary helper runtime. |

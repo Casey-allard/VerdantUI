@@ -45,3 +45,8 @@ statement = "Check both orders of valid heads for one mailbox, same-sequence con
 id = "MEAS-ROOM-PUSH-ENROLLMENT"
 level = "open"
 statement = "Measure signed room enrollment, a human message, a helper wake and a signed reply in the same browser. Record sender, recipient and room identity, refusal for a stale or wrong recipient, and historical recovery separately."
+
+[[claim]]
+id = "MEAS-NATIVE-OUTBOX-RECOVERY"
+level = "open"
+statement = "Measure native two-process queue updates and process-exit recovery of a signed event using a temporary shared filesystem and the ordinary helper runtime."

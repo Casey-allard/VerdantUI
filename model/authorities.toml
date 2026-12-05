@@ -167,3 +167,12 @@ source = "https://specs.ipfs.tech/ipns/ipns-record/"
 citation = "A valid signed IPNS record binds its name to a value, sequence and validity."
 scope = "Validate and order signed IPNS records before selecting a mailbox head."
 realized_by = ["VUI-MAILBOX-ROOM-RECOVERY-01"]
+
+[[authority]]
+id = "SQLITE-TRANSACTION-CONTROL"
+name = "SQLite Transaction Control"
+edition = "SQLite 3"
+source = "https://sqlite.org/lang_transaction.html"
+citation = "SQLite serializes database writers and rolls back an uncommitted transaction when the connection closes."
+scope = "Native outbox per-event writes, archive intent recovery and receipt reconciliation"
+realized_by = ["VUI-NATIVE-OUTBOX-RECOVERY-01"]

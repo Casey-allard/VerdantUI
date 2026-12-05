@@ -17,6 +17,7 @@
  *   4. Full W3C OTLP/JSONL telemetry to `.verdant/mcp/telemetry.jsonl`.
  */
 
+import { NativeOutbox } from './verdant-native-outbox';
 import { CHANGED_ROOM, roomReplyBinding } from './verdant-room-chat-binding';
 import {
   DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL,
@@ -115,6 +116,7 @@ import {
   verifyStitchEventSignature,
   threadRecordRefusal,
   verifyStitchThreadEvent,
+  verifyStitchEventSignature,
 } from '../src/engine/verdantStitchSync';
 import {
   HELPER_AUTHORIZATION_SCHEMA,
@@ -1612,6 +1614,8 @@ export class VerdantMcpRuntime {
   private readonly ingressBudget: IngressBudget;
   private readonly subscriptionPollIntervalMs: number;
   private readonly maxRetainedThreadEvents: number;
+  private readonly nativeOutbox: NativeOutbox;
+  private recoveredSignedArchive: Promise<void> | null = null;
   private readonly uiPublishRunner?: (cliArgs: readonly string[]) => string;
   private readonly issuedReleasesPath: string;
   private readonly subscriptions = new Set<string>();
@@ -1626,6 +1630,7 @@ export class VerdantMcpRuntime {
   constructor(options: VerdantMcpRuntimeOptions = {}) {
     this.cwd = resolve(options.cwd ?? process.cwd());
     this.dataDir = resolve(this.cwd, options.dataDir ?? '.verdant/mcp');
+    this.nativeOutbox = new NativeOutbox(this.dataDir);
     this.reservationStore = new NativeFileMailboxReservationStore(this.dataDir);
     this.writerId = `mcp-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
     this.custodyDir = resolve(this.cwd, options.custodyDir ?? '.verdant/custody');
@@ -1805,6 +1810,29 @@ export class VerdantMcpRuntime {
   private initPromise: Promise<PrismInstanceIdentity> | null = null;
 
   async ensureInitialized(): Promise<PrismInstanceIdentity> {
+    const id = await this.loadIdentity();
+    this.recoveredSignedArchive ??= this.recoverSignedArchives(id).catch(error => {
+      this.recoveredSignedArchive = null;
+      throw error;
+    });
+    await this.recoveredSignedArchive;
+    return id;
+  }
+
+  private async recoverSignedArchives(id: PrismInstanceIdentity): Promise<void> {
+    for (const entry of this.nativeOutbox.pendingArchives()) {
+      const event = entry.inner.event as UniversalThreadEvent;
+      if (entry.senderPrismId !== id.prismId || !event || event.threadId !== entry.threadId ||
+          event.publicKeyJwk?.x !== id.publicKeyJwk.x || event.publicKeyJwk?.y !== id.publicKeyJwk.y ||
+          !(await verifyStitchEventSignature(event)).ok ||
+          entry.idempotencyKey !== blake3Digest(canonicalJson({threadId:entry.threadId, inner:entry.inner}))) {
+        throw Error('Invalid pending locally signed event');
+      }
+      this.archiveQueuedEvent(entry.idempotencyKey, event);
+    }
+  }
+
+  private async loadIdentity(): Promise<PrismInstanceIdentity> {
     if (this.identity && (!this.holoPathToLoad || this.holoReady)) return this.identity;
     if (!this.initPromise) {
       this.initPromise = (async () => {
@@ -2274,10 +2302,39 @@ export class VerdantMcpRuntime {
     return request.id;
   }
 
-  private appendThreadEvent(threadId: string, ev: UniversalThreadEvent): void {
+  private appendEventRow(threadId: string, event: UniversalThreadEvent): number {
+    const path = this.threadEventsPath(threadId);
+    const encoded = JSON.stringify(event);
+    if (existsSync(path)) {
+      const bytes = readFileSync(path);
+      const suffix = bytes.subarray(bytes.lastIndexOf(10) + 1);
+      if (suffix.length) {
+        // A process can exit midway through a large append. Only complete the exact
+        // original signed bytes when the undelimited suffix matches them.
+        const full = Buffer.from(encoded + '\n');
+        if (!full.subarray(0,suffix.length).equals(suffix)) throw Error('Incomplete thread archive row');
+        appendFileSync(path,full.subarray(suffix.length),{flush:true});
+        return this.readThreadEvents(threadId).length;
+      }
+    }
     const existing = this.readThreadEvents(threadId);
-    if (existing.some((e) => e.id === ev.id)) return;
-    appendFileSync(this.threadEventsPath(threadId), `${JSON.stringify(ev)}\n`);
+    if (existing.some(e => e.id === event.id)) return 0;
+    appendFileSync(path, encoded + '\n', {flush:true});
+    return existing.length + 1;
+  }
+
+  private archiveQueuedEvent(key: string, event: UniversalThreadEvent): void {
+    let seq = 0;
+    this.nativeOutbox.finishArchive(key, () => { seq = this.appendEventRow(event.threadId,event); });
+    if (seq) this.afterThreadEventAppend(event.threadId,event,seq);
+  }
+
+  private appendThreadEvent(threadId: string, ev: UniversalThreadEvent): void {
+    const seq = this.nativeOutbox.serializeArchive(() => this.appendEventRow(threadId, ev));
+    if (seq) this.afterThreadEventAppend(threadId,ev,seq);
+  }
+
+  private afterThreadEventAppend(threadId: string, ev: UniversalThreadEvent, eventSeq: number): void {
     this.observePreSign(threadId, ev);
     const control = roomControl(ev);
     const scope = control && this.roomPushScope(threadId, ev.mlsEpoch);
@@ -2302,7 +2359,7 @@ export class VerdantMcpRuntime {
     }
     this.emitResourceUpdated(threadUri, {
       eventId: ev.id,
-      eventSeq: existing.length + 1,
+      eventSeq,
       senderPrismId: ev.senderPrismId,
       kind: ev.kind,
       at: ev.at,
@@ -2785,44 +2842,38 @@ export class VerdantMcpRuntime {
     return this.configuredWriteRoutes;
   }
 
-  private get outboxPath(): string {
-    return join(this.dataDir, DURABLE_OUTBOX_FILE);
+  private importLegacyOutbox(): void {
+    this.nativeOutbox.importFile(DURABLE_OUTBOX_FILE, contents => {
+      const rows = JSON.parse(contents);
+      if (!Array.isArray(rows)) throw Error('Invalid legacy outbox');
+      return rows;
+    });
   }
 
   private readDurableOutbox(): McpDurableOutboxEntry[] {
-    if (!existsSync(this.outboxPath)) return [];
-    try {
-      const parsed = JSON.parse(readFileSync(this.outboxPath, 'utf8')) as McpDurableOutboxEntry[];
-      if (!Array.isArray(parsed)) return [];
-      const store = this.directClaimStore;
-      if (!(store instanceof NativeFileDirectRecipientClaimStore)) return parsed;
-      // A different MCP process may settle the receipt while this writer is still publishing the mailbox.
-      // Fenced verified claims remain authoritative even if a stale outbox snapshot is subsequently written.
-      return parsed.flatMap(entry => {
-        if (!entry.sealedChat || !entry.pendingRecipients?.length) return [entry];
-        let receipts: Record<string, McpOutboxReceipt> | undefined;
-        let sealedHash: string | undefined;
-        for (const pid of entry.pendingRecipients) {
-          const receipt = store.readClaim(entry.idempotencyKey, pid)?.verifiedReceipt;
-          if (!receipt || receipt.eventId !== entry.idempotencyKey || receipt.threadId !== entry.threadId ||
-              receipt.recipientPrismId !== pid || !entry.originalAudience.includes(pid)) continue;
-          sealedHash ??= createHash('sha256').update(canonicalJson({type: ENCRYPTED_CHAT_SCHEMA, sealedChat: entry.sealedChat})).digest('hex');
-          if (receipt.sealedHash !== sealedHash) continue;
-          (receipts ??= {...entry.receipts})[pid] = {at: receipt.issuedAt, via: 'direct-receipt'};
-        }
-        if (!receipts) return [entry];
-        const pendingRecipients = entry.intendedRecipients.filter(pid => !receipts[pid]);
-        if (!pendingRecipients.length && entry.publicationState === 'committed' && !entry.waitingForKeys.length) return [];
-        return [{...entry, receipts, pendingRecipients}];
-      });
-    } catch {
-      return [];
-    }
-  }
-
-  private writeDurableOutbox(entries: readonly McpDurableOutboxEntry[]): void {
-    mkdirSync(this.dataDir, { recursive: true });
-    writeJsonAtomic(this.outboxPath, entries);
+    this.importLegacyOutbox();
+    const parsed = this.nativeOutbox.entries();
+    const store = this.directClaimStore;
+    if (!(store instanceof NativeFileDirectRecipientClaimStore)) return parsed;
+    // A different MCP process may settle the receipt while this writer is still publishing the mailbox.
+    // Fenced verified claims remain authoritative even if a stale outbox snapshot is subsequently written.
+    return parsed.flatMap(entry => {
+      if (!entry.sealedChat || !entry.pendingRecipients?.length) return [entry];
+      let receipts: Record<string, McpOutboxReceipt> | undefined;
+      let sealedHash: string | undefined;
+      for (const pid of entry.pendingRecipients) {
+        const receipt = store.readClaim(entry.idempotencyKey, pid)?.verifiedReceipt;
+        if (!receipt || receipt.eventId !== entry.idempotencyKey || receipt.threadId !== entry.threadId ||
+            receipt.recipientPrismId !== pid || !entry.originalAudience.includes(pid)) continue;
+        sealedHash ??= createHash('sha256').update(canonicalJson({type: ENCRYPTED_CHAT_SCHEMA, sealedChat: entry.sealedChat})).digest('hex');
+        if (receipt.sealedHash !== sealedHash) continue;
+        (receipts ??= {...entry.receipts})[pid] = {at: receipt.issuedAt, via: 'direct-receipt'};
+      }
+      if (!receipts) return [entry];
+      const pendingRecipients = entry.intendedRecipients.filter(pid => !receipts[pid]);
+      if (!pendingRecipients.length && entry.publicationState === 'committed' && !entry.waitingForKeys.length) return [];
+      return [{...entry, receipts, pendingRecipients}];
+    });
   }
 
   getOutboxEntries(): readonly McpDurableOutboxEntry[] {
@@ -2835,27 +2886,9 @@ export class VerdantMcpRuntime {
     readonly via: string;
     readonly at?: string;
   }): boolean {
-    const entries = this.readDurableOutbox();
-    const at = params.at ?? new Date().toISOString();
-    let changed = false;
-    const next: McpDurableOutboxEntry[] = [];
-    for (const e of entries) {
-      if (e.idempotencyKey === params.idempotencyKeyOrOutboxId || e.outboxId === params.idempotencyKeyOrOutboxId) {
-        if (e.intendedRecipients.includes(params.recipientPrismId) && !e.receipts[params.recipientPrismId]) {
-          const receipts = { ...e.receipts, [params.recipientPrismId]: { at, via: params.via } };
-          const pendingRecipients = e.intendedRecipients.filter((pid) => !receipts[pid]);
-          changed = true;
-          if (pendingRecipients.length === 0 && e.publicationState === 'committed' && e.waitingForKeys.length === 0) {
-            continue;
-          }
-          next.push({ ...e, receipts, pendingRecipients });
-          continue;
-        }
-      }
-      next.push(e);
-    }
-    if (changed) this.writeDurableOutbox(next);
-    return changed;
+    this.importLegacyOutbox();
+    return this.nativeOutbox.receipt(params.idempotencyKeyOrOutboxId, params.recipientPrismId,
+      params.at ?? new Date().toISOString(), params.via);
   }
 
   getMailboxReservationStore(): NativeFileMailboxReservationStore {
@@ -3686,15 +3719,25 @@ export class VerdantMcpRuntime {
     }
   }
 
-  private upsertOutboxEntry(entry: McpDurableOutboxEntry): void {
-    const existing = this.readDurableOutbox().filter((e) => e.idempotencyKey !== entry.idempotencyKey);
-    existing.push(entry);
-    this.writeDurableOutbox(existing);
+  private upsertOutboxEntry(entry: McpDurableOutboxEntry): McpDurableOutboxEntry | null {
+    this.importLegacyOutbox();
+    return this.nativeOutbox.putEntry(entry);
   }
 
-  private removeOutboxEntry(idempotencyKey: string): void {
-    const remaining = this.readDurableOutbox().filter((e) => e.idempotencyKey !== idempotencyKey);
-    this.writeDurableOutbox(remaining);
+  private removeOutboxEntry(entry: McpDurableOutboxEntry): void {
+    this.nativeOutbox.retire(entry);
+  }
+
+  private async canReencloseGovernance(id: PrismInstanceIdentity, thread: UniversalThreadRecord,
+      payload: Readonly<Record<string, unknown>>): Promise<boolean> {
+    if (payload.type !== 'verdant/thread-event/1' || !this.isThreadMember(thread,id.prismId)) return false;
+    const event = payload.event as UniversalThreadEvent | undefined;
+    if (event?.kind !== 'frame-update' || event.threadId !== thread.id) return false;
+    const allowed = [SPACE_PROPOSAL_SCHEMA, SPACE_REVISION_SCHEMA, SPACE_AGREEMENT_SCHEMA,
+      SPACE_GATE_RECEIPT_SCHEMA, SPACE_PROMOTION_SCHEMA, SPACE_STEWARD_SIGNATURE_SCHEMA, SPACE_WITHDRAWAL_SCHEMA] as readonly unknown[];
+    if (!isStewardGovernanceEvent(event) && !allowed.includes(event.data?.schema)) return false;
+    const admitted = this.readThreadEvents(thread.id).find(e => e.id === event.id);
+    return !!admitted && canonicalJson(admitted) === canonicalJson(event) && (await verifyStitchEventSignature(event)).ok;
   }
 
   /**
@@ -3707,27 +3750,48 @@ export class VerdantMcpRuntime {
     inner: Readonly<Record<string, unknown>>,
     existing?: McpDurableOutboxEntry,
     onSealed?: (sealed: SealedChatEnvelopePayload) => void,
+    newlySigned = false,
   ): Promise<
     | { readonly state: 'sealed'; readonly committedWriterUrl?: string; readonly committedSeq?: number }
     | { readonly state: 'held'; readonly waitingForKeys: readonly string[] }
     | { readonly state: 'queued'; readonly waitingForKeys: readonly string[]; readonly pendingRecipients?: readonly string[]; readonly failure?: TransportFailureDetail }
   > {
+    const initialSend = !existing;
     const thread = this.readThread(threadId);
-    // The signed binding survives crash recovery and retries of the durable outbox.
+    const participants = thread ? thread.participants.map(p => p.prismId) : [];
+    const currentAudience = [...new Set(participants)].sort();
     const event = inner.event as UniversalThreadEvent | undefined;
+    const historical = !!event && event.mlsEpoch !== thread?.mlsEpoch;
+    const reenclosureKey = () => blake3Digest(canonicalJson({threadId,inner,epoch:thread?.mlsEpoch,audience:currentAudience}));
+    let idempotencyKey = existing?.idempotencyKey ?? blake3Digest(canonicalJson({threadId,inner}));
+    if (historical && (newlySigned || existing) &&
+        (!thread || idempotencyKey !== reenclosureKey() || !(await this.canReencloseGovernance(id,thread,inner)))) {
+      if (existing) this.upsertOutboxEntry({...existing,needsReview:true});
+      return {state:'held',waitingForKeys:[]};
+    }
+    if (!existing) {
+      this.importLegacyOutbox();
+      let persisted = this.nativeOutbox.get(idempotencyKey);
+      const changedAudience = persisted && canonicalJson(persisted.entry.originalAudience) !== canonicalJson(currentAudience);
+      if (!newlySigned && thread && (changedAudience || historical)) {
+        if (!(await this.canReencloseGovernance(id, thread, inner))) return {state:'held',waitingForKeys:[]};
+        // A roster/snapshot publisher may explicitly re-enclose an existing signed declaration
+        // for a newly admitted member. Its receipts and ciphertext belong to this audience alone.
+        idempotencyKey = reenclosureKey();
+        persisted = this.nativeOutbox.get(idempotencyKey);
+      }
+      if (persisted?.retired) return {state:'sealed'};
+      existing = persisted?.entry;
+    }
+    // The signed binding survives crash recovery and retries of the durable outbox.
     const binding = event?.kind === 'message' ? event.data?.replyRoomBinding : undefined;
     const matches = (room: UniversalThreadRecord | null | undefined) => binding === undefined ||
       (!!room && room.mlsEpoch === event?.mlsEpoch && roomReplyBinding(room) === binding);
     if (!matches(thread)) {
-      if (!existing) throw Error(CHANGED_ROOM);
-      this.upsertOutboxEntry({...existing, needsReview: true});
+      if (existing) this.upsertOutboxEntry({...existing, needsReview:true});
+      if (initialSend) throw Error(CHANGED_ROOM);
       return {state:'held', waitingForKeys:[]};
     }
-    const participants = thread ? thread.participants.map((p) => p.prismId) : [];
-    const currentAudience = [...new Set(participants)].sort();
-    const idempotencyKey =
-      existing?.idempotencyKey ??
-      blake3Digest(canonicalJson({ threadId, inner }));
     const outboxId = existing?.outboxId ?? `outbox-${idempotencyKey.slice(7, 19)}`;
 
     if (existing && thread && !existing.needsReview) {
@@ -3753,15 +3817,16 @@ export class VerdantMcpRuntime {
         ? this.getStudioAdapter().missingRecipientKeys(participants, id.prismId)
         : ['(thread record not held)'];
 
-      const sealed = existing?.sealedChat && missing.length === existing.waitingForKeys.length
+      let sealed = existing?.sealedChat && missing.length === existing.waitingForKeys.length
         ? (existing.sealedChat as Awaited<ReturnType<ReturnType<VerdantMcpRuntime['getStudioAdapter']>['sealChatForParticipants']>>)
         : missing.length
           ? null
           : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
 
-      if (binding !== undefined && !matches(this.readThread(threadId))) {
-        if (!existing) throw Error(CHANGED_ROOM);
-        this.upsertOutboxEntry({...existing, needsReview: true});
+      const current = this.readThread(threadId);
+      if (!matches(current) || (thread && (!current || roomReplyBinding(thread) !== roomReplyBinding(current)))) {
+        if (existing) this.upsertOutboxEntry({...existing, needsReview:true});
+        if (initialSend && binding !== undefined) throw Error(CHANGED_ROOM);
         return {state:'held', waitingForKeys:[]};
       }
 
@@ -3814,7 +3879,11 @@ export class VerdantMcpRuntime {
         needsReview: false,
         at: existing?.at ?? new Date().toISOString(),
       };
-      this.upsertOutboxEntry(workingEntry);
+      const saved = this.upsertOutboxEntry(workingEntry);
+      if (!saved) return {state:'sealed'};
+      if (saved.needsReview) return {state:'held', waitingForKeys:[]};
+      workingEntry = saved;
+      sealed = saved.sealedChat as typeof sealed;
       onSealed?.(sealed);
 
       // Parallel independent evaluation: mailbox publication/reconciliation + directRecipient dispatch!
@@ -3870,7 +3939,7 @@ export class VerdantMcpRuntime {
           lastFailure: undefined,
         };
         if (workingEntry.pendingRecipients.length === 0) {
-          this.removeOutboxEntry(workingEntry.idempotencyKey);
+          this.removeOutboxEntry(workingEntry);
         } else {
           this.upsertOutboxEntry(workingEntry);
         }
@@ -3904,7 +3973,7 @@ export class VerdantMcpRuntime {
         workingEntry.publicationState === 'unknown' ||
         Boolean(activeRes && activeRes.eventId === workingEntry.idempotencyKey);
       if (remaining.length === 0 && !mailboxReservedForEvent) {
-        this.removeOutboxEntry(workingEntry.idempotencyKey);
+        this.removeOutboxEntry(workingEntry);
         return { state: 'sealed' };
       }
 
@@ -3926,47 +3995,21 @@ export class VerdantMcpRuntime {
    */
   async retryHeldSends(): Promise<{ readonly sent: number; readonly held: number }> {
     const id = await this.ensureInitialized();
-    const legacyPath = join(this.dataDir, HELD_SENDS_FILE);
-    const outbox = this.readDurableOutbox();
-    const byKey = new Map(outbox.map((e) => [e.idempotencyKey, e]));
-
-    // Migrate any legacy lines from HELD_SENDS_FILE into durable outbox before processing
-    if (existsSync(legacyPath)) {
-      const legacyLines = readFileSync(legacyPath, 'utf8').split('\n').filter((l) => l.trim());
-      for (const line of legacyLines) {
-        try {
-          const parsed = JSON.parse(line) as { threadId: string; inner: Record<string, unknown>; waitingForKeys?: string[]; at?: string };
-          const key = blake3Digest(canonicalJson({ threadId: parsed.threadId, inner: parsed.inner }));
-          if (!byKey.has(key)) {
-            const thr = this.readThread(parsed.threadId);
-            const aud = thr ? Array.from(new Set(thr.participants.map((p) => p.prismId))).sort() : [];
-            const intended = aud.filter((p) => p !== id.prismId);
-            byKey.set(key, {
-              outboxId: `outbox-${key.slice(7, 19)}`,
-              idempotencyKey: key,
-              threadId: parsed.threadId,
-              senderPrismId: id.prismId,
-              inner: parsed.inner,
-              originalAudience: aud,
-              intendedRecipients: intended,
-              sealedChat: null,
-              waitingForKeys: parsed.waitingForKeys ?? [],
-              receipts: {},
-              pendingRecipients: intended,
-              publicationState: 'pending',
-              needsReview: false,
-              at: parsed.at ?? new Date().toISOString(),
-            });
-          }
-        } catch {
-          // skip corrupt line
-        }
+    await this.recoverSignedArchives(id);
+    this.importLegacyOutbox();
+    this.nativeOutbox.importFile(HELD_SENDS_FILE, contents => {
+      const entries: McpDurableOutboxEntry[] = [];
+      for (const line of contents.split('\n').filter(l => l.trim())) {
+        let parsed: {threadId:string; inner:Record<string, unknown>; waitingForKeys?:string[];at?:string};
+        try { parsed = JSON.parse(line); } catch { continue; } // The unmodified source file preserves truncated lines.
+        if (typeof parsed?.threadId !== 'string' || !parsed.inner) continue;
+        const thread = this.readThread(parsed.threadId);
+        const unsigned = this.outboxIntent(id, parsed.threadId, parsed.inner, thread, parsed.at);
+        entries.push({...unsigned, waitingForKeys:parsed.waitingForKeys ?? []});
       }
-      this.writeDurableOutbox(Array.from(byKey.values()));
-      writeFileSync(legacyPath, '');
-    }
-
-    const entriesRaw = Array.from(byKey.values());
+      return entries;
+    });
+    const entriesRaw = this.readDurableOutbox();
     if (entriesRaw.length === 0) return { sent: 0, held: 0 };
     const mbId = this.getLocalMailboxIpnsName();
     const activeRes = mbId ? await this.reservationStore.loadReservation(mbId) : null;
@@ -4009,11 +4052,11 @@ export class VerdantMcpRuntime {
     const inner = { type: 'verdant/thread-event/1', event };
     const route = this.pairedPush;
     if (event.kind !== 'message' || route?.route.threadId !== event.threadId || !route.active()) {
-      this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, inner);
+      this.lastDelivery = await this.publishThreadPayloadSealed(id, event.threadId, inner, undefined, undefined, true);
       return;
     }
     this.lastDelivery = await sendAlongsidePairedChat<NonNullable<VerdantMcpRuntime['lastDelivery']>>(
-      (onSealed) => this.publishThreadPayloadSealed(id, event.threadId, inner, undefined, onSealed),
+      (onSealed) => this.publishThreadPayloadSealed(id, event.threadId, inner, undefined, onSealed, true),
       async (sealed) => {
         if (!route.active()) throw new Error('Chat authorization changed');
         await postPairedChat(route.route, id, sealed, event.id);
@@ -4748,6 +4791,16 @@ export class VerdantMcpRuntime {
     return { ingested, refused };
   }
 
+  private outboxIntent(id: PrismInstanceIdentity, threadId: string, inner: Readonly<Record<string,unknown>>,
+      thread: UniversalThreadRecord | null, at = new Date().toISOString()): McpDurableOutboxEntry {
+    const key = blake3Digest(canonicalJson({threadId,inner}));
+    const audience = [...new Set(thread?.participants.map(p => p.prismId) ?? [])].sort();
+    const intended = audience.filter(pid => pid !== id.prismId);
+    return {outboxId:'outbox-' + key.slice(7,19), idempotencyKey:key, threadId,
+      senderPrismId:id.prismId, inner, originalAudience:audience, intendedRecipients:intended,
+      sealedChat:null, waitingForKeys:[], receipts:{}, pendingRecipients:intended, publicationState:'pending', needsReview:false, at};
+  }
+
   private async createLocalThreadEvent(params: {
     readonly threadId: string;
     readonly kind: ThreadEventKind;
@@ -4811,7 +4864,10 @@ export class VerdantMcpRuntime {
       throw Error('refused: room push roster changed while signing');
     }
     if (binding !== undefined) checkBinding(this.readThread(thread.id));
-    this.appendThreadEvent(thread.id, event);
+    const intent = this.outboxIntent(id, thread.id, {type:'verdant/thread-event/1',event}, thread, event.at);
+    this.importLegacyOutbox();
+    this.nativeOutbox.putEntry(intent, true);
+    this.archiveQueuedEvent(intent.idempotencyKey, event);
     return event;
   }
 
