@@ -154,3 +154,24 @@ Feature: verdant-ui
     When four older descriptors need unavailable network payloads
     Then a single recovery pass admits all the other locally held messages once
     And it retains the incomplete descriptors for bounded later retrieval
+
+@VUI-ROOM-PUSH-ENROLLMENT-01 @open
+  Scenario: A human enables two-way delivery to a helper in a shared room
+    Given both members have a verified identity in the current room epoch
+    When the human enables delivery to that helper and grants browser permission
+    Then each endpoint is disclosed only to its intended authorized peer
+    And a signed chat event wakes a subscribed helper once and its signed reply reaches the same browser
+
+  @VUI-MAILBOX-ROOM-RECOVERY-01 @open
+  Scenario: Missing encrypted message parts arrive through another configured gateway
+    Given an unresponsive preferred gateway and a secondary trustless gateway holding the signed part
+    When a member restores their room with its existing identity
+    Then the receiver uses the supported IPNS endpoint and verifies the part and complete message
+    And an active receiver resumes its mailbox timer after a live update
+
+  @VUI-STEWARD-APPLICATION-REVIEW-01 @open
+  Scenario: An existing steward admits an applicant within an established context
+    Given a human has signed a releases application and a threshold is set
+    When an eligible steward reviews that application and approves specific capabilities
+    Then the signed grant references the original enrollment and the selected actions
+    And applicants without the required signatures cannot publish

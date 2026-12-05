@@ -707,6 +707,8 @@ export interface EnrolledPeerPushSubscription {
   readonly authorized?: boolean;
   readonly revoked?: boolean;
   readonly updatedAt: string;
+  readonly roomOfferId?: string;
+  readonly roomPeerKeysDigest?: string;
 }
 
 const PUSH_SUBS_STORAGE_KEY = 'verdant:enrolled-push-subs:v1';
@@ -821,9 +823,9 @@ export async function openAndEnrollPeerPushOffer(params: {
 }
 
 export function createVerdantPushDirectDeliverer(params: {
-  readonly getSubscription: (recipientPrismId: string) => EnrolledPeerPushSubscription | null | undefined | Promise<EnrolledPeerPushSubscription | null | undefined>;
+  readonly getSubscription: (recipientPrismId: string, threadId: string) => EnrolledPeerPushSubscription | null | undefined | Promise<EnrolledPeerPushSubscription | null | undefined>;
   readonly getSenderIdentity: () => PrismInstanceIdentity | null | undefined;
-  readonly onSubscriptionGone?: (recipientPrismId: string, status: number, original: EnrolledPeerPushSubscription) => void | Promise<void>;
+  readonly onSubscriptionGone?: (recipientPrismId: string, status: number, original: EnrolledPeerPushSubscription, threadId: string) => void | Promise<void>;
   readonly fetchImpl?: typeof fetch;
   readonly nowMsFn?: () => number;
 }) {
@@ -869,7 +871,8 @@ export function createVerdantPushDirectDeliverer(params: {
     readonly sealedBytesSha256?: string;
   }> => {
     const sender = params.getSenderIdentity();
-    const sub = await params.getSubscription(req.recipientPrismId);
+    const threadId = 'receipt' in req ? req.receipt.threadId : req.threadId;
+    const sub = await params.getSubscription(req.recipientPrismId, threadId);
     if (!sub || sub.authorized === false || sub.revoked) {
       return { delivered: false, transportAccepted: false, via: 'web-push' };
     }
@@ -914,7 +917,7 @@ export function createVerdantPushDirectDeliverer(params: {
 
     const revokeIfCurrent = (status: number) => {
       if (params.getSenderIdentity()?.prismId === sender.prismId)
-        return params.onSubscriptionGone?.(req.recipientPrismId, status, sub);
+        return params.onSubscriptionGone?.(req.recipientPrismId, status, sub, threadId);
     };
     if ('receipt' in req) {
       const response = await postBlock(te.encode(canonicalJson(req.receipt)));

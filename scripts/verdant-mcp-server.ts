@@ -17,6 +17,7 @@
  *   4. Full W3C OTLP/JSONL telemetry to `.verdant/mcp/telemetry.jsonl`.
  */
 
+import { CHANGED_ROOM, roomReplyBinding } from './verdant-room-chat-binding';
 import {
   DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL,
   IPNS_READ_VIA_HOST,
@@ -155,6 +156,8 @@ import {
   type SignedDirectDeliveryReceipt,
 } from '../src/engine/verdantPushClient';
 import { createHash } from 'node:crypto';
+import { createReadStream, readSync, watch, type FSWatcher } from 'node:fs';
+import { createInterface } from 'node:readline';
 import {
   STUDIO_CUTOVER_TOOLS,
   STUDIO_FORGE_HAS_COMMITS_TOOL,
@@ -162,6 +165,7 @@ import {
   VerdantMcpStudioAdapter,
   writeJsonAtomic,
 } from './verdant-mcp-studio-adapter';
+import { exchangeRoomPush, roomControl, roomPushKeyDigest, type RoomControl } from './verdant-native-room-push';
 import { isEntryModule } from './entry-module';
 import { parseReleaseDigest, uiReleaseDigestOf, verifyOwnerGrant } from './verdant-mcp-release';
 import { finalTargetStates, RELEASE_RECEIPTS_SCHEMA } from './release-ledger';
@@ -808,6 +812,7 @@ export interface VerdantMcpRuntimeOptions {
   readonly nowMsFn?: () => number;
   readonly putMaxAttempts?: number;
   readonly directPeerDeliver?: (params: {
+    readonly epoch?: number;
     readonly recipientPrismId: string;
     readonly threadId: string;
     readonly idempotencyKey: string;
@@ -1210,6 +1215,7 @@ export const VERDANT_MCP_TOOLS = [
         kind: { type: 'string', enum: ['message', 'decision', 'proposal', 'approval', 'frame-update'] },
         body: { type: 'string', minLength: 1 },
         data: { type: 'object' },
+        expectedRoomBinding: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Require the exact room epoch and audience seen when generating this message.' },
       },
       required: ['threadId', 'kind', 'body'],
       additionalProperties: false,
@@ -1378,6 +1384,13 @@ export const VERDANT_MCP_TOOLS = [
     },
   },
   ...STUDIO_PUSH_TOOLS,
+  {
+    name: 'verdant_room_push',
+    description: 'Enable, disable, or inspect reciprocal encrypted Web Push for this room. Offers are exchanged as signed current-roster events. Subscribed MCP clients receive resource updates.',
+    inputSchema: {type: 'object', additionalProperties: false, required: ['threadId','action'], properties: {
+      threadId: {type: 'string'}, action: {enum: ['enable','disable','status']},
+    }},
+  },
   STUDIO_FORGE_HAS_COMMITS_TOOL,
   ...STUDIO_CUTOVER_TOOLS,
   {
@@ -1696,13 +1709,9 @@ export class VerdantMcpRuntime {
     this.directPeerDeliver =
       options.directPeerDeliver ??
       (async (req) => {
-        const bindingsPath = join(this.dataDir, 'push', 'bindings.json');
-        if (!existsSync(bindingsPath)) {
-          return { delivered: false, transportAccepted: false, via: 'verdant-push' };
-        }
         try {
-          const bindings = JSON.parse(readFileSync(bindingsPath, 'utf8')) as Record<string, unknown>;
-          if (!bindings || !bindings[req.recipientPrismId]) {
+          const scope = this.roomPushScope(req.threadId, req.epoch);
+          if (!this.getStudioAdapter().bindingFor(req.recipientPrismId, scope)) {
             return { delivered: false, transportAccepted: false, via: 'verdant-push' };
           }
           const blockBytes = new TextEncoder().encode(
@@ -1718,7 +1727,7 @@ export class VerdantMcpRuntime {
             peer: req.recipientPrismId,
             bytes: blockBytes,
             urgency: 'high',
-          })) as { transport?: string; accepted?: number; blocks?: number; status?: number };
+          }, scope)) as { transport?: string; accepted?: number; blocks?: number; status?: number };
           const accepted = sendRes.transport === 'accepted' || (typeof sendRes.blocks === 'number' && sendRes.blocks > 0 && sendRes.accepted === sendRes.blocks);
           return {
             delivered: false,
@@ -2243,17 +2252,25 @@ export class VerdantMcpRuntime {
     if (existing.some((e) => e.id === ev.id)) return;
     appendFileSync(this.threadEventsPath(threadId), `${JSON.stringify(ev)}\n`);
     this.observePreSign(threadId, ev);
+    const control = roomControl(ev);
+    const scope = control && this.roomPushScope(threadId, ev.mlsEpoch);
+    if (control && scope) {
+      if (control.keys && ev.threadId === threadId && prismIdMatchesP256KeySync(ev.senderPrismId, ev.publicKeyJwk))
+        this.getStudioAdapter().rememberRoomKeys(ev.senderPrismId, scope, roomPushKeyDigest(control.keys), ev.at, ev.id);
+      this.scheduleRoomPush(threadId);
+    }
     const t = this.readThread(threadId);
     if (t) {
-      writeFileSync(
-        this.threadJsonPath(threadId),
-        `${JSON.stringify({ ...t, updatedAt: ev.at }, null, 2)}\n`,
-      );
+      writeJsonAtomic(this.threadJsonPath(threadId), { ...t, updatedAt: ev.at });
     }
     const threadUri = `verdant://thread/${threadId}`;
     const subscribedViewer = this.subscriptionViewers.get(threadUri);
     if (t && subscribedViewer && !this.isThreadMember(t, subscribedViewer)) {
       // Former member MUST NOT receive event notifications or payload after membership removal
+      return;
+    }
+    if (this.roomWatchCursors.has(threadId)) {
+      this.flushRoomNotifications(threadId);
       return;
     }
     this.emitResourceUpdated(threadUri, {
@@ -2457,6 +2474,18 @@ export class VerdantMcpRuntime {
 
   async pollSubscribedMailboxesOnce(): Promise<number> {
     let updates = 0;
+    // A first endpoint has to arrive through the mailbox. Stop discovery once all live members have a room route.
+    for (const uri of this.subscriptions) {
+      if (!uri.startsWith('verdant://thread/')) continue;
+      const threadId = uri.slice('verdant://thread/'.length);
+      const scope = this.roomPushScope(threadId);
+      if (!scope) continue;
+      const revoked = this.getRevokedHelperPrismIds();
+      if (this.readThread(threadId)?.participants.some(p => p.prismId !== this.identity?.prismId &&
+          !revoked.has(p.prismId) && !this.getStudioAdapter().hasRoomBinding(p.prismId, scope))) {
+        void this.syncPollInputs().then(() => this.scheduleRoomPush(threadId)).catch(error => { this.roomPushErrors.set(threadId, String(error)); });
+      }
+    }
     const targets = new Set<string>();
     for (const uri of this.subscriptions) {
       if (uri.startsWith('verdant://mailbox/')) {
@@ -2489,6 +2518,55 @@ export class VerdantMcpRuntime {
     return updates;
   }
 
+  private roomWatcher?: FSWatcher;
+  private roomWatchCursors = new Map<string, {offset: number; seq: number}>();
+
+  private watchRoom(threadId: string) {
+    if (this.roomWatchCursors.has(threadId)) return;
+    if (!this.roomWatcher) {
+      this.roomWatcher = watch(this.threadsDir, {persistent: false}, (_event, file) => {
+        const rooms = file ? [String(file).replace(/\.jsonl?$/, '')] : this.roomWatchCursors.keys();
+        for (const room of rooms) {
+          try { this.flushRoomNotifications(room); }
+          catch (error) { this.emitLogAlert('warning', 'verdant.inbox', {room, reason: String(error)}); }
+        }
+      });
+      this.roomWatcher.on('error', error => this.emitLogAlert('warning', 'verdant.inbox', {reason: error.message}));
+    }
+    const path = this.threadEventsPath(threadId);
+    const archive = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
+    const end = archive.lastIndexOf(10) + 1;
+    this.roomWatchCursors.set(threadId, {offset: end, seq: archive.subarray(0, end).reduce((n, b) => n + Number(b === 10), 0)});
+  }
+
+  private flushRoomNotifications(threadId: string) {
+    const cursor = this.roomWatchCursors.get(threadId);
+    if (!cursor) return;
+    const uri = 'verdant://thread/' + threadId;
+    const viewer = this.subscriptionViewers.get(uri);
+    const thread = this.readThread(threadId);
+    if (!this.identity || !thread || !this.isThreadMember(thread, this.identity.prismId) ||
+        (viewer && !this.isThreadMember(thread, viewer)) || this.getRevokedHelperPrismIds().has(this.identity.prismId)) return;
+    const path = this.threadEventsPath(threadId);
+    if (!existsSync(path)) return;
+    const size = statSync(path).size;
+    if (size <= cursor.offset) return;
+    const fd = openSync(path, 'r');
+    try {
+      const delta = Buffer.alloc(size - cursor.offset);
+      const n = readSync(fd, delta, 0, delta.length, cursor.offset);
+      const end = delta.subarray(0, n).lastIndexOf(10) + 1;
+      for (const line of delta.subarray(0, end).toString('utf8').split('\n')) {
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line) as UniversalThreadEvent;
+        cursor.seq++;
+        this.emitResourceUpdated(uri, {eventId: ev.id, eventSeq: cursor.seq, senderPrismId: ev.senderPrismId, kind: ev.kind, at: ev.at});
+        if (roomControl(ev) && this.roomPushScope(threadId, ev.mlsEpoch)) this.scheduleRoomPush(threadId);
+      }
+      cursor.offset += end;
+    } finally { closeSync(fd); }
+  }
+
   private ensureSubscriptionWatcher(): void {
     if (this.subscriptionPollIntervalMs <= 0 || this.subscriptionTimer || this.subscriptions.size === 0) {
       return;
@@ -2500,11 +2578,14 @@ export class VerdantMcpRuntime {
   }
 
   dispose(): void {
+    this.roomPushClosed = true;
     void this.stopPairedChatPush();
     if (this.subscriptionTimer) {
       clearInterval(this.subscriptionTimer);
       this.subscriptionTimer = null;
     }
+    this.roomWatcher?.close();
+    this.roomWatchCursors.clear();
     this.subscriptions.clear();
     this.studioAdapter?.dispose();
   }
@@ -2856,6 +2937,7 @@ export class VerdantMcpRuntime {
             sendFn: async () => {
               const res = await this.directPeerDeliver({
                 recipientPrismId: pid,
+                epoch: (entry.inner.event as UniversalThreadEvent | undefined)?.mlsEpoch,
                 threadId: entry.threadId,
                 idempotencyKey: entry.idempotencyKey,
                 sealedEnvelope,
@@ -3604,6 +3686,16 @@ export class VerdantMcpRuntime {
     | { readonly state: 'queued'; readonly waitingForKeys: readonly string[]; readonly pendingRecipients?: readonly string[]; readonly failure?: TransportFailureDetail }
   > {
     const thread = this.readThread(threadId);
+    // The signed binding survives crash recovery and retries of the durable outbox.
+    const event = inner.event as UniversalThreadEvent | undefined;
+    const binding = event?.kind === 'message' ? event.data?.replyRoomBinding : undefined;
+    const matches = (room: UniversalThreadRecord | null | undefined) => binding === undefined ||
+      (!!room && room.mlsEpoch === event?.mlsEpoch && roomReplyBinding(room) === binding);
+    if (!matches(thread)) {
+      if (!existing) throw Error(CHANGED_ROOM);
+      this.upsertOutboxEntry({...existing, needsReview: true});
+      return {state:'held', waitingForKeys:[]};
+    }
     const participants = thread ? thread.participants.map((p) => p.prismId) : [];
     const currentAudience = [...new Set(participants)].sort();
     const idempotencyKey =
@@ -3639,6 +3731,12 @@ export class VerdantMcpRuntime {
         : missing.length
           ? null
           : await this.getStudioAdapter().sealChatForParticipants({ threadId, participantPrismIds: participants, innerPayload: inner });
+
+      if (binding !== undefined && !matches(this.readThread(threadId))) {
+        if (!existing) throw Error(CHANGED_ROOM);
+        this.upsertOutboxEntry({...existing, needsReview: true});
+        return {state:'held', waitingForKeys:[]};
+      }
 
       const intendedRecipients = (existing?.originalAudience ?? currentAudience).filter((p) => p !== id.prismId);
       const existingReceipts = existing?.receipts ?? {};
@@ -4606,13 +4704,14 @@ export class VerdantMcpRuntime {
     return { ingested, refused };
   }
 
-  async sendThreadEvent(params: {
+  private async createLocalThreadEvent(params: {
     readonly threadId: string;
     readonly kind: ThreadEventKind;
     readonly body: string;
     readonly data?: Readonly<Record<string, unknown>>;
+    readonly expectedRoomBinding?: string;
     readonly senderOverride?: { readonly prismId: string; readonly kind: ActorKind };
-  }): Promise<UniversalThreadEvent> {
+  }, expectedEpoch?: number): Promise<UniversalThreadEvent> {
     const id = await this.ensureInitialized();
     let thread = this.readThread(params.threadId);
     if (!thread) {
@@ -4623,6 +4722,11 @@ export class VerdantMcpRuntime {
     if (!thread) {
       throw new Error(`refused: unknown thread "${params.threadId}"`);
     }
+    const binding = params.expectedRoomBinding;
+    const checkBinding = (current: UniversalThreadRecord | null | undefined) => {
+      if (binding !== undefined && (!current || params.kind !== 'message' || roomReplyBinding(current) !== binding)) throw Error(CHANGED_ROOM);
+    };
+    checkBinding(thread);
     const senderPrismId = params.senderOverride?.prismId ?? id.prismId;
     if (!params.senderOverride && !thread.participants.some((p) => p.prismId === senderPrismId)) {
       throw new Error(`refused: sender ${senderPrismId} is not a member of thread ${thread.id}`);
@@ -4640,7 +4744,8 @@ export class VerdantMcpRuntime {
       senderKind,
       mlsEpoch: thread.mlsEpoch,
       body: params.body.trim(),
-      ...(params.data ? { data: params.data } : {}),
+      ...(binding !== undefined ? {data:{...params.data, replyRoomBinding:binding}} :
+          params.data ? {data:params.data} : {}),
     };
     // Encrypted transport preserves the signed inner event. Apply the browser's
     // key-order rule to those exact fields before this event enters local history.
@@ -4658,7 +4763,18 @@ export class VerdantMcpRuntime {
       publicKeyJwk: id.publicKeyJwk,
     };
 
+    if (expectedEpoch !== undefined && (!this.roomPushScope(thread.id, expectedEpoch) || thread.mlsEpoch !== expectedEpoch)) {
+      throw Error('refused: room push roster changed while signing');
+    }
+    if (binding !== undefined) checkBinding(this.readThread(thread.id));
     this.appendThreadEvent(thread.id, event);
+    return event;
+  }
+
+  async sendThreadEvent(params: Parameters<VerdantMcpRuntime['createLocalThreadEvent']>[0]): Promise<UniversalThreadEvent> {
+    const event = await this.createLocalThreadEvent(params);
+    const id = await this.ensureInitialized();
+    const thread = {id: event.threadId};
     // PRIMARY: Publish verified thread event to public-IPFS IPNS V2 mailbox (zero ntfy dependency)
     await this.publishThreadEventToPublicIpns(id, event);
     if (
@@ -4668,7 +4784,7 @@ export class VerdantMcpRuntime {
     ) {
       await this.publishThreadGovernanceSnapshot(thread.id).catch(() => undefined);
     }
-    if (this.streamState?.doc.syncTopic && this.pairedPush?.route.threadId !== thread.id) {
+    if (event.data?.replyRoomBinding === undefined && this.streamState?.doc.syncTopic && this.pairedPush?.route.threadId !== thread.id) {
       const relayUrl = this.streamState.doc.stitchRelay ?? '';
       const isRetiredNtfy =
         !this.customRelayInjected &&
@@ -4910,7 +5026,14 @@ export class VerdantMcpRuntime {
     return { advanced, refused };
   }
 
-  async pollAndAdvance(threadIdFilter?: string) {
+  private peerSync: Promise<{ingested: number; pollRefused: {eventId: string; reason: string}[]}> | null = null;
+
+  private syncPollInputs() {
+    if (!this.peerSync) this.peerSync = this.ingestPollInputs().finally(() => { this.peerSync = null; });
+    return this.peerSync;
+  }
+
+  private async ingestPollInputs() {
     await this.ensureInitialized();
     let ingested = 0;
     const pollRefused: Array<{ readonly eventId: string; readonly reason: string }> = [];
@@ -5120,6 +5243,11 @@ export class VerdantMcpRuntime {
       writeFileSync(this.streamStatePath, `${JSON.stringify(this.streamState, null, 2)}\n`);
     }
 
+    return {ingested, pollRefused};
+  }
+
+  async pollAndAdvance(threadIdFilter?: string) {
+    const {ingested, pollRefused} = await this.syncPollInputs();
     const closure = await this.advanceClosure(threadIdFilter);
     let events: UniversalThreadEvent[] | undefined;
     let governanceEvents: UniversalThreadEvent[] | undefined;
@@ -5138,6 +5266,28 @@ export class VerdantMcpRuntime {
       ...(events ? { events } : {}),
       ...(governanceEvents ? { governanceEvents } : {}),
     };
+  }
+
+  private polls = new Map<string, Promise<Awaited<ReturnType<VerdantMcpRuntime['pollAndAdvance']>>>>();
+
+  private async boundedThreadPoll(threadId?: string) {
+    const key = threadId ?? '';
+    let poll = this.polls.get(key);
+    if (!poll) {
+      poll = this.pollAndAdvance(threadId);
+      this.polls.set(key, poll);
+      // Keep a late result for the next reader, including any closure receipts or refusals.
+      void poll.catch(() => { if (this.polls.get(key) === poll) this.polls.delete(key); });
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([poll, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 750); })]);
+      if (result) {
+        if (this.polls.get(key) === poll) this.polls.delete(key);
+        return {...result, syncPending: false};
+      }
+      return {ingested: null, advanced: [], refused: [], threads: this.readThreads(), syncPending: true};
+    } finally { clearTimeout(timer); }
   }
 
   getDiskForge(): VerdantDiskForge {
@@ -5161,6 +5311,112 @@ export class VerdantMcpRuntime {
     } catch {
       return null;
     }
+  }
+
+  private roomPushPolicy(threadId: string) {
+    return join(this.dataDir, 'push', 'rooms', assertSafeThreadId(threadId) + '.json');
+  }
+
+  private roomPushScope(threadId: string, epoch?: number) {
+    if (!isSafeThreadId(threadId) || !this.identity || !existsSync(this.roomPushPolicy(threadId))) return undefined;
+    const thread = this.readThread(threadId);
+    const self = this.identity.prismId;
+    if (!thread || !this.isThreadMember(thread, self) || this.getRevokedHelperPrismIds().has(self) ||
+        (epoch !== undefined && thread.mlsEpoch !== epoch)) return undefined;
+    const policy = JSON.parse(readFileSync(this.roomPushPolicy(threadId), 'utf8'));
+    return policy.self === self ? {threadId, epoch: thread.mlsEpoch} : undefined;
+  }
+
+  private roomPushJobs = new Map<string, Promise<void>>();
+  private roomPushDirty = new Set<string>();
+  private roomPushErrors = new Map<string, string>();
+  private roomPushClosed = false;
+
+  private async configureRoomPush(threadId: string, action: string) {
+    const identity = await this.ensureInitialized();
+    const path = this.roomPushPolicy(threadId);
+    const thread = this.readThread(threadId);
+    if (!thread || !this.isThreadMember(thread, identity.prismId)) throw Error('refused: room push requires current room membership');
+    if (action === 'disable') {
+      rmSync(path, {force: true});
+    } else if (action === 'enable') {
+      mkdirSync(join(this.dataDir, 'push', 'rooms'), {recursive: true, mode: 0o700});
+      writeJsonAtomic(path, {self: identity.prismId}, 0o600);
+      await this.scheduleRoomPush(threadId);
+    } else if (action !== 'status') {
+      throw Error('refused: expected room push enable, disable or status');
+    }
+    const scope = this.roomPushScope(threadId);
+    const registered = scope ? thread.participants.filter(p => this.getStudioAdapter().hasRoomBinding(p.prismId, scope)).map(p => p.prismId) : [];
+    return {threadId, localPrismId: identity.prismId, epoch: thread.mlsEpoch, enabled: Boolean(scope), registered,
+      ...(this.roomPushErrors.has(threadId) ? {lastError: this.roomPushErrors.get(threadId)} : {})};
+  }
+
+  private scheduleRoomPush(threadId: string): Promise<void> {
+    this.roomPushDirty.add(threadId);
+    const existing = this.roomPushJobs.get(threadId);
+    if (existing) return existing;
+    const job = Promise.resolve().then(async () => {
+      while (!this.roomPushClosed && this.roomPushDirty.delete(threadId)) {
+        try {
+          this.roomPushErrors.delete(threadId);
+          await this.advanceRoomPush(threadId);
+        } catch (error) { this.roomPushErrors.set(threadId, String(error)); }
+      }
+    }).finally(() => this.roomPushJobs.delete(threadId));
+    this.roomPushJobs.set(threadId, job);
+    return job;
+  }
+
+  private async advanceRoomPush(threadId: string) {
+    const scope = this.roomPushScope(threadId);
+    if (!scope) return;
+    const id = await this.ensureInitialized();
+    this.assertLocalHelperAuthorized('verdant_room_push', id.prismId);
+    const thread = this.readThread(threadId)!;
+    const studio = this.getStudioAdapter();
+    const allowed = (peer: string) => !this.roomPushClosed && this.roomPushScope(threadId, scope.epoch) &&
+      this.readThread(threadId)?.participants.some(p => p.prismId === peer) && !this.getRevokedHelperPrismIds().has(peer);
+    const verified: RoomControl[] = [];
+    const selfPin = new Map([[id.prismId, p256KeyThumbprint(id.publicKeyJwk)!]]);
+    for (const ev of this.readThreadEvents(threadId)) {
+      const parsed = roomControl(ev);
+      if (!parsed || ev.threadId !== threadId || ev.mlsEpoch !== scope.epoch || !allowed(ev.senderPrismId)) continue;
+      // A legacy alias can sign any key it chooses. Enroll only the local identity or a self-certifying remote ID.
+      if (ev.senderPrismId !== id.prismId && !prismIdMatchesP256KeySync(ev.senderPrismId, ev.publicKeyJwk)) continue;
+      if ((await verifyStitchThreadEvent({event: ev, thread, pinnedKeys: selfPin})).ok) verified.push(parsed);
+    }
+    await exchangeRoomPush(verified, {
+      self: id.prismId,
+      localKeys: async () => await studio.handlePushTool('verdant_push_profile', {}) as {hpkePublicKey: string; vapidPublicKey: string},
+      expired: (peer, sourceId) => studio.roomBindingExpired(peer, scope, sourceId),
+      offer: async (peer, keys, renewFor) => {
+        if (!allowed(peer)) throw Error('room push roster changed');
+        const {schema, enc, ct} = await studio.createSealedOfferForPeer({peer, peerHpkePublicKey: keys.hpkePublicKey, senderVapidPublicKey: keys.senderVapidPublicKey}, scope, renewFor);
+        return {schema, enc, ct};
+      },
+      rememberKeys: (peer, digest, ev) => studio.rememberRoomKeys(peer, scope, digest, ev.at, ev.id),
+      register: async (peer, incoming, peerKeyDigest) => {
+        if (!allowed(peer) || !incoming.offer || studio.hasRoomBinding(peer, scope, incoming.event.id)) return;
+        await studio.handlePushTool('verdant_push_register', {peer, enc: incoming.offer.offer.enc, ct: incoming.offer.offer.ct},
+          {...scope, controlId: incoming.event.id, peerKeyDigest});
+      },
+      emit: async (data, alreadySent) => {
+        const peer = typeof data.recipientPrismId === 'string' ? data.recipientPrismId : id.prismId;
+        const event = await this.reservationStore.runLocked('room-push-' + threadId, async () => {
+          if (!allowed(peer)) return;
+          const exists = this.readThreadEvents(threadId).some(ev => {
+            if (ev.mlsEpoch !== scope.epoch || ev.senderPrismId !== id.prismId ||
+                p256KeyThumbprint(ev.publicKeyJwk) !== selfPin.get(id.prismId)) return false;
+            const control = roomControl(ev);
+            return Boolean(control && alreadySent(control));
+          });
+          if (!exists) return this.createLocalThreadEvent({threadId, kind: 'frame-update', body: 'Room push enrollment', data}, scope.epoch);
+        });
+        if (event) await this.publishThreadEventToPublicIpns(id, event);
+      },
+      refused: (peer, error) => { this.roomPushErrors.set(threadId, peer + ' ' + String(error)); },
+    });
   }
 
   getStudioAdapter(): VerdantMcpStudioAdapter {
@@ -5190,6 +5446,8 @@ export class VerdantMcpRuntime {
             { unlinkPrev: opts?.unlinkPrev, payloadKind: 'catalog-pin' },
           );
         },
+        roomPushScope: (threadId, epoch) => this.roomPushScope(threadId, epoch),
+        onRoomRouteExpired: threadId => { void this.scheduleRoomPush(threadId); },
         getThreadAudience: threadId => this.readThread(threadId)?.participants.map(p => p.prismId),
         onDirectReceipt: async receipt => {
           if (typeof receipt.eventId !== 'string' || !isSafeThreadId(receipt.threadId) ||
@@ -6062,11 +6320,14 @@ export class VerdantMcpRuntime {
           break;
         }
         case 'verdant_thread_send': {
+          if (args.expectedRoomBinding !== undefined &&
+              (typeof args.expectedRoomBinding !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedRoomBinding))) throw Error('Invalid expectedRoomBinding');
           this.lastDelivery = null;
           const event = await this.sendThreadEvent({
             threadId: String(args.threadId ?? ''),
             kind: String(args.kind ?? 'message') as ThreadEventKind,
             body: String(args.body ?? ''),
+            expectedRoomBinding: args.expectedRoomBinding as string | undefined,
             data: (args.data as Record<string, unknown> | undefined) ?? undefined,
           });
           out = { event, ...(this.lastDelivery ? { delivery: this.lastDelivery } : {}) };
@@ -6075,7 +6336,7 @@ export class VerdantMcpRuntime {
         case 'verdant_thread_poll': {
           const threadId =
             typeof args.threadId === 'string' && args.threadId ? args.threadId : undefined;
-          const synced = await this.pollAndAdvance(threadId);
+          const synced = await this.boundedThreadPoll(threadId);
           if (threadId) {
             const page = (await this.getStudioAdapter().handleThreadPoll({
               threadId,
@@ -6086,12 +6347,14 @@ export class VerdantMcpRuntime {
             })) as Record<string, unknown>;
             out = {
               ...page,
+              syncPending: synced.syncPending,
               ingested: synced.ingested,
               advanced: synced.advanced,
               refused: synced.refused,
             };
           } else {
             out = {
+              syncPending: synced.syncPending,
               ingested: synced.ingested,
               advanced: synced.advanced,
               refused: synced.refused,
@@ -6157,6 +6420,9 @@ export class VerdantMcpRuntime {
           break;
         case 'verdant_forge_receipt':
           out = await this.getStudioAdapter().handleForgeReceipt(args);
+          break;
+        case 'verdant_room_push':
+          out = await this.configureRoomPush(String(args.threadId ?? ''), String(args.action ?? ''));
           break;
         case 'verdant_push_listen':
           out = await this.getStudioAdapter().startAutopushListener({
@@ -6451,6 +6717,7 @@ export class VerdantMcpRuntime {
     }
     if (method === 'initialize') {
       await this.ensureInitialized();
+      for (const thread of this.readThreads()) if (this.roomPushScope(thread.id)) this.scheduleRoomPush(thread.id);
       void this.getStudioAdapter().restoreEnrolledListener().catch(e => console.error('Verdant push restore:', String(e)));
       if (process.env.VERDANT_CHAT_PUSH_THREAD && process.env.VERDANT_CHAT_PUSH_PORT)
         await this.startPairedChatPush(
@@ -6617,6 +6884,12 @@ export class VerdantMcpRuntime {
         this.subscriptionViewers.set(uri, viewerPrismId);
       }
       this.subscriptions.add(uri);
+      if (uri.startsWith('verdant://thread/')) {
+        const threadId = uri.slice('verdant://thread/'.length);
+        const self = await this.ensureInitialized();
+        const thread = this.readThread(threadId);
+        if (thread && this.isThreadMember(thread, self.prismId)) this.watchRoom(threadId);
+      }
       if (uri.startsWith('verdant://mailbox/')) {
         this.followedMailboxes.add(uri.slice('verdant://mailbox/'.length));
       }
@@ -6630,6 +6903,8 @@ export class VerdantMcpRuntime {
     if (method === 'resources/unsubscribe') {
       const uri = String(req.params?.uri ?? '').trim();
       this.subscriptions.delete(uri);
+      if (uri.startsWith('verdant://thread/')) this.roomWatchCursors.delete(uri.slice('verdant://thread/'.length));
+      if (!this.roomWatchCursors.size) { this.roomWatcher?.close(); this.roomWatcher = undefined; }
       this.subscriptionViewers.delete(uri);
       if (this.subscriptions.size === 0 && this.subscriptionTimer) {
         clearInterval(this.subscriptionTimer);
@@ -6681,6 +6956,40 @@ export class VerdantMcpRuntime {
             id,
             error: { code: -32003, message: reason },
           };
+        }
+        if (req.params?.history === true) {
+          const self = await this.ensureInitialized();
+          if (!this.isThreadMember(thread, self.prismId) || this.getRevokedHelperPrismIds().has(self.prismId)) {
+            return {jsonrpc: '2.0', id, error: {code: -32003, message: 'refused: local identity is not a current authorized room member'}};
+          }
+          const after = req.params.afterSeq ?? 0, limit = req.params.limit ?? 50;
+          if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0 ||
+              typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+            return {jsonrpc: '2.0', id, error: {code: -32602, message: 'refused: expected nonnegative afterSeq and limit 1 to 50'}};
+          }
+          const path = this.threadEventsPath(threadId);
+          const size = existsSync(path) ? statSync(path).size : 0;
+          let latestSeq = 0;
+          const events = [];
+          if (size) {
+            const input = createReadStream(path, {encoding: 'utf8', end: size - 1});
+            const lines = createInterface({input, crlfDelay: Infinity});
+            try {
+              for await (const line of lines) {
+                if (!line.trim()) continue;
+                latestSeq++;
+                if (latestSeq > after && events.length < limit) events.push({...JSON.parse(line), eventSeq: latestSeq});
+              }
+            } finally { lines.close(); input.destroy(); }
+          }
+          if (after > latestSeq) return {jsonrpc: '2.0', id, error: {code: -32602, message: 'refused ERR_BAD_SEQUENCE: afterSeq exceeds thread head'}};
+          const current = this.readThread(threadId);
+          if (!current || !this.isThreadMember(current, self.prismId) || (viewerPrismId && !this.isThreadMember(current, viewerPrismId)) ||
+              this.getRevokedHelperPrismIds().has(self.prismId)) {
+            return {jsonrpc: '2.0', id, error: {code: -32003, message: 'refused: room membership changed while reading'}};
+          }
+          return {jsonrpc: '2.0', id, result: {contents:[{uri, mimeType:'application/json',
+            text: JSON.stringify({thread: current, events, latestSeq, hasMore: after + events.length < latestSeq})}]}};
         }
         const allEvents = this.readThreadEvents(threadId);
         const latestSeq = allEvents.length;
@@ -6938,7 +7247,12 @@ function runStdioServer(runtime: VerdantMcpRuntime): void {
 // The shim caches each granted runtime by its sha256 as runtime-<sha256>.mjs and runs it from there.
 const isMain = isEntryModule(import.meta.url, 'verdant-mcp-server', 'verdant-mcp', /^runtime-[0-9a-f]{64}$/);
 
-if (isMain) {
+if (isMain && process.argv[2] === '--room-chat') {
+  import('./verdant-room-chat-host').then(({runRoomChatHost}) => runRoomChatHost(process.argv[3])).catch(error => {
+    console.error('verdant-room-chat:', error.message);
+    process.exitCode = 1;
+  });
+} else if (isMain) {
   const runtime = new VerdantMcpRuntime({
     cwd: process.env.VERDANT_CWD || process.cwd(),
     ...(process.env.VERDANT_DATA_DIR ? { dataDir: process.env.VERDANT_DATA_DIR } : {}),

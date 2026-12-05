@@ -52,7 +52,8 @@ import {
   type OwnerKey,
 } from './verdant-mcp-release';
 
-export const DEFAULT_RELEASE_SOURCES = ['https://afflom.github.io/VerdantUI/'];
+import { DEFAULT_RELEASE_SOURCES, ownerKeysFromEnv, semverGt } from './verdant-mcp-shim-settings';
+export { DEFAULT_RELEASE_SOURCES, ownerKeysFromEnv } from './verdant-mcp-shim-settings';
 
 export interface VerifiedRuntime {
   readonly version: string;
@@ -63,19 +64,6 @@ export interface VerifiedRuntime {
 
 function log(msg: string): void {
   process.stderr.write(`verdant-mcp-shim: ${msg}\n`);
-}
-
-export function ownerKeysFromEnv(): OwnerKey[] {
-  const raw = process.env.VERDANT_OWNER_KEYS;
-  if (raw) return JSON.parse(raw) as OwnerKey[];
-  return RELEASE_STEWARD_KEYS.map((k) => ({ role: k.role, publicKeyXY: k.publicKeyXY }));
-}
-
-function semverGt(a: string, b: string): boolean {
-  const pa = a.split(/[.+-]/).map((n) => Number.parseInt(n, 10) || 0);
-  const pb = b.split(/[.+-]/).map((n) => Number.parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] > pb[i];
-  return false;
 }
 
 /** Finds the newest owner-granted runtime across sources and caches its bytes by sha256. */

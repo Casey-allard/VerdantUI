@@ -16,6 +16,7 @@
  *     and delivers verified envelopes chronologically.
  */
 
+import { readPrismIpnsRecord } from './prismIpnsRead';
 import { CHUNK, walkChunk } from '../generated/studio/history-walk.mjs';
 import { verifyEnvelope as studioVerifyEnvelope } from '../generated/studio/history-envelope.mjs';
 import type { PrismInstanceIdentity } from './stitchKernelCustody';
@@ -39,6 +40,7 @@ import {
 import {
   clearGatewayCooldown,
   DEFAULT_BOOTSTRAP_IPNS_ROUTING_URL,
+  DEFAULT_VERDANT_GATEWAYS,
   evaluateGatewayMailboxDecision,
   getGatewayCooldownRemainingMs,
   IPNS_READ_VIA_BROWSER,
@@ -220,33 +222,62 @@ export async function fetchPartRecord(
   fetchImpl: typeof fetch,
   via: string = IPNS_READ_VIA_BROWSER,
   nowMs: number = Date.now(),
+  cancel?: AbortSignal,
 ): Promise<Uint8Array | null> {
-  const routingBase = (typeof route === 'string' ? route : route.url).replace(/\/+$/, '');
-  if (isGatewayRateLimited(routingBase, nowMs)) {
-    return null;
-  }
-  const plain = typeof route !== 'string' && route.kind === 'trustless-gateway'
-    ? `${routingBase}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`
-    : ipnsRecordReadUrl(routingBase, ipnsName, via);
+  const base = (typeof route === 'string' ? route : route.url).replace(/\/+$/, '');
+  if (isGatewayRateLimited(base, nowMs)) return null;
+  const kind = typeof route === 'string' ? undefined : route.kind;
+  const plain = kind === 'trustless-gateway'
+    ? `${base}/ipns/${encodeURIComponent(ipnsName)}?format=ipns-record`
+    : ipnsRecordReadUrl(base, ipnsName, via);
+  const known = DEFAULT_VERDANT_GATEWAYS.some(gw => gw.url === base && gw.kind === kind);
   for (const url of [plain, `${plain}&r=${nowMs.toString(36)}`]) {
+    if (cancel?.aborted) return null;
+    const deadline = AbortSignal.timeout(5_000);
+    const signal = cancel ? AbortSignal.any([deadline, cancel]) : deadline;
     try {
-      const res = await fetchImpl(url, {
+      const prism = known && url === plain
+        ? await readPrismIpnsRecord(new URL(base).hostname, ipnsName, 5_000)
+        : null;
+      const response = prism ?? await fetchImpl(url, {
         headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-        cache: 'no-store',
+        cache: 'no-store', signal,
       });
-      if (res.status === 429) {
-        markGatewayRateLimited(routingBase, res.headers?.get?.('Retry-After') ?? null, nowMs);
+      if (response.status === 429) {
+        markGatewayRateLimited(base, response.headers.get('Retry-After'), nowMs);
         return null;
       }
-      if (!res.ok) continue;
-      clearGatewayCooldown(routingBase);
-      const dec = await verifyAndDecodeIpnsV2Record(ipnsName, new Uint8Array(await res.arrayBuffer()));
-      if (dec.ok && dec.embeddedBytes) return dec.embeddedBytes;
+      if (!response.ok) continue;
+      const checked = await verifyAndDecodeIpnsV2Record(ipnsName, new Uint8Array(await response.arrayBuffer()));
+      if (checked.ok && checked.embeddedBytes) {
+        clearGatewayCooldown(base);
+        return checked.embeddedBytes;
+      }
     } catch {
-      // network or CORS failure: try the fresh cache key
+      if (signal.aborted) return null;
     }
   }
   return null;
+}
+
+/** Every eligible gateway can answer. Only the content named by the signed reference wins. */
+async function readPartFromGateways(
+  routes: readonly (string | IpnsReadGateway)[], part: IpnsPartRef, fetchImpl: typeof fetch, via: string,
+): Promise<Uint8Array | null> {
+  const done = new AbortController();
+  try {
+    return await Promise.any(routes.map(async route => {
+      const bytes = await fetchPartRecord(route, part.ipns, fetchImpl, via, Date.now(), done.signal);
+      if (!bytes || bytes.byteLength !== part.bytes || (await sha256HexBytes(bytes)) !== part.sha256) {
+        throw new Error('Unverified mailbox part');
+      }
+      return bytes;
+    }));
+  } catch {
+    return null;
+  } finally {
+    done.abort();
+  }
 }
 
 /** Reads and verifies kappa-addressed parts (each part's size and sha256, then the whole). */
@@ -259,14 +290,7 @@ export async function readVerifiedParts(
   const routes = typeof routingUrl === 'string' ? [routingUrl] : routingUrl;
   const chunks: Uint8Array[] = [];
   for (const part of ref.parts) {
-    let verified: Uint8Array | null = null;
-    for (const route of routes) {
-      const bytes = await fetchPartRecord(route, part.ipns, fetchImpl, via);
-      if (bytes && bytes.byteLength === part.bytes && (await sha256HexBytes(bytes)) === part.sha256) {
-        verified = bytes;
-        break;
-      }
-    }
+    const verified = await readPartFromGateways(routes, part, fetchImpl, via);
     if (!verified) return null;
     chunks.push(verified);
   }
@@ -285,7 +309,7 @@ export async function readVerifiedParts(
  */
 export async function resolveRelayPayload<T = unknown>(
   envelope: VerdantEnvelopeV2,
-  routingUrl: string,
+  routingUrl: string | readonly IpnsReadGateway[],
   fetchImpl: typeof fetch,
   via: string = IPNS_READ_VIA_BROWSER,
 ): Promise<T | undefined> {
@@ -809,21 +833,17 @@ export class VerdantIpnsMailboxClient {
     }
   }
 
-  /** See `resolveRelayPayload`: inline payload, or the kappa-addressed parts it names across eligible read gateways. */
-  async resolveRelayPayload<T = unknown>(envelope: VerdantEnvelopeV2): Promise<T | undefined> {
-    const p = envelope.payload as { relayPayload?: T; relayPayloadRef?: unknown } | undefined;
-    if (p && 'relayPayload' in p && p.relayPayload !== undefined) return p.relayPayload;
-    const candidates = Array.from(
-      new Set([
-        ...(this.readGateways ?? []).map((g) => g.url.replace(/\/+$/, '')),
-        this.routingUrl.replace(/\/+$/, ''),
-      ]),
-    ).filter(Boolean);
-    for (const gw of candidates) {
-      const resolved = await resolveRelayPayload<T>(envelope, gw, this.fetchImpl, this.via);
-      if (resolved !== undefined) return resolved;
+  private partReadRoutes(): IpnsReadGateway[] {
+    const routes = [...(this.readGateways ?? [])];
+    const primary = this.routingUrl.replace(/\/+$/, '');
+    if (primary && !routes.some(route => route.url.replace(/\/+$/, '') === primary)) {
+      routes.push({ url: primary, kind: 'delegated-routing' });
     }
-    return undefined;
+    return routes;
+  }
+
+  async resolveRelayPayload<T = unknown>(envelope: VerdantEnvelopeV2): Promise<T | undefined> {
+    return resolveRelayPayload<T>(envelope, this.partReadRoutes(), this.fetchImpl, this.via);
   }
 
   /**
@@ -1841,7 +1861,6 @@ export class VerdantIpnsMailboxClient {
 
     let headDec: VerifiedIpnsV2Record | null = null;
     let headEmbeddedBytes: Uint8Array | null = null;
-    let headWinnerGatewayUrl: string | null = null;
 
     const durable = Boolean(opts?.beforeMarkVerified);
     if (this.readGateways?.length || durable) {
@@ -1892,7 +1911,6 @@ export class VerdantIpnsMailboxClient {
       }
       this.cachedHeadBytesByPeer.set(peerIpnsName, retained.bytes);
       headEmbeddedBytes = headDec.embeddedBytes;
-      headWinnerGatewayUrl = race.winner.source === 'gateway' ? race.winner.gatewayUrl : null;
     } else {
       const cooldownMs = getGatewayCooldownRemainingMs(this.routingUrl);
       if (cooldownMs > 0) {
@@ -2019,20 +2037,8 @@ export class VerdantIpnsMailboxClient {
       typeof opts?.maxPrevDepth === 'number' && Number.isFinite(opts.maxPrevDepth)
         ? Math.max(0, Math.floor(opts.maxPrevDepth))
         : Number.POSITIVE_INFINITY;
-    const partGatewayOrder = Array.from(
-      new Set([
-        ...(headWinnerGatewayUrl ? [headWinnerGatewayUrl.replace(/\/+$/, '')] : []),
-        ...(this.readGateways ?? []).map((g) => g.url.replace(/\/+$/, '')),
-        this.routingUrl.replace(/\/+$/, ''),
-      ]),
-    ).filter(Boolean);
-    const fetchPart = async (part: IpnsPartRef): Promise<Uint8Array | null> => {
-      for (const baseUrl of partGatewayOrder) {
-        const bytes = await fetchPartRecord(baseUrl, part.ipns, this.fetchImpl, this.via);
-        if (bytes) return bytes;
-      }
-      return null;
-    };
+    const partRoutes = this.partReadRoutes();
+    const fetchPart = (part: IpnsPartRef) => readPartFromGateways(partRoutes, part, this.fetchImpl, this.via);
     let remaining = maxDepth;
     /** Walks `prev` from `start` until a held digest, the chain's end, or a refusal (returns the refused locator). */
     const walkFrom = async (start: IpnsPrevLocator): Promise<IpnsPrevLocator | null> => {

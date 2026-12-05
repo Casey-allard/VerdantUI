@@ -1,3 +1,5 @@
+import { BrowserRoomPush } from './verdantRoomPushBrowser';
+import { isRoomPushControl } from './verdantRoomPush';
 import { DurableBrowserPushRoutes } from './verdantDurablePushRoutes';
 /**
  * Browser-Side Identity Stream & Real-Time Stitch Thread Client
@@ -751,8 +753,14 @@ export class VerdantStitchSyncClient {
         receiptTransport: null, wakePushInbox: null,
       });
     }
+    if (typeof live.roomPushStatus !== 'function') {
+      live.directPeerDeliverer = null;
+      live.receiptTransport = null;
+    }
     if (mailbox) Object.setPrototypeOf(mailbox, VerdantIpnsMailboxClient.prototype);
     Object.setPrototypeOf(live, VerdantStitchSyncClient.prototype);
+    // An older callback may have fired and be waiting for a history read to rearm its timer.
+    if (live.started && live.isIpnsPolling()) live.scheduleNextIpnsPoll();
     live.enableBrowserDirectPush();
     if (legacy && live.started) live.resumeAdoptedClient();
     return live;
@@ -1371,6 +1379,7 @@ export class VerdantStitchSyncClient {
       if (this.threadsMap.has(room)) await this.replayPendingRoom(room);
     }
     if (changed) this.emit();
+    for (const room of this.threadsMap.keys()) void this.roomPush().schedule(room);
   }
 
   async ensureIdentity(handle = ''): Promise<PrismInstanceIdentity> {
@@ -1564,13 +1573,93 @@ export class VerdantStitchSyncClient {
     }
   }
 
+  private groupPush?: BrowserRoomPush;
+  private roomPushContext(id: string) {
+    const thread = this.threadsMap.get(id);
+    if (!thread || !this.identity || !this.bootedRoot?.keys.hpke.d) return null;
+    return {
+      thread,
+      identity: this.identity,
+      keys: this.bootedRoot.keys,
+      events: this.eventsMap.get(id) ?? [],
+      revoked: this.getRevokedPrismIds(),
+    };
+  }
+
+  private roomPush() {
+    if (this.groupPush) return this.groupPush;
+    if (
+      typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      navigator.serviceWorker?.addEventListener
+    ) {
+      const resume = () => {
+        for (const id of this.threadsMap.keys()) void this.groupPush?.schedule(id);
+      };
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        if (
+          event.origin === location.origin &&
+          event.data?.type === 'verdant/push-subscription-changed/1' &&
+          event.source instanceof ServiceWorker &&
+          event.source.scriptURL === new URL('./push/sw.js', document.baseURI).href
+        )
+          resume();
+      });
+      window.addEventListener('online', resume);
+      window.addEventListener('pageshow', resume);
+    }
+    return (this.groupPush = new BrowserRoomPush({
+      room: (id) => this.roomPushContext(id),
+      verify: async (event, thread) =>
+        (
+          await verifyStitchThreadEvent({
+            event,
+            thread,
+            pinnedKeys: this.pinnedKeys,
+            humanHandleAliases: this.humanHandleAliases,
+          })
+        ).ok,
+      changed: () => this.emit(),
+      send: async (threadId, expectedMlsEpoch, data) => {
+        const result = await this.sendEvent({
+          threadId,
+          expectedMlsEpoch,
+          kind: 'frame-update',
+          body: 'Room push enrollment',
+          data: { ...data },
+        });
+        if (!result.ok || !result.event) throw Error(result.error ?? 'Could not send room enrollment');
+        return result.event.id;
+      },
+    }));
+  }
+  roomPushStatus(threadId: string) {
+    return this.roomPush().status(threadId);
+  }
+  enableRoomPush(threadId: string) {
+    return this.roomPush().enable(threadId);
+  }
+  disableRoomPush(threadId: string) {
+    return this.roomPush().disable(threadId);
+  }
+  resumeRoomPush(threadId: string) {
+    return this.roomPush().schedule(threadId);
+  }
+  private matchesPushScope(scope: string, room: string, peer: string) {
+    const c = this.roomPushContext(room);
+    return (
+      scope === new URL(peerPushScope(peer), document.baseURI).href ||
+      Boolean(c && this.roomPush().acceptsScope(c, peer, scope))
+    );
+  }
+
   /** Wires production encrypted Web Push direct delivery (`verdantPushClient`) for enrolled peer subscriptions. */
   enableBrowserDirectPush(): void {
     if (this.directPeerDeliverer) return;
     this.directPeerDeliverer = this.receiptTransport = createVerdantPushDirectDeliverer({
-      getSubscription: (pid) => this.pushSubscriptions.current(pid),
+      getSubscription: async (pid,room) => await this.roomPush().current(room,pid) ?? this.pushSubscriptions.current(pid),
       getSenderIdentity: () => this.identity,
-      onSubscriptionGone: (pid, _status, sub) => this.pushSubscriptions.revoke(pid,sub),
+      onSubscriptionGone: (pid, _status, sub, room) => sub.roomOfferId ? this.roomPush().gone(room,pid,sub) : this.pushSubscriptions.revoke(pid,sub),
       fetchImpl: this.fetchImpl,
       nowMsFn: this.nowMsFn,
     });
@@ -2220,7 +2309,7 @@ export class VerdantStitchSyncClient {
   private async sendBrowserReceipt(scope: string, receipt: SignedDirectDeliveryReceipt): Promise<boolean> {
     if (receipt.recipientPrismId !== this.identity?.prismId) return false;
     const roster = this.threadsMap.get(receipt.threadId);
-    const peer = roster?.participants.find(member => new URL(peerPushScope(member.prismId), document.baseURI).href === scope);
+    const peer = roster?.participants.find(member => this.matchesPushScope(scope,receipt.threadId,member.prismId));
     if (!peer || this.getRevokedPrismIds().has(peer.prismId) || !this.receiptTransport) return false;
     return Boolean((await this.receiptTransport({recipientPrismId:peer.prismId, receipt})).transportAccepted);
   }
@@ -2230,7 +2319,7 @@ export class VerdantStitchSyncClient {
     if (packet.schema === DIRECT_DELIVERY_RECEIPT_SCHEMA) {
       const receipt = packet as unknown as SignedDirectDeliveryReceipt;
       if (typeof receipt.recipientPrismId !== 'string' || !receipt.recipientPrismId.startsWith('prism:') ||
-          !receipt.sealedHash || scope !== new URL(peerPushScope(receipt.recipientPrismId), document.baseURI).href ||
+          !receipt.sealedHash || !this.matchesPushScope(scope,receipt.threadId,receipt.recipientPrismId) ||
           this.getRevokedPrismIds().has(receipt.recipientPrismId)) return 'refused';
       const roster = this.threadsMap.get(receipt.threadId);
       if (!identity || !roster) return null;
@@ -2252,7 +2341,7 @@ export class VerdantStitchSyncClient {
     if (!identity) return null;
     if (!sealed || sealed.schema !== ENCRYPTED_CHAT_SCHEMA ||
         typeof sealed.senderPrismId !== 'string' || !sealed.recipients ||
-        scope !== new URL(peerPushScope(sealed.senderPrismId), document.baseURI).href ||
+        !this.matchesPushScope(scope,sealed.threadId,sealed.senderPrismId) ||
         this.getRevokedPrismIds().has(sealed.senderPrismId)) return 'refused';
     const thread = this.threadsMap.get(sealed.threadId);
     const members = audienceOf(thread);
@@ -3970,6 +4059,7 @@ export class VerdantStitchSyncClient {
       }
       await this.replayPendingRoom(payload.thread.id);
       this.wakePushInbox?.();
+      if (!existing || payload.thread.mlsEpoch > existing.mlsEpoch) void this.roomPush().schedule(payload.thread.id);
       if (this.ipnsMailbox && (!existing || payload.thread.mlsEpoch > existing.mlsEpoch)) {
         void this.replayIpnsPackets(this.ipnsMailbox);
       }
@@ -4004,7 +4094,8 @@ export class VerdantStitchSyncClient {
       }
 
       const list = this.eventsMap.get(ev.threadId) ?? [];
-      if (!list.some((x) => x.id === ev.id)) {
+      const fresh = !list.some((x) => x.id === ev.id);
+      if (fresh) {
         list.push(ev);
         list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         this.eventsMap.set(ev.threadId, list);
@@ -4015,6 +4106,13 @@ export class VerdantStitchSyncClient {
           ...thread,
           updatedAt: latestAt >= thread.updatedAt ? latestAt : thread.updatedAt,
         });
+      }
+      if (fresh && isRoomPushControl(ev)) {
+        // Ingress can be a push without a subsequent mailbox write. Keep the authenticated
+        // control so a reload can correlate a reciprocal offer with its original request.
+        // Restored entries already came from this archive and must not wait on their own load.
+        if (this.archiveLoaded) await this.persistEncryptedArchive();
+        void this.roomPush().schedule(ev.threadId);
       }
       if (ev.kind === 'frame-update') {
         this.emit({ lastFrameUpdate: ev });
@@ -4175,6 +4273,7 @@ export class VerdantStitchSyncClient {
   }
 
   async sendEvent(params: {
+    readonly expectedMlsEpoch?: number;
     readonly threadId: string;
     readonly kind: StitchEventKind;
     readonly body: string;
@@ -4187,6 +4286,8 @@ export class VerdantStitchSyncClient {
     if (!thread) {
       return { ok: false, error: `refused: unknown thread ${params.threadId}` };
     }
+    if (params.expectedMlsEpoch !== undefined && thread.mlsEpoch !== params.expectedMlsEpoch)
+      return {ok:false,error:'Room membership changed during enrollment'};
     const senderPrismId = params.senderOverride?.prismId ?? id.prismId;
     const candidateIds = new Set<string>([
       senderPrismId,
@@ -4236,6 +4337,12 @@ export class VerdantStitchSyncClient {
     };
 
     try {
+      if (params.expectedMlsEpoch !== undefined) {
+        const current = this.threadsMap.get(params.threadId);
+        if (!current || current.mlsEpoch !== params.expectedMlsEpoch ||
+            !sameAudience(audienceOf(current), audienceOf(thread)) || this.getRevokedPrismIds().has(senderPrismId))
+          return {ok:false,error:'Room membership changed while signing enrollment'};
+      }
       const pub = await this.publishToTransports(cfg, id, { type: 'verdant/thread-event/1', event });
       if (!pub.ok) return { ok: false, error: pub.error ?? 'Message send failed.' };
       const ingested = await this.ingestRelayMessage({ type: 'verdant/thread-event/1', event });

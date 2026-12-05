@@ -958,6 +958,55 @@ it('adopts a running stock chat and mailbox in place across module generations',
   assert.equal(notices,1);
 });
 
+for (const previousVersion of ['0.18.31', '0.18.32']) {
+  it(`restarts the mailbox timer on hot adoption from ${previousVersion} while history is pending`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const globals = globalThis as unknown as { window?: object };
+    const originalWindow = globals.window;
+    globals.window = {};
+    t.after(() => {
+      if (originalWindow === undefined) delete globals.window;
+      else globals.window = originalWindow;
+    });
+
+    const live = new VerdantStitchSyncClient();
+    const previousMethods = Object.create(VerdantStitchSyncClient.prototype);
+    if (previousVersion === '0.18.31') Object.defineProperty(previousMethods, 'pairedChatState', { value: undefined });
+    Object.setPrototypeOf(live, previousMethods);
+    live['started'] = true;
+    const interval = live.getIpnsPollDelayMs();
+    const newPoll = t.mock.method(live, 'pollIpnsMailboxesNow', async () => 0);
+    let settle!: () => void;
+    const oldRead = new Promise<void>(resolve => { settle = resolve; });
+    // v0.18.32 can inherit this already-fired callback from the stock v0.18.31 client.
+    live['ipnsPollTimer'] = setTimeout(() => {
+      void oldRead.finally(() => {
+        if (live.isIpnsPolling()) live['scheduleNextIpnsPoll']();
+      });
+    }, interval);
+    t.mock.timers.tick(interval);
+
+    const stopped = new VerdantStitchSyncClient();
+    Object.setPrototypeOf(stopped, previousMethods);
+    stopped['started'] = true;
+    const stoppedPoll = t.mock.method(stopped, 'pollIpnsMailboxesNow', async () => 0);
+    VerdantStitchSyncClient.adoptHotClient(stopped);
+    VerdantStitchSyncClient.adoptHotClient(live);
+    const handle = live['ipnsPollTimer'];
+    VerdantStitchSyncClient.adoptHotClient(live);
+    assert.equal(live['ipnsPollTimer'], handle, 'same generation keeps its scheduled tick');
+
+    t.mock.timers.tick(interval);
+    assert.equal(newPoll.mock.callCount(), 1, 'next generation polls before old history settles');
+    settle();
+    await oldRead;
+    t.mock.timers.tick(interval);
+    assert.equal(newPoll.mock.callCount(), 2, 'late completion leaves one recurring timer');
+    assert.equal(stopped.isIpnsPolling(), false);
+    assert.equal(stoppedPoll.mock.callCount(), 0);
+  });
+}
+
 it('rejects an incompatible hot client before changing its prototype or active reader', () => {
   const live = Object.create(null);
   const mailbox = Object.create(null);

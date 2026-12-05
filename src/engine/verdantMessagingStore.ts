@@ -1,3 +1,4 @@
+import { isRoomPushControl } from './verdantRoomPush';
 /**
  * Unified Verdant Messaging Store (`src/engine/verdantMessagingStore.ts`)
  *
@@ -760,7 +761,7 @@ export class VerdantMessagingStore {
         st.participants.map((p) => p.prismId),
       );
       const visibleEvs = rawEvs.filter(
-        (ev) => !isReactionControlEvent(ev) && !isThreadArchiveEvent(ev) && !archived.has(ev.id),
+        (ev) => !isReactionControlEvent(ev) && !isRoomPushControl(ev) && !isThreadArchiveEvent(ev) && !archived.has(ev.id),
       );
       rawEventsLookup.set(st.id, rawEvs);
       visibleEventsLookup.set(st.id, visibleEvs);

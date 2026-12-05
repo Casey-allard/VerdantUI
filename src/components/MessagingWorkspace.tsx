@@ -46,6 +46,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { RoomPushControl } from './RoomPushControl';
 import { getVerdantStitchSyncClient } from '../engine/verdantStitchSync';
 import { observeVisibleChatReplies } from '../engine/verdantPairedChatPush';
 import {
@@ -840,6 +841,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {activeThread?.source === 'stitch' && <RoomPushControl key={activeThread.id} client={stitchClient} threadId={activeThread.id} members={activeThread.participants} />}
               <button
                 type="button"
                 data-testid="toggle-thread-search-btn"

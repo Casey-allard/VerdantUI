@@ -240,6 +240,7 @@ export interface StewardshipState {
   readonly grants: readonly StewardGrant[];
   readonly thresholds: Readonly<Record<string, number>>;
   readonly enrollments: readonly EnrollmentRequest[];
+  readonly pendingAdmissions: ReadonlyMap<string, { readonly signers: readonly string[]; readonly actions: readonly StewardAction[] }>;
   readonly refusals: readonly string[];
 }
 
@@ -292,9 +293,9 @@ export function foldStewardship(events: readonly StewardshipEvent[], isTrustedRo
       if (!pend.signers.includes(e.senderPrismId)) pend.signers.push(e.senderPrismId);
       pending.set(req.id, pend);
       const res = admitEnrollment({ request: req, signers: pend.signers, actions, grants, policy: { bootstrapSigners, admissionQuorum: thresholds }, at: e.at, id: e.id });
-      if (res.ok) grants.push(res.grant);
+      if (res.ok) { grants.push(res.grant); pending.delete(req.id); }
       else if (!/ERR_QUORUM/.test(res.reason)) refusals.push(`${e.id}: ${res.reason}`);
     }
   }
-  return { grants, thresholds, enrollments: [...enrollments.values()], refusals };
+  return { grants, thresholds, enrollments: [...enrollments.values()], pendingAdmissions: pending, refusals };
 }

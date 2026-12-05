@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import type { StitchThread, StitchThreadEvent } from './verdantStitchSync';
+import { reviewAdmission, reviewThreshold, stewardReview } from './verdantStewardReview';
 import { describe, it } from 'node:test';
 import {
   STEWARD_ENROLLMENT_SCHEMA,
@@ -174,5 +176,86 @@ describe('stewardship from signed Space events', () => {
     ], opts)[0]!;
     assert.equal(timely.status, 'signed');
     assert.deepEqual(timely.signedBy, ['prism:root']);
+  });
+});
+
+describe('steward application review against the native governance fold', () => {
+  const room = (id: string): StitchThread => ({
+    schema: 'verdant/universal-thread/1', id, title: 'Same name', cardinality: 'multi-party', mlsEpoch: 4,
+    participants: ['root', 'second', 'applicant', 'outside'].map(prismId => ({ prismId, kind: 'human', label: prismId })),
+    createdAt: T(0), updatedAt: T(0),
+  });
+  const event = (id: string, senderPrismId: string, time: number, data: Record<string, unknown>, threadId = 'releases-room'): StitchThreadEvent =>
+    ({ schema: 'verdant/thread-event/1', id, threadId, senderPrismId, senderKind: 'human', at: T(time), kind: 'frame-update',
+      mlsEpoch: 4, body: '', data, digest: '', signatureHex: '', publicKeyJwk: {} });
+  const bootstrap = event('b', 'root', 0, { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['releases'] });
+  const observer = event('bo', 'root', 0, { schema: STEWARD_BOOTSTRAP_SCHEMA, contexts: ['observer'] }, 'observer-room');
+  const threshold = event('t', 'root', 1, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 1 });
+  const app = (id: string, actor: string) => event(id, actor, 2, { schema: STEWARD_ENROLLMENT_SCHEMA, applicant: actor, context: 'releases', work: 'Review releases' });
+  const application = app('a', 'applicant');
+  const base = [bootstrap, observer, threshold, application];
+  const review = (records = base, me = 'root', signatures = new Map(records.map(e => [e, true])), now = ms(24)) => stewardReview({
+    localPrismId: me, linkedPrismIds: [], threads: [room('releases-room'), room('observer-room')],
+    eventsByThread: { 'releases-room': records.filter(e => e.threadId === 'releases-room'), 'observer-room': records.filter(e => e.threadId === 'observer-room') },
+  }, signatures, e => e === bootstrap || e === observer, now);
+
+  it('addresses the exact original request and context, permitting only an eligible maintainer to offer explicit actions', () => {
+    assert.equal(reviewAdmission(review(), 'a', []).ok, false);
+    assert.equal(reviewAdmission(review(), 'missing', ['publish']).ok, false);
+    assert.equal(reviewAdmission(review(base, 'applicant'), 'a', ['publish']).ok, false);
+    assert.equal(reviewAdmission(review(base, 'outside'), 'a', ['publish']).ok, false);
+    assert.equal(reviewAdmission(review(base, 'root', new Map(base.map(e => [e, e !== application]))), 'a', ['publish']).ok, false);
+    assert.equal(reviewAdmission(review(base, 'root', new Map([[bootstrap, true]])), 'a', ['publish']).ok, false);
+    const misplaced = { ...application, threadId: observer.threadId };
+    assert.equal(reviewAdmission(review([bootstrap, observer, threshold, misplaced]), 'a', ['publish']).ok, false);
+    assert.equal(reviewAdmission(review([bootstrap, observer, application]), 'a', ['publish']).ok, false);
+    assert.equal(reviewAdmission(review(base, 'root', undefined, ms(1)), 'a', ['publish']).ok, false);
+    const permitted = reviewAdmission(review(), 'a', ['publish', 'publish']);
+    assert.ok(permitted.ok);
+    assert.equal(permitted.threadId, application.threadId);
+    assert.deepEqual(permitted.data, { schema: STEWARD_GRANT_SCHEMA, enrollment: application.id, actions: ['publish'] });
+    const admitted = review([...base, event('g', 'root', 3, permitted.data)]);
+    assert.equal(mayAct(admitted.state.grants, 'applicant', 'releases', 'publish', ms(3)).ok, true);
+    assert.equal(mayAct(admitted.state.grants, 'applicant', 'releases', 'maintain', ms(3)).ok, false);
+    assert.equal(mayAct(admitted.state.grants, 'applicant', 'observer', 'publish', ms(3)).ok, false);
+    assert.equal(reviewAdmission(admitted, 'a', ['publish']).ok, false);
+    assert.equal(reviewThreshold(review([...base, event('g', 'root', 3, permitted.data)], 'applicant'), 'releases', '2').ok, false);
+  });
+
+  it('requires a current maintainer to record the threshold in its declared room even when titles match', () => {
+    const initial = reviewThreshold(review(), 'observer', '1');
+    assert.ok(initial.ok);
+    assert.equal(initial.threadId, observer.threadId);
+    assert.deepEqual(initial.data, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'observer', threshold: 1 });
+    const updated = review([...base, event('t2', 'root', 3, initial.data, initial.threadId)]);
+    assert.equal(updated.state.thresholds.observer, 1);
+    for (const value of ['', '-1', '0', '1', '1.5', '1e2', '9007199254740993']) assert.equal(reviewThreshold(updated, 'observer', value).ok, false);
+    assert.equal(reviewThreshold(review(base, 'outside'), 'observer', '1').ok, false);
+    assert.equal(reviewThreshold(review(base, 'root', undefined, ms(-1)), 'observer', '1').ok, false);
+  });
+
+  it('keeps partial signatures and permissions bound to one enrollment until distinct maintainers approve', () => {
+    const second = app('a2', 'second');
+    const firstAdmission = reviewAdmission(review([...base, second]), second.id, ['maintain']);
+    assert.ok(firstAdmission.ok);
+    const quorumTwo = [...base, second, event('g2', 'root', 3, firstAdmission.data),
+      event('q2', 'root', 4, { schema: STEWARD_THRESHOLD_SCHEMA, context: 'releases', threshold: 2 })];
+    const firstVote = reviewAdmission(review(quorumTwo), application.id, ['publish', 'curate']);
+    assert.ok(firstVote.ok);
+    const approvals = [...quorumTwo, event('s1', 'root', 5, firstVote.data), event('replay', 'root', 6, firstVote.data)];
+    const pending = review(approvals);
+    assert.deepEqual(pending.state.pendingAdmissions.get(application.id), { signers: ['root'], actions: ['curate', 'publish'] });
+    assert.equal(mayAct(pending.state.grants, 'applicant', 'releases', 'publish', ms(7)).ok, false);
+    assert.equal(reviewAdmission(pending, application.id, ['curate', 'publish']).ok, false);
+    assert.equal(reviewAdmission(review(approvals, 'second'), application.id, ['maintain']).ok, false);
+    const secondVote = reviewAdmission(review(approvals, 'second'), application.id, ['publish', 'curate']);
+    assert.ok(secondVote.ok);
+    const complete = review([...approvals, event('s2', 'second', 7, secondVote.data)]);
+    const grant = complete.state.grants.find(g => g.enrollment === application.id)!;
+    assert.deepEqual(grant.grantedBy, ['root', 'second']);
+    assert.deepEqual(grant.actions, ['curate', 'publish']);
+    assert.equal(complete.state.pendingAdmissions.has(application.id), false);
+    assert.equal(reviewAdmission(complete, application.id, ['curate', 'publish']).ok, false);
+    assert.equal(complete.state.refusals.length, 0);
   });
 });

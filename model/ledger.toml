@@ -40,3 +40,8 @@ statement = "Measure isolated Chromium worker push delivery, persisted archive r
 id = "MEAS-MAILBOX-ROOM-RECOVERY"
 level = "open"
 statement = "Check both orders of valid heads for one mailbox, same-sequence conflicts, concurrent tabs and interruption before room admission. Look up each original signed room event individually after reopening."
+
+[[claim]]
+id = "MEAS-ROOM-PUSH-ENROLLMENT"
+level = "open"
+statement = "Measure signed room enrollment, a human message, a helper wake and a signed reply in the same browser. Record sender, recipient and room identity, refusal for a stale or wrong recipient, and historical recovery separately."

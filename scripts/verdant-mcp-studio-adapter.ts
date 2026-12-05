@@ -31,6 +31,9 @@ import { tmpdir } from 'node:os';
 
 /** An Autopush channel registered with one sending peer's VAPID public key (RFC 8292 sender binding). */
 interface PeerPushChannel {
+  peerPrismId?: string;
+  room?: RoomPushScope;
+  renewal?: string;
   channelId: string;
   senderVapidPublicKey: string;
   endpoint?: string;
@@ -76,6 +79,7 @@ import {
 } from '../src/engine/verdantEncryptedChat';
 import { blake3Digest, canonicalJson } from '../src/engine/studioGeneratorCatalog';
 import { DIRECT_PUSH_BLOCK_SCHEMA, DIRECT_DELIVERY_RECEIPT_SCHEMA, createSignedDirectDeliveryReceipt, type SignedDirectDeliveryReceipt } from '../src/engine/verdantPushClient';
+import { supportedRoomPushEndpoint, vapidBytes } from '../src/engine/verdantRoomPush';
 import pushToolsManifest from '../src/generated/studio/push-mcp-tools.json' with { type: 'json' };
 
 export { pushEngine, studioHistoryKappa, studioCompactReceipt };
@@ -138,7 +142,17 @@ export interface StoredPushBinding {
   readonly endpoint: string;
   readonly keys: { readonly p256dh: string; readonly auth: string };
   readonly signedBy: string;
+  readonly expired?: boolean;
   readonly boundAt: string;
+  readonly controlId?: string;
+  readonly peerKeyDigest?: string;
+}
+
+export interface RoomPushScope {
+  readonly threadId: string;
+  readonly epoch: number;
+  readonly controlId?: string;
+  readonly peerKeyDigest?: string;
 }
 
 export interface StudioAdapterHost {
@@ -151,6 +165,8 @@ export interface StudioAdapterHost {
   getLocalIpnsName(): Promise<string | null>;
   publishProfileToIpns?(profile: Record<string, unknown>, opts?: { readonly unlinkPrev?: boolean }): Promise<void>;
   isAuthorizedPeerKey?(peer: string, signedBy: string): Promise<boolean>;
+  onRoomRouteExpired?(threadId: string): void;
+  roomPushScope?(threadId: string, epoch?: number): RoomPushScope | undefined;
   getThreadAudience(threadId: string): readonly string[] | undefined;
   onDirectReceipt(receipt: SignedDirectDeliveryReceipt): Promise<unknown>;
   getThreadEvents(threadId: string): readonly Record<string, unknown>[] | null;
@@ -221,7 +237,7 @@ export class VerdantMcpStudioAdapter {
   /** Live listener socket and channel table, so per-peer channels can be registered while connected. */
   private autopushWs: WebSocket | null = null;
   private autopushLiveChannels: Record<string, { id: string; ua: { sk: CryptoKey; pk: Uint8Array }; auth: Uint8Array }> | null = null;
-  private readonly autopushEndpointWaiters = new Map<string, (endpoint: string) => void>();
+  private readonly autopushEndpointWaiters = new Map<string, Set<(endpoint: string) => void>>();
   private derivedKeyCache: {
     readonly prismId: string;
     readonly vapidJwk: JsonWebKey;
@@ -234,7 +250,10 @@ export class VerdantMcpStudioAdapter {
 
   constructor(host: StudioAdapterHost) {
     this.host = host;
-    this.pushOwner = new VerdantNativePushOwner(host.dataDir, fn => host.withPushOwnerLock(fn));
+    this.pushOwner = new VerdantNativePushOwner(host.dataDir, fn => host.withPushOwnerLock(fn), () => {
+      this.resolveRegisteredPeerChannels();
+      void this.registerMissingPeerChannels().catch(() => undefined);
+    });
     this.pushDir = join(host.dataDir, 'push');
     this.pushInboxDir = join(this.pushDir, 'inbox');
     this.pushBindingsPath = join(this.pushDir, 'bindings.json');
@@ -296,6 +315,59 @@ export class VerdantMcpStudioAdapter {
     } catch {
       return {};
     }
+  }
+
+  private scopedPath(scope: RoomPushScope, peer: string): string {
+    const key = createHash('sha256').update(JSON.stringify([scope.threadId, scope.epoch, peer])).digest('hex');
+    return join(this.pushDir, 'room-routes', key + '.json');
+  }
+
+  rememberRoomKeys(peer: string, scope: RoomPushScope, digest: string, at: string, eventId: string) {
+    const path = this.scopedPath(scope, peer) + '.keys';
+    const current = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
+    if (current && (current.at > at || (current.at === at && current.eventId >= eventId))) return;
+    mkdirSync(join(this.pushDir, 'room-routes'), {recursive:true, mode:0o700});
+    writeJsonAtomic(path, {digest, at, eventId}, 0o600);
+  }
+
+  private retiredEndpointPath(peer: string, scope: RoomPushScope, endpoint: string) {
+    const digest = createHash('sha256').update(endpoint).digest('hex');
+    return this.scopedPath(scope, peer) + '.retired-' + digest;
+  }
+
+  private markRetired(peer: string, scope: RoomPushScope, binding: StoredPushBinding) {
+    const path = this.scopedPath(scope, peer);
+    // A provider retires the subscription, independently of how many signed offers contained it.
+    writeJsonAtomic(this.retiredEndpointPath(peer, scope, binding.endpoint), {}, 0o600);
+    if (binding.controlId) writeJsonAtomic(path + '.gone-' + binding.controlId, {}, 0o600);
+  }
+
+  roomBindingExpired(peer: string, scope: RoomPushScope, id: string) {
+    const path = this.scopedPath(scope, peer);
+    if (existsSync(path + '.gone-' + id)) return true;
+    if (!existsSync(path)) return false;
+    const binding = JSON.parse(readFileSync(path, 'utf8')) as StoredPushBinding;
+    return binding.controlId === id && (binding.expired === true || existsSync(this.retiredEndpointPath(peer,scope,binding.endpoint)));
+  }
+
+  hasRoomBinding(peer: string, scope: RoomPushScope, controlId?: string): boolean {
+    if (!existsSync(this.scopedPath(scope, peer))) return false;
+    const binding = this.bindingFor(peer, scope);
+    return Boolean(binding?.controlId && (!controlId || binding.controlId === controlId));
+  }
+
+  bindingFor(peer: string, scope?: RoomPushScope): StoredPushBinding | undefined {
+    if (scope && this.host.roomPushScope?.(scope.threadId, scope.epoch)) {
+      const path = this.scopedPath(scope, peer);
+      if (existsSync(path)) {
+        const sub = JSON.parse(readFileSync(path, 'utf8')) as StoredPushBinding;
+        const keyPath = path + '.keys';
+        const digest = existsSync(keyPath) ? JSON.parse(readFileSync(keyPath, 'utf8')).digest : undefined;
+        if (digest && sub.peerKeyDigest === digest && !sub.expired && sub.signedBy === peer &&
+            supportedRoomPushEndpoint(sub.endpoint) && !existsSync(this.retiredEndpointPath(peer,scope,sub.endpoint))) return sub;
+      }
+    }
+    return this.readBindings()[peer];
   }
 
   private readInboxIndex(): PushAcceptedEntry[] {
@@ -369,7 +441,9 @@ export class VerdantMcpStudioAdapter {
     const admitted = await this.host.onEncryptedChatReceived(inner, direct);
     if (!admitted || !direct || !parsed.sealedEnvelope || typeof parsed.eventId !== 'string') return;
     const sender = sealed.senderPrismId;
-    if (this.readBindings()[sender]?.signedBy !== sender || !await this.host.isAuthorizedPeerKey?.(sender, sender)) return;
+    const epoch = (inner.event as {mlsEpoch?: number}).mlsEpoch;
+    const scope = this.host.roomPushScope?.(sealed.threadId, epoch);
+    if (this.bindingFor(sender, scope)?.signedBy !== sender || !await this.host.isAuthorizedPeerKey?.(sender, sender)) return;
     const expectedAudience = this.host.getThreadAudience(sealed.threadId);
     if (!expectedAudience || !Array.isArray(parsed.originalAudience) ||
         canonicalJson([...expectedAudience].sort()) !== canonicalJson([...parsed.originalAudience].sort()) ||
@@ -395,7 +469,7 @@ export class VerdantMcpStudioAdapter {
       return record;
     });
     if (replay && issued.accepted) return;
-    const res = await this.sendPushFile({peer: sender, bytes: new TextEncoder().encode(JSON.stringify(issued.receipt)), urgency: 'high'}) as {transport?: string};
+    const res = await this.sendPushFile({peer: sender, bytes: new TextEncoder().encode(JSON.stringify(issued.receipt)), urgency: 'high'}, scope) as {transport?: string};
     if (res.transport === 'accepted') writeJsonAtomic(path, {...issued, accepted: true}, 0o600);
   }
 
@@ -445,7 +519,7 @@ export class VerdantMcpStudioAdapter {
     }
   }
 
-  private async buildPushNode() {
+  private async buildPushNode(scope?: RoomPushScope) {
     const id = await this.host.getIdentity();
     const keys = await this.ensureDerivedPushKeys();
     const ipnsMailbox = await this.host.getLocalIpnsName();
@@ -453,7 +527,7 @@ export class VerdantMcpStudioAdapter {
       hpke: { sk: keys.hpkeSk, pk: keys.hpkePk },
       vapid: { sk: keys.vapidSk, pk: keys.vapidPk },
       subject: `https://verdant.local/peers/${encodeURIComponent(id.prismId)}`,
-      fetch: this.host.fetchImpl,
+      fetch: scope ? (url: string, init: RequestInit) => this.host.fetchImpl(url, {...init, redirect: 'error'}) : this.host.fetchImpl,
       profile: async () => ({
         schema: 'verdant/substrate-profile/1',
         prismId: id.prismId,
@@ -483,20 +557,29 @@ export class VerdantMcpStudioAdapter {
       },
       store: {
         bind: async (peer: string, sub: { endpoint: string; keys: { p256dh: string; auth: string }; signedBy: string }) => {
-          const all = this.readBindings();
-          all[peer] = {
+          const binding = {
             peer,
             endpoint: sub.endpoint,
             keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
             signedBy: sub.signedBy,
             boundAt: new Date().toISOString(),
           };
-          writeJsonAtomic(this.pushBindingsPath, all, 0o600);
+          if (scope) {
+            if (!this.host.roomPushScope?.(scope.threadId, scope.epoch) || sub.signedBy !== peer ||
+                !supportedRoomPushEndpoint(sub.endpoint) || !vapidBytes(sub.keys?.p256dh) ||
+                !/^[A-Za-z0-9_-]{22}$/.test(sub.keys?.auth ?? '')) throw Error('refused: invalid room push subscription');
+            mkdirSync(join(this.pushDir, 'room-routes'), {recursive: true, mode: 0o700});
+            const candidate = {...binding, controlId: scope.controlId, peerKeyDigest: scope.peerKeyDigest};
+            if (existsSync(this.retiredEndpointPath(peer, scope, candidate.endpoint))) {
+              this.markRetired(peer, scope, candidate);
+            } else {
+              writeJsonAtomic(this.scopedPath(scope, peer), candidate, 0o600);
+            }
+          } else {
+            writeJsonAtomic(this.pushBindingsPath, {...this.readBindings(), [peer]: binding}, 0o600);
+          }
         },
-        binding: async (peer: string) => {
-          const all = this.readBindings();
-          return all[peer] ?? null;
-        },
+        binding: async (peer: string) => this.bindingFor(peer, scope) ?? null,
         accepted: async (since?: string) => {
           const index = this.readInboxIndex();
           if (!since) return index;
@@ -536,7 +619,7 @@ export class VerdantMcpStudioAdapter {
     readonly path?: string;
     readonly urgency?: unknown;
     readonly ttl?: unknown;
-  }): Promise<unknown> {
+  }, scope?: RoomPushScope): Promise<unknown> {
     const E = (await import('../src/generated/studio/push-engine.mjs')) as {
       b64u: (b: Uint8Array) => string;
       unb64u: (s: string) => Uint8Array;
@@ -550,7 +633,7 @@ export class VerdantMcpStudioAdapter {
       ...(params.ttl !== undefined ? { ttl: params.ttl } : {}),
     };
     const sendBlock = (block: Uint8Array) =>
-      this.handlePushTool('verdant_push_send', { peer: params.peer, blockBase64url: E.b64u(block), ...extra }) as Promise<{
+      this.handlePushTool('verdant_push_send', { peer: params.peer, blockBase64url: E.b64u(block), ...extra }, scope) as Promise<{
         cid: string;
         transport?: string;
         status?: number;
@@ -616,16 +699,22 @@ export class VerdantMcpStudioAdapter {
     };
   }
 
-  async handlePushTool(name: string, args: Record<string, unknown>): Promise<unknown> {
-    const node = await this.buildPushNode();
+  async handlePushTool(name: string, args: Record<string, unknown>, scope?: RoomPushScope): Promise<unknown> {
+    const node = await this.buildPushNode(scope);
     const h = createPushHandlers(node) as unknown as Record<
       string,
       (a: Record<string, unknown>) => Promise<unknown>
     >;
     const fn = h[name];
     if (!fn) throw new Error(`refused ERR_UNKNOWN_TOOL: ${name}`);
+    const peer = typeof args.peer === 'string' ? args.peer : undefined;
+    const target = scope && peer && name === 'verdant_push_send' ? this.bindingFor(peer, scope) : undefined;
     const result = await fn(args);
-    if (name === 'verdant_push_register') await this.replayStoredDirectMessages();
+    if (scope && peer && target?.controlId && [404, 410].includes((result as {status?:number})?.status ?? 0)) {
+      this.markRetired(peer, scope, target);
+      this.host.onRoomRouteExpired?.(scope.threadId);
+    }
+    if (name === 'verdant_push_register' && !scope) await this.replayStoredDirectMessages();
     return result;
   }
 
@@ -1192,44 +1281,63 @@ export class VerdantMcpStudioAdapter {
   }
 
   /** Returns (creating and registering when needed) the channel bound to `peer`'s sender VAPID key. */
-  private async ensurePeerChannel(peer: string, senderVapidPublicKey: string): Promise<PeerPushChannel> {
-    const all = this.readPeerChannels();
-    let ch = all[peer];
-    if (!ch || ch.senderVapidPublicKey !== senderVapidPublicKey) {
-      const pair = await globalThis.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-      ch = {
-        channelId: randomUUID(),
-        senderVapidPublicKey,
-        uaJwk: await globalThis.crypto.subtle.exportKey('jwk', pair.privateKey),
+  private async ensurePeerChannel(peer: string, senderVapidPublicKey: string, scope?: RoomPushScope, renewal?: string): Promise<PeerPushChannel> {
+    const slot = scope ? createHash('sha256').update(JSON.stringify([scope.threadId, scope.epoch, peer])).digest('hex') : peer;
+    const ch = await this.host.withPushOwnerLock(async () => {
+      const old = this.readPeerChannels()[slot];
+      if (old?.senderVapidPublicKey === senderVapidPublicKey && (!renewal || old.renewal === renewal)) return old;
+      const pair = await globalThis.crypto.subtle.generateKey({name:'ECDH', namedCurve:'P-256'}, true, ['deriveBits']);
+      const fresh: PeerPushChannel = {
+        peerPrismId: peer, ...(scope ? {room: scope} : {}), ...(renewal ? {renewal} : {}),
+        channelId: randomUUID(), senderVapidPublicKey, uaJwk: await globalThis.crypto.subtle.exportKey('jwk', pair.privateKey),
         uaPkB64u: pushEngine.b64u(new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', pair.publicKey))),
         authB64u: pushEngine.b64u(randomBytes(16)),
       };
-      all[peer] = ch;
-      this.writePeerChannels(all);
-    }
+      this.writePeerChannels({...this.readPeerChannels(), [slot]:fresh});
+      return fresh;
+    });
     if (ch.endpoint) return ch;
     if (!this.autopushStop) await this.startAutopushListener();
-    if (this.autopushLiveChannels) this.autopushLiveChannels[`peer:${peer}`] = await this.liveChannelFor(ch);
     const channelId = ch.channelId;
     const endpoint = await new Promise<string | null>((resolve) => {
+      const waiters = this.autopushEndpointWaiters.get(channelId) ?? new Set();
+      const finish = (result: string | null) => {
+        clearTimeout(timer);
+        waiters.delete(finish);
+        if (!waiters.size) this.autopushEndpointWaiters.delete(channelId);
+        resolve(result);
+      };
       const timer = setTimeout(() => {
-        this.autopushEndpointWaiters.delete(channelId);
-        resolve(null);
+        this.resolveRegisteredPeerChannels();
+        finish(null);
       }, 8_000);
-      this.autopushEndpointWaiters.set(channelId, (ep) => {
-        clearTimeout(timer);
-        resolve(ep);
-      });
-      if (!this.sendAutopushRegister(channelId, senderVapidPublicKey)) {
-        clearTimeout(timer);
-        this.autopushEndpointWaiters.delete(channelId);
-        resolve(null);
-      }
+      waiters.add(finish);
+      this.autopushEndpointWaiters.set(channelId, waiters);
+      this.resolveRegisteredPeerChannels();
+      this.pushOwner.wakeOwner();
+      void this.registerMissingPeerChannels().catch(() => undefined);
     });
-    if (!endpoint) {
-      throw new Error(`refused ERR_NO_PUSH_CHANNEL: Autopush did not register a channel for ${peer}`);
+    if (!endpoint) throw Error('refused ERR_NO_PUSH_CHANNEL: Autopush did not register the peer channel');
+    return {...ch, endpoint};
+  }
+
+  private resolveRegisteredPeerChannels() {
+    if (!this.autopushEndpointWaiters.size) return;
+    for (const channel of Object.values(this.readPeerChannels())) {
+      if (!channel.endpoint) continue;
+      for (const done of this.autopushEndpointWaiters.get(channel.channelId) ?? []) done(channel.endpoint);
     }
-    return this.readPeerChannels()[peer] ?? { ...ch, endpoint };
+  }
+
+  private async registerMissingPeerChannels() {
+    if (!this.autopushConnected || !this.autopushLiveChannels) return;
+    for (const [slot, ch] of Object.entries(this.readPeerChannels())) {
+      if (ch.endpoint) continue;
+      const peer = ch.peerPrismId ?? slot;
+      if (!await this.host.isAuthorizedPeerKey?.(peer, peer) || (ch.room && !this.host.roomPushScope?.(ch.room.threadId, ch.room.epoch))) continue;
+      this.autopushLiveChannels['peer:' + slot] = await this.liveChannelFor(ch);
+      this.sendAutopushRegister(ch.channelId, ch.senderVapidPublicKey);
+    }
   }
 
   getAutopushStatus(): { readonly connected: boolean; readonly hasChannel: boolean } {
@@ -1242,7 +1350,9 @@ export class VerdantMcpStudioAdapter {
   async restoreEnrolledListener(): Promise<void> {
     if (this.disposed || !existsSync(this.autopushStatePath)) return;
     const channels = this.readPeerChannels();
-    for (const [peer, channel] of Object.entries(channels)) {
+    for (const [slot, channel] of Object.entries(channels)) {
+      const peer = channel.peerPrismId ?? slot;
+      if (channel.room && !this.host.roomPushScope?.(channel.room.threadId, channel.room.epoch)) continue;
       if (!channel.channelId || !channel.senderVapidPublicKey || !channel.uaJwk) continue;
       if (!await this.host.isAuthorizedPeerKey?.(peer, peer)) continue;
       if (!this.disposed) await this.startAutopushListener();
@@ -1347,11 +1457,8 @@ export class VerdantMcpStudioAdapter {
                   hit[1].endpoint = j.pushEndpoint;
                   this.writePeerChannels(peers);
                 }
-                const waiter = j.channelID ? this.autopushEndpointWaiters.get(j.channelID) : undefined;
-                if (waiter && j.channelID) {
-                  this.autopushEndpointWaiters.delete(j.channelID);
-                  waiter(j.pushEndpoint);
-                }
+                this.resolveRegisteredPeerChannels();
+                this.pushOwner.wakeClients();
                 return;
               }
               if (j.messageType === 'register' && j.status === 200 && j.pushEndpoint) {
@@ -1406,7 +1513,13 @@ export class VerdantMcpStudioAdapter {
             done({ connected: true, channelReady: Boolean(stored.endpoint), uaid: stored.uaid });
           }
         },
-        onBlock: async ({ block }: { block: Uint8Array }) => this.receivePushBlock(block),
+        onBlock: async ({block, channel}: {block: Uint8Array; channel: string}) => {
+          const entry = Object.values(this.readPeerChannels()).find(ch => ch.channelId === channel);
+          if (!entry && channel !== stored.channelId) return;
+          if (entry?.room && (!this.host.roomPushScope?.(entry.room.threadId, entry.room.epoch) ||
+              !await this.host.isAuthorizedPeerKey?.(entry.peerPrismId!, entry.peerPrismId!))) return;
+          await this.receivePushBlock(block);
+        },
       }) as { stop: () => void };
 
       this.autopushStop = () => {
@@ -1445,7 +1558,7 @@ export class VerdantMcpStudioAdapter {
     readonly peerHpkePublicKey?: string;
     /** The sending peer's VAPID public key; the offer then names a channel only that sender can push to. */
     readonly senderVapidPublicKey?: string;
-  }): Promise<{
+  }, scope?: RoomPushScope, renewal?: string): Promise<{
     readonly schema: 'verdant/hpke-push-offer/1';
     readonly suite: 'DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305';
     readonly forPeer: string;
@@ -1461,7 +1574,7 @@ export class VerdantMcpStudioAdapter {
       params.senderVapidPublicKey ?? this.readPeerProfiles()[params.peer]?.vapidPublicKey ?? undefined;
     let channel: { endpoint?: string; uaPkB64u: string; authB64u: string };
     if (senderVapid) {
-      channel = await this.ensurePeerChannel(params.peer, senderVapid);
+      channel = await this.ensurePeerChannel(params.peer, senderVapid, scope, renewal);
     } else {
       channel = await this.loadOrCreateAutopushState(false);
     }

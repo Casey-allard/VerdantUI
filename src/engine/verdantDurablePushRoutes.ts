@@ -26,6 +26,8 @@ function sameOffer(a: Route | null | undefined, b: Route): boolean {
 
 /** Browser-owned subscriptions. A null entry permanently shadows the corresponding legacy route. */
 export class DurableBrowserPushRoutes {
+  constructor(private readonly roomNamespace?: string) {}
+
   private unbound = new Map<string, Route>();
   private binding?: Binding;
   private failed = false;
@@ -39,7 +41,9 @@ export class DurableBrowserPushRoutes {
     if (!key.x || !key.d)
       return Promise.reject(new Error('Push route storage requires the active local HPKE key'));
     if (!this.failed && this.binding?.owner === owner && this.binding.key.x === key.x) return this.ready;
-    const b: Binding = { owner, key, prefix: 'stitch-enrolled-push-v1/' + owner + '/' + key.x + '/' };
+    const b: Binding = { owner, key, prefix: this.roomNamespace
+      ? 'stitch-room-push-routes-v1/' + owner + '/' + key.x + '/' + this.roomNamespace + '/'
+      : 'stitch-enrolled-push-v1/' + owner + '/' + key.x + '/' };
     this.binding = b;
     this.failed = false;
     this.cache.clear();
@@ -80,7 +84,7 @@ export class DurableBrowserPushRoutes {
       const current = await this.read(b, peer, (v) => {
         version = v;
       });
-      if (!sameOffer(current, onlyIf)) return;
+      if (!sameOffer(current, onlyIf) || (onlyIf.roomOfferId && current?.roomOfferId !== onlyIf.roomOfferId)) return;
     }
     try {
       await saveEncryptedChatArchive(
@@ -128,6 +132,7 @@ export class DurableBrowserPushRoutes {
       return Promise.reject(Error('Incomplete enrollment'));
     return this.enqueue(b, sub.recipientPrismId, async () => {
       await this.write(b, sub.recipientPrismId, active(sub));
+      if (this.roomNamespace) return;
       // Old releases persisted routes without an owning identity. A newly enrolled matching
       // destination proves this route can be moved. Never import the rest by association.
       try {

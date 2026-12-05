@@ -4,6 +4,7 @@ import { createPrismIdentity } from './stitchKernelCustody';
 import {
   VerdantIpnsMailboxClient,
   fetchPartRecord,
+  readVerifiedParts,
 } from './verdantIpnsMailbox';
 import { resetGatewayCooldowns } from './verdantOpenTransport';
 
@@ -361,4 +362,37 @@ itCdn('reconciles only the verified predecessor of the highest agreed head acros
     }
     if (scenario === 'older') assert.ok(!partFetches.includes('second.example'), 'stale head must not authorize archive reads');
   }
+});
+
+it('recovers a detached payload across typed routes while aborting stalled reads and rejecting corrupt responses', async () => {
+  const payload = new TextEncoder().encode('verified detached message '.repeat(900));
+  const ref = await prepareV2OnlyPartsSigned(payload, 'part');
+  assert.ok(ref.parts.length >= 2);
+  let cancelled = 0;
+  const served = new Set<string>();
+  const fetchPart: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'stalled.example') {
+      return new Promise((_resolve, reject) => {
+        init!.signal!.addEventListener('abort', () => { cancelled++; reject(Error('cancelled')); }, {once: true});
+      });
+    }
+    const index = ref.signedRecords.findIndex(r => r.ipnsName === url.pathname.split('/').pop());
+    if (index < 0) return new Response(null, {status:404});
+    const trustless = url.hostname === 'trustless.example';
+    const correctRoute = trustless ? url.pathname.startsWith('/ipns/') && url.searchParams.get('format') === 'ipns-record'
+      : url.pathname.startsWith('/routing/v1/ipns/') && url.searchParams.get('via') === IPNS_READ_VIA_HOST;
+    if (!correctRoute || trustless !== (index % 2 === 0)) return new Response(new Uint8Array([1]));
+    served.add(url.hostname);
+    return new Response(ref.signedRecords[index].recordBytes.slice());
+  };
+  const gateways = [
+    {url:'https://stalled.example', kind:'delegated-routing'},
+    {url:'https://trustless.example', kind:'trustless-gateway'},
+    {url:'https://delegated.example', kind:'delegated-routing'},
+  ] as const;
+  assert.deepEqual(await readVerifiedParts(gateways, ref, fetchPart, IPNS_READ_VIA_HOST), payload);
+  assert.equal(served.size, 2);
+  assert.equal(cancelled, ref.parts.length);
+  assert.equal(await readVerifiedParts(gateways, {...ref, sha256:'0'.repeat(64)}, fetchPart, IPNS_READ_VIA_HOST), null);
 });

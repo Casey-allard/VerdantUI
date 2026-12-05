@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { blake3 as studioBlake3, jcs as studioJcs } from '../generated/studio/history-envelope.mjs';
 import { McpSessionProxy, resolveRelease } from '../../scripts/verdant-mcp-shim';
 import { verifyStagedMcpRelease } from '../../scripts/mirror-publish';
-import { buildMcpBundle } from '../../scripts/build-mcp-bundle';
+import { readRoomHostRelease } from '../../scripts/verdant-room-chat-launcher';
+import { setTimeout as delay } from 'node:timers/promises';
+import { buildMcpBundle, buildRoomChatLauncher, ROOM_CHAT_LAUNCHER_PATH } from '../../scripts/build-mcp-bundle';
 import {
   MCP_BUNDLE_PATH,
   MCP_GRANT_PATH,
@@ -255,4 +257,60 @@ describe('verdant-mcp shim', () => {
       rmSync(data, { recursive: true, force: true });
     }
   });
+});
+
+it('activates room chat only for an exact owner-granted cached runtime and replaces it when the shim selects the next release', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'room-launcher-test-'));
+  const keys = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'}, true, ['sign','verify']);
+  const jwk = await crypto.subtle.exportKey('jwk',keys.publicKey);
+  const owners: OwnerKey[] = [{publicKeyXY:[jwk.x!,jwk.y!]}];
+  const config = join(home,'room.json'), output = join(home,'started');
+  writeFileSync(config,'{}');
+  async function stage(version: string) {
+    const bytes = te.encode(`import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(output)},JSON.stringify([${JSON.stringify(version)},...process.argv.slice(2)])+'\\n');setInterval(()=>{},60000);`);
+    const sha = await sha256Hex(bytes);
+    const digest = uiReleaseDigestOf(version,'a'.repeat(40),sha);
+    const grant = await signGrant(keys,'fixture',digest);
+    const path = join(home,'runtime-'+sha+'.mjs');
+    writeFileSync(path,bytes);
+    const next = join(home,'next.json');
+    writeFileSync(next,JSON.stringify({digest,sha256:sha,version,path:'/ignore/untrusted/pointer/path'}));
+    renameSync(next,join(home,'current.json'));
+    return {bytes,sha,digest,grant,path};
+  }
+  const opts = {home,owners,sources:['https://example.invalid/rel/']};
+  await stage('0.18.32');
+  assert.equal(await readRoomHostRelease({...opts,fetchImpl:()=>{throw Error('disabled')}}),null);
+  const first = await stage('0.18.33');
+  const declined = await signGrant(keys,'fixture',first.digest,'decline');
+  await assert.rejects(readRoomHostRelease({...opts,fetchImpl:async()=>Response.json(declined)}),/unavailable/);
+  assert.equal((await readRoomHostRelease({...opts,fetchImpl:async()=>Response.json(first.grant)}))?.sha256,first.sha);
+  assert.equal((await readRoomHostRelease({...opts,fetchImpl:()=>{throw Error('offline')}}))?.sha256,first.sha);
+  mkdirSync(join(home,'mcp'),{recursive:true});
+  await buildRoomChatLauncher(process.cwd(), home);
+  const child = spawn(process.execPath,[join(home,ROOM_CHAT_LAUNCHER_PATH),config],{
+    cwd:home,stdio:['ignore','ignore','pipe'],
+    env:{...process.env,VERDANT_CWD:home,VERDANT_SHIM_HOME:home,VERDANT_OWNER_KEYS:JSON.stringify(owners),VERDANT_RELEASE_SOURCES:'http://127.0.0.1:1/'},
+  });
+  let errors = ''; child.stderr.on('data', data => {errors += data;});
+  const close = new Promise<void>(done=>child.once('close',()=>done()));
+  t.after(async()=>{child.kill();await close;rmSync(home,{recursive:true,force:true});});
+  const calls=()=>existsSync(output)?readFileSync(output,'utf8').trim().split('\n').map(l=>JSON.parse(l)):[];
+  async function wait(check:()=>boolean) { for(let i=0;i<200 && !check();i++) await delay(10); assert.ok(check(), errors); }
+  await wait(()=>calls().length===1);
+  assert.deepEqual(calls(),[['0.18.33','--room-chat',config]]);
+  // Publish a valid signed grant, tamper with the bytes and then atomically select the candidate.
+  const second=await stage('0.18.34');
+  mkdirSync(join(home,'room-chat-grants'),{recursive:true});
+  writeFileSync(join(home,'room-chat-grants',second.sha+'.json'),JSON.stringify(second.grant));
+  writeFileSync(second.path,'throw Error("tampered");');
+  const head=readFileSync(join(home,'current.json'));
+  const notify=()=>{writeFileSync(join(home,'next.json'),head);renameSync(join(home,'next.json'),join(home,'current.json'));};
+  notify();
+  await assert.rejects(readRoomHostRelease({...opts,fetchImpl:()=>{throw Error('offline')}}),/hash/);
+  await wait(()=>errors.includes('hash'));
+  assert.equal(calls().length,1);
+  writeFileSync(second.path,second.bytes);notify();
+  await wait(()=>calls().length===2);
+  assert.deepEqual(calls()[1],['0.18.34','--room-chat',config]);
 });

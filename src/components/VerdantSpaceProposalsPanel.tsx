@@ -4,7 +4,7 @@
  * context. Stewards are contextual: they come from signed Space events, starting from a bootstrap
  * declaration by a signer this build already trusts as a release root. Nothing here names a person.
  */
-import { useEffect, useMemo, useState, useSyncExternalStore, type FC } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FC } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -23,6 +23,8 @@ import { VerdantReleaseSignatureAction } from './VerdantReleaseSignatureAction';
 import type { HumanReleaseIssuerSession } from '../engine/verdantHumanReleaseSession';
 import { getVerdantStitchSyncClient, verifyStitchEventSignature, type StitchThreadEvent } from '../engine/verdantStitchSync';
 import { stewardBootstrapDeclarations, stewardEnrollmentRoute } from '../engine/verdantStewardEnrollmentRoute';
+import { governanceRecords, reviewAdmission, reviewThreshold, STEWARD_ACTIONS, stewardReview } from '../engine/verdantStewardReview';
+import type { StewardAction } from '../engine/verdantStewardship';
 import { releaseGrantKeys } from '../engine/verdantUiProgram';
 import {
   REQUIRED_RELEASE_GATES,
@@ -37,7 +39,6 @@ import {
 import {
   STEWARD_BOOTSTRAP_SCHEMA,
   STEWARD_ENROLLMENT_SCHEMA,
-  STEWARD_THRESHOLD_SCHEMA,
   foldStewardship,
   mayAct,
   signedByKeys,
@@ -171,6 +172,8 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
   const [signFeedback, setSignFeedback] = useState<Record<string, InCardSignFeedback>>({});
   const [context, setContext] = useState('');
   const [work, setWork] = useState('');
+  const reviewSending = useRef(false);
+  const [actionDrafts, setActionDrafts] = useState<Record<string, readonly StewardAction[]>>({});
   const [thresholdDraft, setThresholdDraft] = useState<Record<string, string>>({});
 
   const activeSelectedId = selectedProposalId !== undefined ? selectedProposalId : localSelectedId;
@@ -209,17 +212,19 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
   }, [snap, isRootKey]);
 
   const declarations = useMemo(() => stewardBootstrapDeclarations(snap, isRootKey), [snap, isRootKey]);
+  const governance = useMemo(() => governanceRecords(snap), [snap]);
   const [signatures, setSignatures] = useState<ReadonlyMap<StitchThreadEvent, boolean>>(new Map());
   useEffect(() => {
-    const unchecked = declarations.filter(event => !signatures.has(event));
+    const unchecked = governance.filter(event => !signatures.has(event));
     if (!unchecked.length) return;
     let current = true;
     void Promise.all(unchecked.map(async event => [event, await verifyStitchEventSignature(event).then(v => v.ok, () => false)] as const))
       .then(results => { if (current) setSignatures(previous => new Map([...previous, ...results])); });
     return () => { current = false; };
-  }, [declarations, signatures]);
+  }, [governance, signatures]);
   const enrollmentRoute = stewardEnrollmentRoute(snap, context, declarations, signatures);
 
+  const review = useMemo(() => stewardReview(snap, signatures, isRootKey, Date.now()), [snap, signatures, isRootKey]);
   const me = snap.localPrismId;
   const contexts = [...new Set(stewardship.grants.filter((g) => !g.revokedAt).map((g) => g.context))].sort();
   // Contexts that proposals name but nobody stewards yet: a trusted release root may bootstrap them.
@@ -236,6 +241,36 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
     const res = await client.sendEvent({ threadId, kind: 'frame-update', body, data });
     setBusy(null);
     setNote(res.ok ? 'Signed and sent.' : `Not sent: ${res.error ?? 'unknown error'}`);
+  };
+
+  const submitReview = async (key: string, reviewContext: string, decide: (current: ReturnType<typeof stewardReview>) => ReturnType<typeof reviewAdmission>) => {
+    if (reviewSending.current) return;
+    const latest = client.getSnapshot();
+    if (!me || latest.localPrismId !== me) {
+      setNote('Your signing identity changed. Review the application again.');
+      return;
+    }
+    const expected = decide(review);
+    const current = stewardReview(latest, signatures, isRootKey, Date.now());
+    const decision = decide(current);
+    if (!decision.ok) {
+      setNote(decision.message);
+      return;
+    }
+    if (!expected.ok || expected.threadId !== decision.threadId ||
+        review.state.thresholds[reviewContext] !== current.state.thresholds[reviewContext]) {
+      setNote('The governance records changed. Review the updated signing conditions.');
+      return;
+    }
+    reviewSending.current = true;
+    try {
+      await send(key, decision.threadId, decision.body, decision.data);
+    } catch (error) {
+      setBusy(null);
+      setNote(error instanceof Error ? error.message : 'The signature could not be sent.');
+    } finally {
+      reviewSending.current = false;
+    }
   };
 
   const signProposal = async (p: SpaceProposal, threadId: string | undefined, revisionNumber: number, revisionDigest: string) => {
@@ -623,7 +658,7 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
               <li key={c} className="text-xs text-slate-700 dark:text-slate-200">
                 <span className="font-semibold">{c}</span>: {stewardsOf(stewardship.grants, c, Date.now()).join(', ')}
                 {stewardship.thresholds[c] !== undefined ? ` · ${stewardship.thresholds[c]} to sign` : ' · threshold not recorded'}
-                {me && stewardsOf(stewardship.grants, c, Date.now()).includes(me) && (
+                {me && mayAct(review.state.grants, me, c, 'maintain', review.at).ok && (
                   <span className="ml-2 inline-flex items-center gap-1">
                     <input
                       aria-label={`Signatures required for ${c}`}
@@ -635,8 +670,8 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
                     />
                     <button
                       type="button"
-                      disabled={busy !== null || !/^[1-9][0-9]*$/.test(thresholdDraft[c] ?? '')}
-                      onClick={() => void send(`t:${c}`, spaceThread, `Signing threshold for ${c}: ${thresholdDraft[c]}`, { schema: STEWARD_THRESHOLD_SCHEMA, context: c, threshold: Number(thresholdDraft[c]) })}
+                      disabled={busy !== null || !reviewThreshold(review, c, thresholdDraft[c] ?? '').ok}
+                      onClick={() => void submitReview(`t:${c}`, c, current => reviewThreshold(current, c, thresholdDraft[c] ?? ''))}
                       className="h-6 rounded border border-slate-300 px-2 text-[11px] font-semibold disabled:opacity-50 dark:border-slate-600"
                     >
                       Record threshold
@@ -647,6 +682,53 @@ export const VerdantSpaceProposalsPanel: FC<VerdantSpaceProposalsPanelProps> = (
             ))}
           </ul>
         )}
+        {review.state.enrollments.map(application => {
+          const canReview = !!me && me !== application.applicant && mayAct(review.state.grants, me, application.context, 'maintain', review.at).ok;
+          if (!canReview && application.applicant !== me) return null;
+          const grant = review.state.grants.find(entry => entry.enrollment === application.id);
+          const pending = review.state.pendingAdmissions.get(application.id);
+          const selected = pending?.actions ?? actionDrafts[application.id] ?? [];
+          const threshold = review.state.thresholds[application.context];
+          const decision = reviewAdmission(review, application.id, selected);
+          const room = review.verified.find(event => event.id === application.id)?.threadId;
+          return (
+            <article key={application.id} aria-label={`Steward application from ${application.applicant} for ${application.context}`} className="space-y-2 rounded-xl border border-slate-200 p-3 text-xs dark:border-slate-800">
+              <h3 className="font-semibold">{application.applicant} requested stewardship of {application.context}</h3>
+              <p>{application.work}</p>
+              {application.evidence.map((item, index) => <p key={index}>{item}</p>)}
+              <p>{application.id} · {room} · <time dateTime={application.at}>{new Date(application.at).toLocaleString()}</time></p>
+              {grant ? <p>Granted {grant.actions.join(', ')} by {grant.grantedBy.join(', ')}.</p> : (
+                <>
+                  <p>{pending?.signers.length ?? 0} signatures{threshold ? ` of ${threshold} required` : ' · threshold not recorded'}{pending?.signers.length ? ` · ${pending.signers.join(', ')}` : ''}</p>
+                  {canReview && (
+                    <>
+                      <fieldset disabled={busy !== null || !!pending} className="flex flex-wrap gap-3">
+                        <legend>Permissions to grant</legend>
+                        {STEWARD_ACTIONS.map(action => (
+                          <label key={action} className="inline-flex items-center gap-1">
+                            <input type="checkbox" checked={selected.includes(action)} onChange={event => {
+                              const checked = event.target.checked;
+                              setActionDrafts(previous => {
+                                const values = previous[application.id] ?? [];
+                                return { ...previous, [application.id]: checked ? [...values, action] : values.filter(item => item !== action) };
+                              });
+                            }} />
+                            {action}
+                          </label>
+                        ))}
+                      </fieldset>
+                      <button type="button" disabled={busy !== null || !decision.ok} className="rounded border px-2 py-1 font-semibold disabled:opacity-50"
+                        onClick={() => void submitReview(`grant:${application.id}`, application.context, current => reviewAdmission(current, application.id, selected))}>
+                        Sign admission
+                      </button>
+                      {!decision.ok && <p>{decision.message}</p>}
+                    </>
+                  )}
+                </>
+              )}
+            </article>
+          );
+        })}
         <form
           className="flex flex-wrap items-end gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-800"
           onSubmit={(e) => {

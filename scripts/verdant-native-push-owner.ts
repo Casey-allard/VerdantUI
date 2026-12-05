@@ -12,7 +12,23 @@ export class VerdantNativePushOwner {
   private watcher?: Socket;
   private readonly watchers = new Set<Socket>();
   private generation = 0;
-  constructor(private readonly dataDir: string, private readonly underLock: UnderLock) {}
+  constructor(
+    private readonly dataDir: string,
+    private readonly underLock: UnderLock,
+    private readonly onChannelChange: () => void,
+  ) {}
+
+  // No data or instructions are transferred. The receiver re-reads its own private channel file.
+  private handleSignal(socket: Socket, bytes: Buffer) {
+    if (bytes.length > 256 || bytes.some(b => b !== 1)) { socket.destroy(); return; }
+    this.onChannelChange();
+  }
+
+  wakeOwner(): void { if (this.watcher?.writable) this.watcher.write(Buffer.from([1])); }
+
+  wakeClients(): void {
+    for (const client of this.watchers) if (client.writable) client.write(Buffer.from([1]));
+  }
 
   private socketPath(): string {
     const name = createHash('sha256').update(realpathSync(this.dataDir)).digest('hex').slice(0, 32);
@@ -45,6 +61,8 @@ export class VerdantNativePushOwner {
       if (connected) {
         this.watcher = existing;
         existing.unref();
+        existing.on('data', bytes => this.handleSignal(existing,bytes));
+        existing.on('error', () => existing.destroy());
         existing.once('close', () => {
           if (this.watcher !== existing) return;
           this.watcher = undefined;
@@ -63,7 +81,7 @@ export class VerdantNativePushOwner {
       const server = createServer((socket) => {
         this.watchers.add(socket);
         socket.unref();
-        socket.once('data', () => socket.destroy());
+        socket.on('data', bytes => this.handleSignal(socket,bytes));
         socket.on('error', () => socket.destroy());
         socket.once('close', () => this.watchers.delete(socket));
       });

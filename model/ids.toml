@@ -501,3 +501,19 @@ suite = "verdant-ui"
 statement = "An enrolled browser retains the highest verified IPNS mailbox head and reopens pending signed room wrappers across a restart, and records the exact admitted wrapper with the encrypted room archive."
 owner = "src/engine/verdantIpnsMailbox.ts"
 evidence = "src/engine/verdantVerifiedMailboxHead.test.ts"
+
+[[id]]
+id = "VUI-ROOM-PUSH-ENROLLMENT-01"
+level = "open"
+suite = "verdant-ui"
+statement = "A consenting room member exchanges encrypted push subscriptions with a specific current member; a new signed message can wake a subscribed helper and its signed reply enters the same room."
+owner = "src/engine/verdantStitchSync.ts"
+evidence = "src/engine/verdantStitchSync.test.ts"
+
+[[id]]
+id = "VUI-STEWARD-APPLICATION-REVIEW-01"
+level = "open"
+suite = "verdant-ui"
+statement = "An eligible steward reviews the original signed application, selects explicit actions and signs the context-specific grant in its room. The current roster and threshold determine when the applicant becomes a steward."
+owner = "src/components/VerdantSpaceProposalsPanel.tsx"
+evidence = "src/engine/verdantStewardship.test.ts"
