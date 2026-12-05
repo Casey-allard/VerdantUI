@@ -242,6 +242,7 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
   const [replyingTo, setReplyingTo] = useState<MessagingReplyReference | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<MessagingAttachment[]>([]);
   const [sending, setSending] = useState(false);
+  const stagingMessage = useRef(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [addContactOpen, setAddContactOpen] = useState(false);
   const [admitting, setAdmitting] = useState<string | null>(null);
@@ -448,7 +449,8 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
 
   const handleSend = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!activeThread || (!draft.trim() && pendingAttachments.length === 0) || sending) return;
+    if (!activeThread || (!draft.trim() && pendingAttachments.length === 0) || stagingMessage.current) return;
+    stagingMessage.current = true;
     setSending(true);
     setErrorBanner(null);
     const body =
@@ -458,22 +460,45 @@ export const MessagingWorkspace: FC<MessagingWorkspaceProps> = ({
     if (replyingTo) extraData.replyTo = replyingTo;
     if (pendingAttachments.length > 0) extraData.attachments = pendingAttachments;
 
-    setDraft('');
-    setComposerKind('message');
-    setReplyingTo(null);
-    setPendingAttachments([]);
-
-    const res = await store.sendMessage(
-      activeThread.id,
-      body,
-      kind,
-      Object.keys(extraData).length > 0 ? extraData : undefined,
-    );
-    setSending(false);
-    if (!res.ok) {
-      setErrorBanner(res.error ?? 'Could not send message.');
-      setDraft(body);
-      return;
+    const stillInRoom = () => {
+      const current = store.getSnapshot();
+      return current.activeThreadId === activeThread.id && current.localUser.prismId === snap.localUser.prismId;
+    };
+    let accepted = false;
+    const releaseComposer = () => {
+      if (accepted) return;
+      accepted = true;
+      stagingMessage.current = false;
+      setSending(false);
+      setDrafts(previous => {
+        if (previous[draftKey] !== draft) return previous;
+        const next = { ...previous };
+        delete next[draftKey];
+        return next;
+      });
+      if (stillInRoom()) {
+        setComposerKind(current => current === kind ? 'message' : current);
+        setReplyingTo(current => current === replyingTo ? null : current);
+        setPendingAttachments(current => current.filter(item => !pendingAttachments.includes(item)));
+      }
+    };
+    try {
+      const res = await store.sendMessage(
+        activeThread.id, body, kind,
+        Object.keys(extraData).length > 0 ? extraData : undefined,
+        releaseComposer,
+      );
+      if (res.ok) releaseComposer();
+      else if (!accepted && stillInRoom()) setErrorBanner(res.error ?? 'Could not send message.');
+    } catch (error) {
+      if (!accepted && stillInRoom()) {
+        setErrorBanner(error instanceof Error ? error.message : 'Could not send message.');
+      }
+    } finally {
+      if (!accepted) {
+        stagingMessage.current = false;
+        setSending(false);
+      }
     }
   };
 

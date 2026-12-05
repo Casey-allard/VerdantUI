@@ -594,12 +594,11 @@ it('renders signed addressed messages while another peer and a predecessor are b
   }});
   const client = new VerdantStitchSyncClient();
   const ctl = client as unknown as {
-    identity: PrismInstanceIdentity; bootedRoot: unknown; profilePublished: boolean;
+    identity: PrismInstanceIdentity; bootedRoot: unknown;
     activeConfig: unknown; ensureMailboxClient(): VerdantIpnsMailboxClient;
   };
   ctl.identity = bob;
   ctl.bootedRoot = { keys: { hpke: receiverKey }, linked: [bob.prismId] };
-  ctl.profilePublished = true;
   ctl.activeConfig = { ipnsPeerMailboxes: [slowPeer.ipnsName, aliceMailbox.ipnsName] };
   ctl.ensureMailboxClient = () => reader;
   const thread: StitchThread = {
@@ -713,7 +712,7 @@ it('preserves every signed ID across two archived rooms larger than 1024 in tota
     eventsByThread: Object.fromEntries(topics.map(t => [t.id, t.events])) }, hpke.x!);
   async function restored() {
     const client = new VerdantStitchSyncClient();
-    Object.assign(client, { identity: member, profilePublished: true, bootedRoot: { keys: { hpke }, linked: [member.prismId] } });
+    Object.assign(client, { identity: member, bootedRoot: { keys: { hpke }, linked: [member.prismId] } });
     await client['restoreEncryptedArchive']();
     return client;
   }
@@ -1014,4 +1013,208 @@ it('rejects an incompatible hot client before changing its prototype or active r
   assert.throws(() => VerdantStitchSyncClient.adoptHotClient(live), /cannot adopt/);
   assert.equal(Object.getPrototypeOf(live),null);
   assert.equal(Object.getPrototypeOf(mailbox),null);
+});
+
+describe('browser self-profile publication', () => {
+  async function fixture() {
+    const owner = await createPrismIdentity({ slug: 'profile-owner', carrier: 'browser' });
+    const mailbox = await createEd25519IpnsKeypair();
+    const hpke = await crypto.subtle.generateKey('X25519', true, ['deriveBits']) as CryptoKeyPair;
+    const keys = { hpke: await crypto.subtle.exportKey('jwk', hpke.publicKey) };
+    const records = new Map<string, Uint8Array>();
+    const { MemoryMailboxReservationStore } = await import('./verdantIpnsMailbox');
+    const store = new MemoryMailboxReservationStore();
+    const route = 'https://' + mailbox.ipnsName.slice(-12) + '.profile-fixture.invalid';
+    let rejectWrites = false;
+    let headPuts = 0;
+    let clock = Date.now();
+    const fetcher: typeof fetch = async (input, init) => {
+      const name = new URL(String(input)).pathname.split('/').pop()!;
+      if (init?.method === 'PUT') {
+        if (name === mailbox.ipnsName) headPuts++;
+        if (rejectWrites) return new Response(null, { status: 400 });
+        records.set(name, new Uint8Array(init.body as ArrayBuffer));
+        return new Response(null, { status: 200 });
+      }
+      const bytes = records.get(name);
+      return bytes ? new Response(bytes.slice()) : new Response(null, { status: 404 });
+    };
+    function open(label = 'name', hpkeKey = keys.hpke) {
+      const client = new VerdantStitchSyncClient({ fetchImpl: fetcher, reservationStore: store, nowMsFn: () => clock });
+      client.setWriteRoutes([route]);
+      Object.assign(client, { identity: owner, activeConfig: { handle: label }, bootedRoot: {
+        prismId: owner.prismId, keys: { hpke: hpkeKey }, mailboxKeypair: mailbox,
+      }, ipnsMailbox: new VerdantIpnsMailboxClient({ routingUrl: route, fetchImpl: fetcher, reservationStore: store,
+        readGateways: [{url: route, kind: 'delegated-routing'}],
+        initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mailbox, sequence: 0 },
+      }) });
+      return client;
+    }
+    async function replaceHead(envelope: VerdantEnvelopeV2, validityMs: number) {
+      const { createSignedIpnsV2Record, encodeIdentityCidV1 } = await import('./verdantOpenTransport');
+      const cp = (await store.loadCheckpoint(mailbox.ipnsName))!;
+      const json = JSON.stringify(envelope);
+      const signed = await createSignedIpnsV2Record({ privateKeyJwk: mailbox.privateKeyJwk,
+        sequence: cp.sequence, validityMs, value: '/ipfs/' + encodeIdentityCidV1(te.encode(json)), v2Only: true });
+      records.set(mailbox.ipnsName, signed);
+      await store.saveCheckpoint({ ...cp, envelopeJson: json, digest: envelope.digest, envelopeId: envelope.id });
+    }
+    return { owner, mailbox, store, open, records, replaceHead, get headPuts() { return headPuts; },
+      rejectWrites(value: boolean) { rejectWrites = value; }, advance(ms: number) { clock += ms; } };
+  }
+
+  it('coalesces simultaneous native sends and verifies the signed head on a new client', async () => {
+    const f = await fixture();
+    const client = f.open();
+    const pending = client.publishOwnProfile();
+    const others = Array.from({ length: 10 }, () => client.publishOwnProfile());
+    for (const promise of others) assert.equal(promise, pending);
+    assert.equal(await pending, true);
+    assert.equal(f.headPuts, 1);
+    assert.equal(await f.open().publishOwnProfile(), true);
+    assert.equal(f.headPuts, 1);
+    assert.equal(await f.open().publishOwnProfile({ unlinkPrev: true }), true);
+    assert.equal(f.headPuts, 2);
+  });
+
+  it('does not coalesce a name change into an older in-flight request', async () => {
+    const f = await fixture();
+    const client = f.open();
+    const earlier = client.publishOwnProfile();
+    Object.assign(client, {activeConfig: {handle: 'new-name'}});
+    const current = client.publishOwnProfile();
+    assert.notEqual(current, earlier);
+    assert.equal(await earlier, false);
+    assert.equal(await current, true);
+    const cp = (await f.store.loadCheckpoint(f.mailbox.ipnsName))!;
+    assert.equal(JSON.parse(cp.envelopeJson).payload.relayPayload.profile.label, 'new-name');
+    assert.equal(f.headPuts, 1);
+  });
+
+  it('publishes label and HPKE changes and refreshes a six-hour-old profile', async () => {
+    const f = await fixture();
+    assert.equal(await f.open().publishOwnProfile(), true);
+    assert.equal(await f.open('renamed').publishOwnProfile(), true);
+    const hpke = await crypto.subtle.generateKey('X25519', true, ['deriveBits']) as CryptoKeyPair;
+    const newKey = await crypto.subtle.exportKey('jwk', hpke.publicKey);
+    assert.equal(await f.open('renamed', newKey).publishOwnProfile(), true);
+    assert.equal(f.headPuts, 3);
+    f.advance(6 * 60 * 60 * 1000 + 1);
+    assert.equal(await f.open('renamed', newKey).publishOwnProfile(), true);
+    assert.equal(f.headPuts, 4);
+  });
+
+  it('retries identical prepared bytes after a real transport refusal, without claiming early success', async () => {
+    const f = await fixture();
+    const client = f.open();
+    f.rejectWrites(true);
+    assert.equal(await client.publishOwnProfile(), false);
+    assert.equal(await f.store.loadCheckpoint(f.mailbox.ipnsName), null);
+    const reserved = (await f.store.loadReservation(f.mailbox.ipnsName))!;
+    assert.ok(reserved.candidateRecordBase64);
+    f.rejectWrites(false);
+    assert.equal(await client.publishOwnProfile(), true);
+    assert.equal(Buffer.from(f.records.get(f.mailbox.ipnsName)!).toString('base64'), reserved.candidateRecordBase64);
+    assert.equal(await f.store.loadReservation(f.mailbox.ipnsName), null);
+  });
+
+  it('does not adopt an old checkpoint while another writer holds a native reservation', async () => {
+    const f = await fixture();
+    assert.equal(await f.open().publishOwnProfile(), true);
+    const r = await f.store.acquireReservation({ mailboxId: f.mailbox.ipnsName, eventId: 'other-event', writerId: 'other' });
+    assert.equal(await f.open().publishOwnProfile(), false);
+    assert.deepEqual(await f.store.loadReservation(f.mailbox.ipnsName), r.reservation);
+    assert.equal(f.headPuts, 1);
+  });
+
+  it('does not trust a forged envelope in a correctly signed IPNS record and local checkpoint', async () => {
+    const f = await fixture();
+    assert.equal(await f.open().publishOwnProfile(), true);
+    const cp = (await f.store.loadCheckpoint(f.mailbox.ipnsName))!;
+    const env: VerdantEnvelopeV2 = JSON.parse(cp.envelopeJson);
+    await f.replaceHead({ ...env, signatures: { p256Hex: '00'.repeat(64) } }, 60000);
+    assert.equal(await f.open().publishOwnProfile(), false);
+    const other = await createPrismIdentity({ slug: 'unrelated-owner', carrier: 'browser' });
+    const wrongKey = await createSignedEnvelopeV2({ ...other, prismId: f.owner.prismId }, {
+      destinationKeyId: f.owner.prismId, deliveryClass: 'persistent', payloadKind: 'catalog-pin', payload: env.payload,
+    });
+    await f.replaceHead(wrongKey, 60000);
+    assert.equal(await f.open().publishOwnProfile(), false);
+    assert.equal(f.headPuts, 1);
+  });
+
+  it('holds when public evidence is missing and retries as soon as the same signed bytes are readable', async () => {
+    const f = await fixture();
+    assert.equal(await f.open().publishOwnProfile(), true);
+    const signed = f.records.get(f.mailbox.ipnsName)!;
+    f.records.delete(f.mailbox.ipnsName);
+    const again = f.open();
+    assert.equal(await again.publishOwnProfile(), false);
+    assert.equal(await f.store.loadReservation(f.mailbox.ipnsName), null);
+    assert.equal(f.headPuts, 1);
+    f.records.set(f.mailbox.ipnsName, signed);
+    assert.equal(await again.publishOwnProfile(), true);
+    assert.equal(f.headPuts, 1);
+  });
+
+  it('recovers an out-of-line profile only when all of its signed parts verify', async () => {
+    const f = await fixture();
+    const label = 'long-profile'.repeat(220);
+    assert.equal(await f.open(label).publishOwnProfile(), true);
+    const cp = (await f.store.loadCheckpoint(f.mailbox.ipnsName))!;
+    const { relayPayloadRef } = JSON.parse(cp.envelopeJson).payload;
+    assert.ok(relayPayloadRef.parts.length > 0);
+    const name = relayPayloadRef.parts[0].ipns;
+    const original = f.records.get(name)!;
+    f.records.set(name, f.records.get(f.mailbox.ipnsName)!);
+    const client = f.open(label);
+    assert.equal(await client.publishOwnProfile(), false);
+    assert.equal(f.headPuts, 1);
+    f.records.set(name, original);
+    assert.equal(await client.publishOwnProfile(), true);
+    assert.equal(f.headPuts, 1);
+  });
+
+  it('honors an earlier signed envelope expiry even when the outer IPNS record is still valid', async () => {
+    const f = await fixture();
+    assert.equal(await f.open().publishOwnProfile(), true);
+    const cp = (await f.store.loadCheckpoint(f.mailbox.ipnsName))!;
+    const env: VerdantEnvelopeV2 = JSON.parse(cp.envelopeJson);
+    const brief = await createSignedEnvelopeV2(f.owner, { destinationKeyId: f.owner.prismId, deliveryClass: 'persistent',
+      payloadKind: 'catalog-pin', payload: env.payload, ttlMs: 1000 });
+    await f.replaceHead(brief, 60000);
+    f.advance(2000);
+    assert.equal(await f.open().publishOwnProfile(), true);
+    assert.equal(f.headPuts, 2);
+  });
+
+  it('refuses a signed fork or a newer sequence already witnessed locally', async () => {
+    const { commitVerifiedMailboxHead } = await import('./verdantVerifiedMailboxHead');
+    const { createSignedIpnsV2Record, encodeIdentityCidV1 } = await import('./verdantOpenTransport');
+    for (const sequence of [1, 2]) {
+      const f = await fixture();
+      assert.equal(await f.open().publishOwnProfile(), true);
+      assert.equal(await f.open().publishOwnProfile(), true);
+      const cp = (await f.store.loadCheckpoint(f.mailbox.ipnsName))!;
+      const env = await createSignedEnvelopeV2(f.owner, { destinationKeyId: f.owner.prismId,
+        deliveryClass: 'persistent', payloadKind: 'catalog-pin', payload: JSON.parse(cp.envelopeJson).payload });
+      const newer = await createSignedIpnsV2Record({ privateKeyJwk: f.mailbox.privateKeyJwk, sequence,
+        value: '/ipfs/' + encodeIdentityCidV1(te.encode(JSON.stringify(env))), v2Only: true });
+      await commitVerifiedMailboxHead(f.mailbox.ipnsName, newer);
+      assert.equal(await f.open().publishOwnProfile(), false);
+      assert.equal(await f.open('changed-label').publishOwnProfile(), false);
+      assert.equal(await f.open().publishOwnProfile({ unlinkPrev: true }), false);
+      assert.equal(f.headPuts, 1);
+      assert.deepEqual(await f.store.loadCheckpoint(f.mailbox.ipnsName), cp);
+    }
+  });
+
+  it('renews a valid self-profile when its signed IPNS lifetime has expired', async () => {
+    const f = await fixture();
+    assert.equal(await f.open().publishOwnProfile(), true);
+    const cp = (await f.store.loadCheckpoint(f.mailbox.ipnsName))!;
+    await f.replaceHead(JSON.parse(cp.envelopeJson), -60000);
+    assert.equal(await f.open().publishOwnProfile(), true);
+    assert.equal(f.headPuts, 2);
+  });
 });

@@ -1576,6 +1576,7 @@ export class VerdantMessagingStore {
     body: string,
     kind: StitchEventKind = 'message',
     data?: Readonly<Record<string, unknown>>,
+    onDurablyQueued?: () => void,
   ): Promise<{ readonly ok: boolean; readonly error?: string; readonly event?: MessagingEvent }> {
     const trimmed = body.trim();
     if (!trimmed) return { ok: false, error: 'Message cannot be empty.' };
@@ -1595,6 +1596,7 @@ export class VerdantMessagingStore {
         kind,
         body: trimmed,
         data,
+        onDurablyQueued,
       });
       return { ok: res.ok, error: res.error };
     }

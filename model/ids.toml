@@ -525,3 +525,11 @@ suite = "verdant-ui"
 statement = "A native sender preserves signed events and delivery receipts across concurrent processes and resumes an interrupted local append with its original event ID."
 owner = "scripts/verdant-native-outbox.ts"
 evidence = "src/engine/verdantNativeOutbox.test.ts"
+
+[[id]]
+id = "VUI-COMPOSER-LOCAL-QUEUE-01"
+level = "open"
+suite = "verdant-ui"
+statement = "The composer accepts another message once the signed original and its intended audience are durably queued on this device. The network can finish publishing later."
+owner = "src/engine/verdantStitchSync.ts"
+evidence = "src/engine/verdantSendLiveness.test.ts"

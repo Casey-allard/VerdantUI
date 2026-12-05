@@ -1,5 +1,5 @@
 import {verifyEnvelopeV2} from './verdantEnvelopeV2';
-import {deriveEd25519IpnsName, extractEd25519PubKeyFromIpnsName, verifyAndDecodeIpnsV2Record} from './verdantOpenTransport';
+import {deriveEd25519IpnsName, encodeIdentityCidV1, extractEd25519PubKeyFromIpnsName, verifyAndDecodeIpnsV2Record} from './verdantOpenTransport';
 
 const DATABASE = 'verdant-verified-mailbox-heads-v1';
 const STORE = 'heads';
@@ -117,6 +117,23 @@ export async function readVerifiedMailboxHead(mailbox: string): Promise<Uint8Arr
   try {
     const held = await heldProof(name, await load(db, name));
     return held ? result(held.head, held.conflict).bytes : null;
+  } finally { db?.close(); }
+}
+
+/** A profile refresh must not append to a checkpoint behind a signed head or on a known fork. */
+export async function mailboxCheckpointMatchesKnownHead(
+  mailbox: string, checkpoint: { sequence: number; envelopeJson: string } | null,
+): Promise<boolean> {
+  const name = canonicalMailbox(mailbox);
+  if (!name) return false;
+  const db = await openStore();
+  try {
+    const held = await heldProof(name, await load(db, name));
+    if (!held) return true;
+    if (!checkpoint || held.head.sequence > checkpoint.sequence) return false;
+    if (held.head.sequence < checkpoint.sequence) return true;
+    return !held.conflict &&
+      held.head.value === '/ipfs/' + encodeIdentityCidV1(new TextEncoder().encode(checkpoint.envelopeJson));
   } finally { db?.close(); }
 }
 

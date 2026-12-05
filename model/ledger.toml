@@ -50,3 +50,8 @@ statement = "Measure signed room enrollment, a human message, a helper wake and 
 id = "MEAS-NATIVE-OUTBOX-RECOVERY"
 level = "open"
 statement = "Measure native two-process queue updates and process-exit recovery of a signed event using a temporary shared filesystem and the ordinary helper runtime."
+
+[[claim]]
+id = "MEAS-COMPOSER-LOCAL-QUEUE"
+level = "open"
+statement = "Delay a mailbox write and verify that two distinct signed messages survive in the local outbox with their original recipients. Refuse a failed local write and preserve subsequent drafts on a late network error."

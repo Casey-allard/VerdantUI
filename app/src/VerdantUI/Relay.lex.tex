@@ -31,6 +31,30 @@ theorem{
 }
 
 definition{
+  name: composerQueueEligible,
+  parameters: [signedEvent : Nat, savedOriginal : Nat],
+  result: Nat,
+  body: (if (savedOriginal =? 0) then 0 else signedEvent)
+}
+
+definition{
+  name: breaks_unsaved_composer_ack_refused,
+  parameters: [signedEvent : Nat],
+  result: Bool,
+  body: (not ((composerQueueEligible signedEvent 0) =? 0))
+}
+
+theorem{
+  name: unsaved_composer_ack_refused,
+  parameters: [signedEvent : Nat],
+  statement: ((breaks_unsaved_composer_ack_refused signedEvent) = false),
+  proof: linear_arithmetic{
+    definitions: [breaks_unsaved_composer_ack_refused, composerQueueEligible]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: roomPushEligible,
   parameters: [enabled : Nat, currentEpoch : Nat, bothMembers : Nat, addressed : Nat],
   result: Nat,

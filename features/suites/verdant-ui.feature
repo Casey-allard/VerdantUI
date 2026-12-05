@@ -182,3 +182,11 @@ Feature: verdant-ui
     When both queue events and settle delivery evidence around a process restart
     Then the surviving queue preserves every event identity, frozen audience and receipt
     And startup archives a previously signed event interrupted before its local append
+
+@VUI-COMPOSER-LOCAL-QUEUE-01 @open
+  Scenario: Compose a second room message while the first is still publishing
+    Given an open room with confirmed recipients and a delayed mailbox write
+    When two messages are saved from the composer before the first network acknowledgment
+    Then each signed event and its frozen recipient list survive reopening
+    And an error from the first send preserves the next draft
+    And failed local storage keeps the draft available for correction

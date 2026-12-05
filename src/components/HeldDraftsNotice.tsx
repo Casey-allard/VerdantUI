@@ -1,6 +1,19 @@
 import { useState, useSyncExternalStore } from 'react';
 import { getVerdantStitchSyncClient, type StitchHeldDraft } from '../engine/verdantStitchSync';
 
+export function heldDraftDeliveryStatus(draft: StitchHeldDraft, nameOf: (prismId: string) => string): string {
+  if (draft.needsReview) {
+    return 'The members changed after you pressed Send. Review who will receive it before it goes out.';
+  }
+  if (draft.waitingFor.length > 0) {
+    return `Waiting for a current key from ${draft.waitingFor.map(nameOf).join(', ')}. ${draft.sentToOthers ? 'They' : 'It'} will be reached on their own once the key arrives.`;
+  }
+  if (draft.publicationState === 'unknown') return 'Checking whether the mailbox update was published.';
+  if (draft.publicationState === 'committed') return 'Published. Waiting for delivery confirmation.';
+  if (draft.threadAvailable === false) return 'Waiting for this device to receive the conversation.';
+  return 'Queued for delivery.';
+}
+
 /**
  * Drafts held on this device for one conversation: what is waiting, for whom, and the audience
  * frozen when Send was pressed. Nothing is sent to a changed roster without review.
@@ -32,13 +45,7 @@ export function HeldDraftsNotice(props: {
                 : 'Membership change held on this device'}
           </div>
           {d.preview && <div className="mt-0.5 line-clamp-2 italic">“{d.preview}”</div>}
-          <div className="mt-1">
-            {d.needsReview
-              ? 'The members changed after you pressed Send. Review who will receive it before it goes out.'
-              : d.waitingFor.length > 0
-                ? `Waiting for a current key from ${d.waitingFor.map(props.nameOf).join(', ')}. ${d.sentToOthers ? 'They' : 'It'} will be reached on their own once the key arrives.`
-                : 'Waiting until this conversation is open on this device.'}
-          </div>
+          <div className="mt-1">{heldDraftDeliveryStatus(d, props.nameOf)}</div>
           <div className="mt-1 text-[11px] opacity-80">For: {d.audience.map(props.nameOf).join(', ')}</div>
           <div className="mt-1.5 flex flex-wrap gap-2">
             {d.needsReview && (
@@ -73,6 +80,7 @@ export function HeldDraftsNotice(props: {
               ))}
             <button
               type="button"
+              disabled={d.deliveryInProgress}
               onClick={() => client.cancelHeldDraft(d.heldId)}
               className="rounded border border-amber-400 px-2 py-0.5 font-medium hover:bg-amber-100"
             >

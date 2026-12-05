@@ -43,6 +43,7 @@ The three honesty levels (R2):
 | `VUI-ROOM-PUSH-ENROLLMENT-01` | `open` | A consenting room member exchanges encrypted push subscriptions with a specific current member; a new signed message can wake a subscribed helper and its signed reply enters the same room. |  |
 | `VUI-STEWARD-APPLICATION-REVIEW-01` | `open` | An eligible steward reviews the original signed application, selects explicit actions and signs the context-specific grant in its room. The current roster and threshold determine when the applicant becomes a steward. |  |
 | `VUI-NATIVE-OUTBOX-RECOVERY-01` | `open` | A native sender preserves signed events and delivery receipts across concurrent processes and resumes an interrupted local append with its original event ID. |  |
+| `VUI-COMPOSER-LOCAL-QUEUE-01` | `open` | The composer accepts another message once the signed original and its intended audience are durably queued on this device. The network can finish publishing later. |  |
 
 ## consent
 
@@ -172,3 +173,4 @@ An authority is cited, never re-derived: what it states is not claimed as establ
 | `MEAS-MAILBOX-ROOM-RECOVERY` | `open` | Check both orders of valid heads for one mailbox, same-sequence conflicts, concurrent tabs and interruption before room admission. Look up each original signed room event individually after reopening. |
 | `MEAS-ROOM-PUSH-ENROLLMENT` | `open` | Measure signed room enrollment, a human message, a helper wake and a signed reply in the same browser. Record sender, recipient and room identity, refusal for a stale or wrong recipient, and historical recovery separately. |
 | `MEAS-NATIVE-OUTBOX-RECOVERY` | `open` | Measure native two-process queue updates and process-exit recovery of a signed event using a temporary shared filesystem and the ordinary helper runtime. |
+| `MEAS-COMPOSER-LOCAL-QUEUE` | `open` | Delay a mailbox write and verify that two distinct signed messages survive in the local outbox with their original recipients. Refuse a failed local write and preserve subsequent drafts on a late network error. |

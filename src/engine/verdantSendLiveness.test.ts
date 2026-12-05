@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { VerdantStitchSyncClient } from './verdantStitchSync';
+import { heldDraftDeliveryStatus } from '../components/HeldDraftsNotice';
 
 const kp = async () => {
   const k = (await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])) as CryptoKeyPair;
@@ -49,6 +50,24 @@ function assertSentSealed(res: { ok: boolean; error?: string }, published: Reado
 }
 
 describe('send-liveness gate: no member or key state can hold a message or a grant', () => {
+  it('keeps an admitted send with every key queued while publication is pending', async () => {
+    const r = await rig({ ownKey: true, members: ['prism:peer'], keyed: ['prism:peer'] });
+    r.c.ipnsMailbox = { publishEnvelope: async () => { throw new Error('gateway unavailable'); } };
+    await r.send(message);
+    const draft = r.client.getSnapshot().heldDrafts[0]!;
+    const nameOf = () => 'Peer';
+    assert.equal(draft.threadAvailable, true);
+    assert.deepEqual(draft.waitingFor, []);
+    assert.equal(draft.needsReview, false);
+    assert.equal(heldDraftDeliveryStatus(draft, nameOf), 'Queued for delivery.');
+    assert.match(heldDraftDeliveryStatus({ ...draft, publicationState: 'unknown' }, nameOf), /Checking whether/);
+    assert.match(heldDraftDeliveryStatus({ ...draft, publicationState: 'committed' }, nameOf), /Published/);
+    assert.match(heldDraftDeliveryStatus({ ...draft, waitingFor: ['prism:peer'] }, nameOf), /current key from Peer/);
+    assert.match(heldDraftDeliveryStatus({ ...draft, needsReview: true, waitingFor: ['prism:peer'] }, nameOf), /members changed/);
+    assert.match(heldDraftDeliveryStatus({ ...draft, threadAvailable: false }, nameOf), /receive the conversation/);
+    assert.equal(heldDraftDeliveryStatus({ ...draft, threadAvailable: undefined }, nameOf), 'Queued for delivery.');
+  });
+
   it('a retired identity and a member who never answers do not hold a message or a grant', async () => {
     const r = await rig({ ownKey: true, members: ['prism:agent-retired', 'prism:never-answers', 'prism:current'], keyed: ['prism:current'] });
     assertSentSealed(await r.send(message), r.published, 1);
@@ -344,6 +363,95 @@ describe('receive-liveness gate: host readers never share a browser cache key', 
       assert.equal(polledPeers.includes(revokedMb), false, 'revoked helper mailbox must remain excluded');
     } finally {
       g.localStorage = prevStorage;
+    }
+  });
+});
+
+describe('composer local commit before publication', () => {
+  it('retains two signed originals through a slow publish, restart and an overlapping retry', {timeout:8000}, async () => {
+    const {createPrismIdentity} = await import('./stitchKernelCustody');
+    const who = await createPrismIdentity({slug:'composer-proof', carrier:'browser'});
+    const peer = 'prism:peer';
+    const hpke = await kp(), peerKey = await kp();
+    const threadId = 'thr-0123456789ab';
+    const room = {id:threadId, mlsEpoch:1, participants:[{prismId:who.prismId,kind:'human'},{prismId:peer,kind:'agent'}]};
+    let saved: readonly import('./verdantStitchSync').StitchOutboxEntry[] = [];
+    const store = {
+      load: async () => structuredClone(saved),
+      save: async (entries: typeof saved) => { saved=structuredClone(entries); },
+    };
+    const ready = () => {
+      let signal!: () => void;
+      const wait = new Promise<void>(r => { signal = r; });
+      return {wait, signal};
+    };
+    const blocked = ready();
+    let writes = 0;
+    const setup = () => {
+      const client = new VerdantStitchSyncClient({outboxStore:store});
+      const state = client as unknown as {
+        identity:typeof who; bootedRoot:unknown; threadsMap:Map<string,unknown>;
+        peerProfilesMap:Map<string,unknown>; ipnsMailbox:unknown;
+      };
+      state.identity=who; state.bootedRoot={keys:{hpke:{x:hpke}},linked:[who.prismId]};
+      state.threadsMap.set(threadId,room); state.peerProfilesMap.set(peer,{hpkePublicKey:peerKey});
+      state.ipnsMailbox={publishEnvelope:async () => { writes++; await blocked.wait; throw Error('offline fixture'); }};
+      return client;
+    };
+    const client = setup(), first = ready(), second = ready();
+    const send = (text:string, done:() => void) => client.sendEvent({
+      threadId, kind:'message', body:text, onDurablyQueued:done,
+    });
+    const firstSend = send('first',first.signal);
+    await first.wait;
+    const secondSend = send('second',second.signal);
+    await second.wait;
+    assert.equal(client.getSnapshot().heldDrafts.length,2);
+    assert.deepEqual(saved.map(e=>e.preview),['first','second']);
+    for (const e of saved) {
+      assert.equal(e.publicationState,'pending');
+      assert.equal(e.payload.event?.digest,e.idempotencyKey);
+      assert(e.payload.event?.signatureHex);
+      assert.deepEqual(Object.keys(e.sealedEnvelope!.sealedChat.recipients).sort(),[who.prismId,peer].sort());
+    }
+    for (const draft of client.getSnapshot().heldDrafts) {
+      assert.equal(draft.deliveryInProgress, true);
+      assert.equal(client.cancelHeldDraft(draft.heldId), false);
+    }
+    const original = saved.map(e=>[e.idempotencyKey, e.payload.event?.signatureHex, JSON.stringify(e.sealedEnvelope)]);
+    const recovered = setup();
+    assert.equal(await recovered.restoreDurableOutbox(),2);
+    assert.deepEqual(recovered.getOutboxEntries().map(e=>[e.idempotencyKey,e.payload.event?.signatureHex,JSON.stringify(e.sealedEnvelope)]),original);
+    const retry = client.retryPendingOutbox();
+    await retry;
+    assert.deepEqual(saved.map(e=>e.preview),['first','second']);
+    assert.equal(writes,2);
+    blocked.signal();
+    assert.equal((await firstSend).ok,false);
+    assert.equal((await secondSend).ok,false);
+    assert.deepEqual(saved.map(e=>e.idempotencyKey),original.map(row=>row[0]));
+    const draft = client.getSnapshot().heldDrafts[0];
+    assert.equal(draft.deliveryInProgress, false);
+    assert.equal(client.cancelHeldDraft(draft.heldId), true);
+  });
+
+  it('retains the draft for the composer when storage refuses or silently drops the new original', async () => {
+    const {createPrismIdentity} = await import('./stitchKernelCustody');
+    const who = await createPrismIdentity({slug:'storage-proof',carrier:'browser'});
+    for (const failure of ['throw','drop','loading']) {
+      let writes=0, notified=0;
+      const client=new VerdantStitchSyncClient({outboxStore:{
+        load:async()=>{ if(failure==='loading')throw Error('unavailable'); return []; },
+        save:async()=>{ if(failure==='throw')throw Error('quota'); },
+      }});
+      const threadId='thr-abcdef123456';
+      const state=client as unknown as {identity:typeof who;bootedRoot:unknown;threadsMap:Map<string,unknown>;ipnsMailbox:unknown};
+      state.identity=who; state.bootedRoot={keys:{hpke:{x:await kp()}},linked:[who.prismId]};
+      state.threadsMap.set(threadId,{id:threadId,mlsEpoch:1,participants:[{prismId:who.prismId,kind:'human'}]});
+      state.ipnsMailbox={publishEnvelope:async()=>{writes++;}};
+      const result=await client.sendEvent({threadId,kind:'message',body:'unsaved',onDurablyQueued:()=>{notified++;}});
+      assert.equal(result.ok,false); assert.equal(writes,0); assert.equal(notified,0);
+      assert.equal(client.getOutboxEntries().length,0);
     }
   });
 });
